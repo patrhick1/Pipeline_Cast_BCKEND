@@ -167,8 +167,8 @@ GET /inbox/threads?folder=archive
 // Get deleted threads (trash)
 GET /inbox/threads?folder=trash
 
-// Search threads (coming soon)
-GET /inbox/threads?search=podcast&folder=inbox
+// Search threads
+GET /inbox/threads?search_query=podcast&folder=inbox
 ```
 
 ## Frontend Implementation Examples

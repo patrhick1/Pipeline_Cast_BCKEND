@@ -142,39 +142,88 @@ async def get_thread_details(thread_id: str):
     """Get full thread with all messages and classifications."""
     
     async with get_db_async() as db:
-        # Get all messages in thread
+        # Get thread info from email_threads
+        thread = await db.fetch_one("""
+            SELECT 
+                et.thread_id as internal_thread_id,
+                et.nylas_thread_id as thread_id,
+                et.subject,
+                et.message_count,
+                et.has_attachments,
+                et.pitch_id,
+                et.placement_id,
+                et.campaign_id,
+                -- Get participants from thread_participants
+                (SELECT array_agg(DISTINCT email) 
+                 FROM thread_participants 
+                 WHERE thread_id = et.thread_id) as participants
+            FROM email_threads et
+            WHERE et.nylas_thread_id = $1
+        """, thread_id)
+        
+        if not thread:
+            # Return empty structure if thread not found
+            return {
+                "thread": None,
+                "messages": []
+            }
+        
+        # Get all messages in thread from email_messages
         messages = await db.fetch_all("""
             SELECT 
-                im.*,
-                ec.classification,
-                ec.confidence_score
-            FROM inbox_messages im
-            LEFT JOIN email_classifications ec ON im.message_id = ec.message_id
-            WHERE im.thread_id = $1
-            ORDER BY im.date ASC
-        """, thread_id)
+                em.message_id,
+                em.nylas_message_id,
+                em.sender_email,
+                em.sender_name,
+                em.recipient_emails,
+                em.cc_emails,
+                em.bcc_emails,
+                em.subject,
+                em.snippet,
+                em.body,
+                em.message_date,
+                em.direction,
+                em.folder,
+                em.unread,
+                em.starred,
+                em.has_attachments,
+                em.is_reply
+            FROM email_messages em
+            WHERE em.thread_id = $1
+            ORDER BY em.message_date ASC
+        """, thread["internal_thread_id"])
         
-        # Get drafts for thread
-        drafts = await db.fetch_all("""
-            SELECT * FROM email_drafts
-            WHERE thread_id = $1
-            ORDER BY created_at DESC
-        """, thread_id)
+        # Get associated pitch and placement if exists
+        pitch_info = None
+        if thread["pitch_id"]:
+            pitch_info = await db.fetch_one("""
+                SELECT 
+                    p.pitch_id,
+                    p.pitch_subject as subject,
+                    p.pitch_content as content,
+                    p.created_at,
+                    p.sent_at,
+                    p.status,
+                    pl.placement_id,
+                    pl.current_status as placement_status
+                FROM pitches p
+                LEFT JOIN placements pl ON p.pitch_id = pl.pitch_id
+                WHERE p.pitch_id = $1
+            """, thread["pitch_id"])
         
-        # Get associated pitch and placement
-        pitch = await db.fetch_one("""
-            SELECT p.*, pl.placement_id, pl.current_status as placement_status
-            FROM pitches p
-            LEFT JOIN placements pl ON p.pitch_id = pl.pitch_id
-            WHERE p.nylas_thread_id = $1
-        """, thread_id)
-        
+    # Return in the documented format
     return {
-        "thread_id": thread_id,
+        "thread": {
+            "thread_id": thread["thread_id"],
+            "subject": thread["subject"],
+            "participants": thread["participants"] or [],
+            "message_count": thread["message_count"],
+            "has_attachments": thread["has_attachments"],
+            "pitch_id": thread["pitch_id"],
+            "placement_id": thread["placement_id"]
+        },
         "messages": [dict(m) for m in messages] if messages else [],
-        "drafts": [dict(d) for d in drafts] if drafts else [],
-        "pitch": dict(pitch) if pitch else None,
-        "total_messages": len(messages) if messages else 0
+        "pitch": dict(pitch_info) if pitch_info else None
     }
 
 
@@ -377,6 +426,13 @@ async def get_inbox_threads(
         
         # Get threads from our stored email data (populated by webhooks)
         # This queries email_threads and email_messages instead of empty inbox_messages
+        
+        # Handle special folder cases
+        if folder == "starred":
+            # For starred, we show starred messages from any folder
+            starred_only = True
+            folder = None  # Don't filter by folder when showing starred
+        
         query = """
             SELECT DISTINCT
                 et.nylas_thread_id as thread_id,
@@ -393,6 +449,10 @@ async def get_inbox_threads(
                  WHERE thread_id = et.thread_id 
                  ORDER BY message_date DESC LIMIT 1) as from_name,
                 et.last_message_at as date,
+                -- Get folder from latest message
+                (SELECT folder FROM email_messages 
+                 WHERE thread_id = et.thread_id 
+                 ORDER BY message_date DESC LIMIT 1) as folder,
                 -- Get status from latest message
                 (SELECT unread FROM email_messages 
                  WHERE thread_id = et.thread_id 
@@ -400,7 +460,7 @@ async def get_inbox_threads(
                 (SELECT starred FROM email_messages 
                  WHERE thread_id = et.thread_id 
                  ORDER BY message_date DESC LIMIT 1) as starred,
-                false as has_attachments,  -- TODO: Track attachments
+                et.has_attachments,
                 et.message_count,
                 CASE 
                     WHEN pl.placement_id IS NOT NULL THEN 'booking_confirmation'
@@ -408,11 +468,15 @@ async def get_inbox_threads(
                     ELSE 'pitch'
                 END as classification,
                 p.pitch_id,
-                et.campaign_id
+                et.campaign_id,
+                pl.placement_id
             FROM email_threads et
             LEFT JOIN pitches p ON et.pitch_id = p.pitch_id
             LEFT JOIN placements pl ON et.placement_id = pl.placement_id
-            WHERE 1=1
+            WHERE EXISTS (
+                SELECT 1 FROM email_messages em 
+                WHERE em.thread_id = et.thread_id
+            )
         """
         
         params = []
@@ -429,12 +493,18 @@ async def get_inbox_threads(
             query += f" AND et.campaign_id = ANY(${len(params) + 1}::uuid[])"
             params.append(campaign_ids)
         
-        # TODO: Implement unread/starred tracking in email tables
-        # For now, skip these filters since we don't track them yet
-        # if unread_only:
-        #     query += " AND unread = true"
-        # if starred_only:
-        #     query += " AND starred = true"
+        # Apply folder filter
+        if folder and folder != "starred":
+            query += f" AND EXISTS (SELECT 1 FROM email_messages em WHERE em.thread_id = et.thread_id AND em.folder = ${len(params) + 1})"
+            params.append(folder)
+        
+        # Apply unread filter
+        if unread_only:
+            query += f" AND EXISTS (SELECT 1 FROM email_messages em WHERE em.thread_id = et.thread_id AND em.unread = true)"
+        
+        # Apply starred filter
+        if starred_only:
+            query += f" AND EXISTS (SELECT 1 FROM email_messages em WHERE em.thread_id = et.thread_id AND em.starred = true)"
             
         if search_query:
             query += f" AND (et.subject ILIKE ${len(params) + 1})"
@@ -452,16 +522,29 @@ async def get_inbox_threads(
         
         threads = await db.fetch_all(paginated_query, *params)
         
-        # Count total threads from email_threads
-        count_query = f"""
-            SELECT COUNT(*) FROM email_threads et
-            WHERE 1=1
-        """
+        # Count total threads with same filters
+        count_query = "SELECT COUNT(DISTINCT et.thread_id) FROM email_threads et WHERE EXISTS (SELECT 1 FROM email_messages em WHERE em.thread_id = et.thread_id)"
+        count_params = []
+        
         if user_campaigns:
-            count_query += " AND et.campaign_id = ANY($1::uuid[])"
-            total = await db.fetch_val(count_query, campaign_ids)
-        else:
-            total = 0
+            count_query += f" AND et.campaign_id = ANY(${len(count_params) + 1}::uuid[])"
+            count_params.append(campaign_ids)
+        
+        if folder and folder != "starred":
+            count_query += f" AND EXISTS (SELECT 1 FROM email_messages em WHERE em.thread_id = et.thread_id AND em.folder = ${len(count_params) + 1})"
+            count_params.append(folder)
+        
+        if unread_only:
+            count_query += " AND EXISTS (SELECT 1 FROM email_messages em WHERE em.thread_id = et.thread_id AND em.unread = true)"
+        
+        if starred_only:
+            count_query += " AND EXISTS (SELECT 1 FROM email_messages em WHERE em.thread_id = et.thread_id AND em.starred = true)"
+        
+        if search_query:
+            count_query += f" AND et.subject ILIKE ${len(count_params) + 1}"
+            count_params.append(f"%{search_query}%")
+        
+        total = await db.fetch_val(count_query, *count_params) if count_params else await db.fetch_val(count_query)
         
     return {
         "threads": [dict(t) for t in threads] if threads else [],
