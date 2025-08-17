@@ -1186,6 +1186,13 @@ def create_email_messages_table(conn):
         clicked_at TIMESTAMPTZ,
         replied_at TIMESTAMPTZ,
         
+        -- Inbox-specific fields for unified system
+        folder VARCHAR(50) DEFAULT 'inbox', -- inbox, sent, archive, trash, spam
+        starred BOOLEAN DEFAULT FALSE,
+        unread BOOLEAN DEFAULT TRUE,
+        labels TEXT[],
+        grant_id VARCHAR(255), -- Nylas grant ID for multi-account support
+        
         -- Raw data
         raw_message JSONB,
         

@@ -375,53 +375,72 @@ async def get_inbox_threads(
                 "pages": 0
             }
         
-        # Get unique threads with latest message info
+        # Get threads from our stored email data (populated by webhooks)
+        # This queries email_threads and email_messages instead of empty inbox_messages
         query = """
-            SELECT DISTINCT ON (im.thread_id)
-                im.thread_id,
-                im.subject,
-                im.snippet,
-                im.from_email,
-                im.from_name,
-                im.date,
-                im.unread,
-                im.starred,
-                im.has_attachments,
-                COUNT(*) OVER (PARTITION BY im.thread_id) as message_count,
-                ec.classification,
+            SELECT DISTINCT
+                et.nylas_thread_id as thread_id,
+                et.subject,
+                et.thread_id as internal_thread_id,
+                -- Get latest message details
+                (SELECT snippet FROM email_messages 
+                 WHERE thread_id = et.thread_id 
+                 ORDER BY message_date DESC LIMIT 1) as snippet,
+                (SELECT sender_email FROM email_messages 
+                 WHERE thread_id = et.thread_id 
+                 ORDER BY message_date DESC LIMIT 1) as from_email,
+                (SELECT sender_name FROM email_messages 
+                 WHERE thread_id = et.thread_id 
+                 ORDER BY message_date DESC LIMIT 1) as from_name,
+                et.last_message_at as date,
+                -- Get status from latest message
+                (SELECT unread FROM email_messages 
+                 WHERE thread_id = et.thread_id 
+                 ORDER BY message_date DESC LIMIT 1) as unread,
+                (SELECT starred FROM email_messages 
+                 WHERE thread_id = et.thread_id 
+                 ORDER BY message_date DESC LIMIT 1) as starred,
+                false as has_attachments,  -- TODO: Track attachments
+                et.message_count,
+                CASE 
+                    WHEN pl.placement_id IS NOT NULL THEN 'booking_confirmation'
+                    WHEN et.last_reply_at IS NOT NULL THEN 'pitch_response'
+                    ELSE 'pitch'
+                END as classification,
                 p.pitch_id,
-                p.campaign_id
-            FROM inbox_messages im
-            LEFT JOIN email_classifications ec ON im.message_id = ec.message_id
-            LEFT JOIN pitches p ON im.thread_id = p.nylas_thread_id
+                et.campaign_id
+            FROM email_threads et
+            LEFT JOIN pitches p ON et.pitch_id = p.pitch_id
+            LEFT JOIN placements pl ON et.placement_id = pl.placement_id
             WHERE 1=1
         """
         
         params = []
         
-        # Always filter by user's valid grant IDs
-        if grant_id:
-            # Verify the grant_id belongs to the user
-            if grant_id not in valid_grant_ids:
-                raise HTTPException(status_code=403, detail="Access denied to this grant")
-            query += f" AND im.grant_id = ${len(params) + 1}"
-            params.append(grant_id)
-        else:
-            # Filter by all user's grant IDs
-            query += f" AND im.grant_id = ANY(${len(params) + 1})"
-            params.append(valid_grant_ids)
+        # Filter by user's campaigns instead of grant_ids
+        # Get campaigns for this user
+        user_campaigns = await db.fetch_all("""
+            SELECT campaign_id FROM campaigns 
+            WHERE person_id = $1
+        """, person_id)
         
-        if unread_only:
-            query += " AND im.unread = true"
+        if user_campaigns:
+            campaign_ids = [str(c["campaign_id"]) for c in user_campaigns]
+            query += f" AND et.campaign_id = ANY(${len(params) + 1}::uuid[])"
+            params.append(campaign_ids)
         
-        if starred_only:
-            query += " AND im.starred = true"
+        # TODO: Implement unread/starred tracking in email tables
+        # For now, skip these filters since we don't track them yet
+        # if unread_only:
+        #     query += " AND unread = true"
+        # if starred_only:
+        #     query += " AND starred = true"
             
         if search_query:
-            query += f" AND (im.subject ILIKE ${len(params) + 1} OR im.body_plain ILIKE ${len(params) + 1})"
+            query += f" AND (et.subject ILIKE ${len(params) + 1})"
             params.append(f"%{search_query}%")
         
-        query += " ORDER BY im.thread_id, im.date DESC"
+        query += " ORDER BY et.nylas_thread_id, et.last_message_at DESC"
         
         # Wrap in subquery for pagination
         paginated_query = f"""
@@ -433,16 +452,16 @@ async def get_inbox_threads(
         
         threads = await db.fetch_all(paginated_query, *params)
         
-        # Count total threads
+        # Count total threads from email_threads
         count_query = f"""
-            SELECT COUNT(DISTINCT thread_id) FROM inbox_messages im
+            SELECT COUNT(*) FROM email_threads et
             WHERE 1=1
         """
-        if grant_id:
-            count_query += " AND im.grant_id = $1"
-            total = await db.fetch_val(count_query, grant_id)
+        if user_campaigns:
+            count_query += " AND et.campaign_id = ANY($1::uuid[])"
+            total = await db.fetch_val(count_query, campaign_ids)
         else:
-            total = await db.fetch_val(count_query)
+            total = 0
         
     return {
         "threads": [dict(t) for t in threads] if threads else [],
@@ -458,15 +477,47 @@ async def archive_thread(thread_id: str):
     """Archive an email thread."""
     
     async with get_db_async() as db:
-        # Update all messages in thread to archived folder
-        await db.execute("""
-            UPDATE inbox_messages 
-            SET folder_id = 'archive',
-                updated_at = NOW()
-            WHERE thread_id = $1
+        # First get the internal thread_id from nylas_thread_id
+        thread = await db.fetch_one("""
+            SELECT thread_id FROM email_threads 
+            WHERE nylas_thread_id = $1
         """, thread_id)
         
-    return {"status": "success", "thread_id": thread_id, "action": "archived"}
+        if thread:
+            # Update all messages in thread to archived folder
+            await db.execute("""
+                UPDATE email_messages 
+                SET folder = 'archive'
+                WHERE thread_id = $1
+            """, thread["thread_id"])
+            
+            return {"status": "success", "thread_id": thread_id, "action": "archived"}
+        
+    return {"status": "error", "message": "Thread not found"}
+
+
+@router.delete("/threads/{thread_id}")
+async def delete_thread(thread_id: str):
+    """Move an email thread to trash (soft delete)."""
+    
+    async with get_db_async() as db:
+        # First get the internal thread_id from nylas_thread_id
+        thread = await db.fetch_one("""
+            SELECT thread_id FROM email_threads 
+            WHERE nylas_thread_id = $1
+        """, thread_id)
+        
+        if thread:
+            # Move all messages in thread to trash folder
+            await db.execute("""
+                UPDATE email_messages 
+                SET folder = 'trash'
+                WHERE thread_id = $1
+            """, thread["thread_id"])
+            
+            return {"status": "success", "thread_id": thread_id, "action": "deleted"}
+        
+    return {"status": "error", "message": "Thread not found"}
 
 
 @router.post("/threads/{thread_id}/mark-read")
@@ -474,39 +525,59 @@ async def mark_thread_read(thread_id: str):
     """Mark all messages in a thread as read."""
     
     async with get_db_async() as db:
-        result = await db.execute("""
-            UPDATE inbox_messages 
-            SET unread = false,
-                updated_at = NOW()
-            WHERE thread_id = $1 AND unread = true
+        # First get the internal thread_id from nylas_thread_id
+        thread = await db.fetch_one("""
+            SELECT thread_id FROM email_threads 
+            WHERE nylas_thread_id = $1
         """, thread_id)
         
-    return {"status": "success", "thread_id": thread_id, "messages_updated": result}
+        if thread:
+            # Update all messages in the thread
+            result = await db.execute("""
+                UPDATE email_messages 
+                SET unread = false
+                WHERE thread_id = $1 AND unread = true
+            """, thread["thread_id"])
+            
+            return {"status": "success", "thread_id": thread_id, "messages_updated": result}
+        
+    return {"status": "error", "message": "Thread not found"}
 
 
 @router.post("/threads/{thread_id}/star")
-async def toggle_thread_star(thread_id: str):
-    """Toggle star status for a thread."""
+async def toggle_thread_star(thread_id: str, starred: Optional[bool] = None):
+    """Toggle or set star status for a thread."""
     
     async with get_db_async() as db:
-        # Get current star status
-        current = await db.fetch_one("""
-            SELECT starred FROM inbox_messages 
-            WHERE thread_id = $1 
-            ORDER BY date DESC LIMIT 1
+        # First get the internal thread_id from nylas_thread_id
+        thread = await db.fetch_one("""
+            SELECT thread_id FROM email_threads 
+            WHERE nylas_thread_id = $1
         """, thread_id)
         
-        new_starred = not (current["starred"] if current else False)
+        if thread:
+            # Get current star status if toggling
+            if starred is None:
+                current = await db.fetch_one("""
+                    SELECT starred FROM email_messages 
+                    WHERE thread_id = $1 
+                    ORDER BY message_date DESC LIMIT 1
+                """, thread["thread_id"])
+                
+                new_starred = not (current["starred"] if current else False)
+            else:
+                new_starred = starred
+            
+            # Update all messages in thread
+            await db.execute("""
+                UPDATE email_messages 
+                SET starred = $1
+                WHERE thread_id = $2
+            """, new_starred, thread["thread_id"])
+            
+            return {"status": "success", "thread_id": thread_id, "starred": new_starred}
         
-        # Update all messages in thread
-        await db.execute("""
-            UPDATE inbox_messages 
-            SET starred = $1,
-                updated_at = NOW()
-            WHERE thread_id = $2
-        """, new_starred, thread_id)
-        
-    return {"status": "success", "thread_id": thread_id, "starred": new_starred}
+    return {"status": "error", "message": "Thread not found"}
 
 
 @router.get("/threads/{thread_id}/smart-replies")
@@ -976,33 +1047,86 @@ async def send_email_json(
             tracking=False  # Disable tracking to avoid spam filters
         )
         
-        # Store the sent message in inbox_messages table
+        # Store the sent message in email_messages table
         async with get_db_async() as db:
+            import re
+            from datetime import datetime, timezone
+            import uuid
+            
+            # Extract plain text from HTML
+            def html_to_plain(html_text):
+                # Remove HTML tags
+                plain = re.sub(r'<br\s*/?>', '\n', html_text)
+                plain = re.sub(r'</p>', '\n', plain)
+                plain = re.sub(r'<[^>]+>', '', plain)
+                return plain.strip()
+            
+            # Get sender email from grant
+            sender_info = await db.fetch_one("""
+                SELECT email_account FROM campaigns 
+                WHERE nylas_grant_id = $1 
+                LIMIT 1
+            """, grant_id)
+            sender_email = sender_info["email_account"] if sender_info else ""
+            
+            # Check if thread exists or create new one
+            nylas_thread_id = result.get("thread_id")
+            thread = await db.fetch_one("""
+                SELECT thread_id FROM email_threads 
+                WHERE nylas_thread_id = $1
+            """, nylas_thread_id)
+            
+            if not thread:
+                # Create new thread
+                thread_id = str(uuid.uuid4())
+                await db.execute("""
+                    INSERT INTO email_threads (
+                        thread_id, nylas_thread_id, subject,
+                        last_message_date, message_count, 
+                        has_attachments, created_at, updated_at
+                    ) VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+                """, thread_id, nylas_thread_id, subject,
+                    datetime.now(timezone.utc), 1, bool(attachments))
+            else:
+                thread_id = thread["thread_id"]
+                # Update thread
+                await db.execute("""
+                    UPDATE email_threads 
+                    SET last_message_date = $1,
+                        message_count = message_count + 1,
+                        updated_at = NOW()
+                    WHERE thread_id = $2
+                """, datetime.now(timezone.utc), thread_id)
+            
+            # Store message
+            message_id = str(uuid.uuid4())
             await db.execute("""
-                INSERT INTO inbox_messages (
-                    message_id, grant_id, thread_id, folder_id,
-                    subject, snippet, body_html, body_plain,
-                    from_email, from_name, to_json,
-                    date, unread, starred, synced_at
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW())
-                ON CONFLICT (message_id) DO UPDATE SET
-                    folder_id = 'sent',
-                    synced_at = NOW()
-            """, 
+                INSERT INTO email_messages (
+                    message_id, thread_id, nylas_message_id,
+                    sender_email, sender_name,
+                    recipient_emails, cc_emails, bcc_emails,
+                    subject, snippet, body,
+                    message_date, direction,
+                    folder, unread, starred, grant_id
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+            """,
+                message_id,
+                thread_id,
                 result.get("id"),
-                grant_id,
-                result.get("thread_id"),
-                'sent',  # Folder is 'sent'
+                sender_email,
+                current_user.get("name", ""),
+                to,  # Already a list
+                cc or [],
+                bcc or [],
                 subject,
-                body[:200] if body else '',  # Snippet
-                body if body.startswith('<') else f"<html><body>{body}</body></html>",
-                body.replace('<br>', '\n').replace('</p>', '\n').replace('<[^>]+>', '') if '<' in body else body,
-                result.get("from", [{}])[0].get("email", ""),
-                result.get("from", [{}])[0].get("name", ""),
-                json.dumps([{"email": email} for email in to]),
+                body[:200] if body else '',
+                body,
                 datetime.now(timezone.utc),
-                False,  # Not unread (we sent it)
-                False   # Not starred
+                'outbound',
+                'sent',
+                False,  # Not unread
+                False,  # Not starred
+                grant_id
             )
         
         return {
@@ -1118,33 +1242,86 @@ async def send_email(
             tracking=False  # Disable tracking to avoid spam filters
         )
         
-        # Store the sent message in inbox_messages table
+        # Store the sent message in email_messages table
         async with get_db_async() as db:
+            import re
+            from datetime import datetime, timezone
+            import uuid
+            
+            # Extract plain text from HTML
+            def html_to_plain(html_text):
+                # Remove HTML tags
+                plain = re.sub(r'<br\s*/?>', '\n', html_text)
+                plain = re.sub(r'</p>', '\n', plain)
+                plain = re.sub(r'<[^>]+>', '', plain)
+                return plain.strip()
+            
+            # Get sender email from grant
+            sender_info = await db.fetch_one("""
+                SELECT email_account FROM campaigns 
+                WHERE nylas_grant_id = $1 
+                LIMIT 1
+            """, grant_id)
+            sender_email = sender_info["email_account"] if sender_info else ""
+            
+            # Check if thread exists or create new one
+            nylas_thread_id = result.get("thread_id")
+            thread = await db.fetch_one("""
+                SELECT thread_id FROM email_threads 
+                WHERE nylas_thread_id = $1
+            """, nylas_thread_id)
+            
+            if not thread:
+                # Create new thread
+                thread_id = str(uuid.uuid4())
+                await db.execute("""
+                    INSERT INTO email_threads (
+                        thread_id, nylas_thread_id, subject,
+                        last_message_date, message_count, 
+                        has_attachments, created_at, updated_at
+                    ) VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+                """, thread_id, nylas_thread_id, subject,
+                    datetime.now(timezone.utc), 1, bool(attachments))
+            else:
+                thread_id = thread["thread_id"]
+                # Update thread
+                await db.execute("""
+                    UPDATE email_threads 
+                    SET last_message_date = $1,
+                        message_count = message_count + 1,
+                        updated_at = NOW()
+                    WHERE thread_id = $2
+                """, datetime.now(timezone.utc), thread_id)
+            
+            # Store message
+            message_id = str(uuid.uuid4())
             await db.execute("""
-                INSERT INTO inbox_messages (
-                    message_id, grant_id, thread_id, folder_id,
-                    subject, snippet, body_html, body_plain,
-                    from_email, from_name, to_json,
-                    date, unread, starred, synced_at
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW())
-                ON CONFLICT (message_id) DO UPDATE SET
-                    folder_id = 'sent',
-                    synced_at = NOW()
-            """, 
+                INSERT INTO email_messages (
+                    message_id, thread_id, nylas_message_id,
+                    sender_email, sender_name,
+                    recipient_emails, cc_emails, bcc_emails,
+                    subject, snippet, body,
+                    message_date, direction,
+                    folder, unread, starred, grant_id
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+            """,
+                message_id,
+                thread_id,
                 result.get("id"),
-                grant_id,
-                result.get("thread_id"),
-                'sent',  # Folder is 'sent'
+                sender_email,
+                current_user.get("name", ""),
+                to,  # Already a list
+                cc or [],
+                bcc or [],
                 subject,
-                body[:200] if body else '',  # Snippet
-                body if body.startswith('<') else f"<html><body>{body}</body></html>",
-                body.replace('<br>', '\n').replace('</p>', '\n').replace('<[^>]+>', '') if '<' in body else body,
-                result.get("from", [{}])[0].get("email", ""),
-                result.get("from", [{}])[0].get("name", ""),
-                json.dumps([{"email": email} for email in to]),
+                body[:200] if body else '',
+                body,
                 datetime.now(timezone.utc),
-                False,  # Not unread (we sent it)
-                False   # Not starred
+                'outbound',
+                'sent',
+                False,  # Not unread
+                False,  # Not starred
+                grant_id
             )
         
         return {
