@@ -149,7 +149,7 @@ async def get_thread_details(thread_id: str):
                 et.nylas_thread_id as thread_id,
                 et.subject,
                 et.message_count,
-                et.has_attachments,
+                false as has_attachments,
                 et.pitch_id,
                 et.placement_id,
                 et.campaign_id,
@@ -180,13 +180,14 @@ async def get_thread_details(thread_id: str):
                 em.bcc_emails,
                 em.subject,
                 em.snippet,
-                em.body,
+                em.body_text,
+                em.body_html,
                 em.message_date,
                 em.direction,
                 em.folder,
                 em.unread,
                 em.starred,
-                em.has_attachments,
+                false as has_attachments,
                 em.is_reply
             FROM email_messages em
             WHERE em.thread_id = $1
@@ -199,11 +200,11 @@ async def get_thread_details(thread_id: str):
             pitch_info = await db.fetch_one("""
                 SELECT 
                     p.pitch_id,
-                    p.pitch_subject as subject,
-                    p.pitch_content as content,
+                    p.subject_line as subject,
+                    p.body_snippet as content,
                     p.created_at,
-                    p.sent_at,
-                    p.status,
+                    p.send_ts as sent_at,
+                    p.pitch_state as status,
                     pl.placement_id,
                     pl.current_status as placement_status
                 FROM pitches p
@@ -460,7 +461,8 @@ async def get_inbox_threads(
                 (SELECT starred FROM email_messages 
                  WHERE thread_id = et.thread_id 
                  ORDER BY message_date DESC LIMIT 1) as starred,
-                et.has_attachments,
+                -- has_attachments field doesn't exist in email_threads, set false as default
+                false as has_attachments,
                 et.message_count,
                 CASE 
                     WHEN pl.placement_id IS NOT NULL THEN 'booking_confirmation'
@@ -668,13 +670,22 @@ async def get_smart_replies(thread_id: str):
     """Get AI-generated smart reply suggestions for a thread."""
     
     async with get_db_async() as db:
-        # Get the latest message in thread
-        message = await db.fetch_one("""
-            SELECT body_plain, subject, from_email, from_name
-            FROM inbox_messages 
-            WHERE thread_id = $1
-            ORDER BY date DESC LIMIT 1
+        # First get the internal thread_id from nylas_thread_id
+        thread = await db.fetch_one("""
+            SELECT thread_id FROM email_threads 
+            WHERE nylas_thread_id = $1
         """, thread_id)
+        
+        if not thread:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        
+        # Get the latest message in thread from email_messages
+        message = await db.fetch_one("""
+            SELECT body_text, body_html, subject, sender_email, sender_name
+            FROM email_messages 
+            WHERE thread_id = $1
+            ORDER BY message_date DESC LIMIT 1
+        """, thread["thread_id"])
         
     if not message:
         raise HTTPException(status_code=404, detail="Thread not found")
@@ -683,12 +694,19 @@ async def get_smart_replies(thread_id: str):
     from podcast_outreach.services.ai.gemini_client import GeminiService
     gemini = GeminiService()
     
+    # Use body_text if available, otherwise strip HTML from body_html
+    message_content = message['body_text'] if message['body_text'] else ''
+    if not message_content and message['body_html']:
+        import re
+        # Simple HTML stripping
+        message_content = re.sub(r'<[^>]+>', '', message['body_html'])
+    
     prompt = f"""
     Generate 3 short, professional reply options for this email:
     
     Subject: {message['subject']}
-    From: {message['from_name']} <{message['from_email']}>
-    Message: {message['body_plain'][:500]}
+    From: {message['sender_name'] or 'Unknown'} <{message['sender_email']}>
+    Message: {message_content[:500]}
     
     Provide 3 different reply options:
     1. A positive/accepting response
@@ -701,8 +719,7 @@ async def get_smart_replies(thread_id: str):
     try:
         response = await gemini.create_message(
             prompt, 
-            workflow="smart_replies",
-            temperature=0.7
+            workflow="smart_replies"
         )
         
         # Parse response as JSON
@@ -1166,10 +1183,10 @@ async def send_email_json(
                     INSERT INTO email_threads (
                         thread_id, nylas_thread_id, subject,
                         last_message_date, message_count, 
-                        has_attachments, created_at, updated_at
-                    ) VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+                        created_at, updated_at
+                    ) VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
                 """, thread_id, nylas_thread_id, subject,
-                    datetime.now(timezone.utc), 1, bool(attachments))
+                    datetime.now(timezone.utc), 1)
             else:
                 thread_id = thread["thread_id"]
                 # Update thread
@@ -1361,10 +1378,10 @@ async def send_email(
                     INSERT INTO email_threads (
                         thread_id, nylas_thread_id, subject,
                         last_message_date, message_count, 
-                        has_attachments, created_at, updated_at
-                    ) VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+                        created_at, updated_at
+                    ) VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
                 """, thread_id, nylas_thread_id, subject,
-                    datetime.now(timezone.utc), 1, bool(attachments))
+                    datetime.now(timezone.utc), 1)
             else:
                 thread_id = thread["thread_id"]
                 # Update thread

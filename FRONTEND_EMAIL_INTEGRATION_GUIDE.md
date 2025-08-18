@@ -36,7 +36,7 @@ GET /inbox/threads?folder=inbox&limit=20&offset=0
       "date": "2025-08-17T10:30:00Z",
       "unread": false,
       "starred": true,
-      "has_attachments": false,
+      "has_attachments": false,  // Currently always false (feature pending)
       "message_count": 3,
       "pitch_id": 123,  // If related to a pitch
       "placement_id": 456  // If booking confirmed
@@ -59,7 +59,7 @@ GET /inbox/threads/{thread_id}
     "subject": "Re: Podcast Collaboration",
     "participants": ["host@podcast.com", "client@example.com"],
     "message_count": 3,
-    "has_attachments": false,
+    "has_attachments": false,  // Currently always false (feature pending)
     "pitch_id": 123,
     "placement_id": 456
   },
