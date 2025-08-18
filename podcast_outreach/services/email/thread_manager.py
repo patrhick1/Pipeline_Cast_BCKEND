@@ -364,7 +364,7 @@ class EmailThreadManager:
                 "email_thread_id": thread_record["thread_id"]
             }
             
-            placement = await placement_queries.create_placement_in_db(placement_data)
+            placement = await placement_service.create_placement(placement_data)
             
             if placement:
                 # Update pitch with placement reference

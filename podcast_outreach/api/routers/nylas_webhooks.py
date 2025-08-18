@@ -13,6 +13,7 @@ from podcast_outreach.services.pitches.sender import PitchSenderService
 from podcast_outreach.services.email.monitor import NylasEmailMonitor
 from podcast_outreach.services.events.processor import event_processor
 from podcast_outreach.services.inbox.booking_assistant import BookingAssistantService, map_classification
+from podcast_outreach.services.placements import placement_service
 from podcast_outreach.database.queries import pitches as pitch_queries
 from podcast_outreach.database.queries import pitches_nylas
 from podcast_outreach.database.queries import placements as placement_queries
@@ -754,7 +755,7 @@ async def handle_booking_confirmation(
     )
     
     # Create status history entry
-    await create_status_history(
+    await placement_service.create_status_history(
         placement_id=placement['placement_id'],
         old_status=None,
         new_status="confirmed",
@@ -894,29 +895,7 @@ async def handle_followup(
     logger.info(f"Processed follow-up for pitch {pitch_record['pitch_id']}")
 
 
-async def create_status_history(
-    placement_id: int,
-    old_status: str,
-    new_status: str,
-    changed_by: str
-):
-    """Create status history entry for placement."""
-    
-    async with get_db_async() as db:
-        query = """
-            INSERT INTO status_history (
-                placement_id, old_status, new_status,
-                changed_by, created_at
-            ) VALUES ($1, $2, $3, $4, NOW())
-        """
-        
-        await db.execute(
-            query,
-            placement_id,
-            old_status,
-            new_status,
-            changed_by
-        )
+
 
 
 async def create_review_task(task_data: Dict[str, Any]):

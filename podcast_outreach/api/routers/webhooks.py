@@ -151,7 +151,7 @@ async def instantly_reply_received_webhook(request: Request):
                         }
                         
                         try:
-                            placement = await placement_queries.create_placement(placement_data)
+                            placement = await placement_service.create_placement(placement_data)
                             logger.info(f"Created placement record {placement['placement_id']} for replied pitch")
                             
                             # Update pitch with placement_id
@@ -177,9 +177,10 @@ async def instantly_reply_received_webhook(request: Request):
                                 # Optionally update placement status if needed
                                 if data.get('reply_text_snippet', '').lower().find('yes') != -1:
                                     # Example: update status based on reply content
-                                    await placement_queries.update_placement_in_db(
-                                        pitch_record['placement_id'],
-                                        {"current_status": "confirmed_interest"}
+                                    await placement_service.update_placement_status(
+                                        placement_id=pitch_record['placement_id'],
+                                        new_status="confirmed_interest",
+                                        changed_by="InstantlyWebhook"
                                     )
                             else:
                                 logger.warning(f"Failed to update email thread for placement {pitch_record['placement_id']}")

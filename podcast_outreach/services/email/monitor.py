@@ -123,7 +123,7 @@ class NylasEmailMonitor:
                         "email_thread": email_thread
                     }
                     
-                    placement = await placement_queries.create_placement(placement_data)
+                    placement = await placement_service.create_placement(placement_data)
                     
                     # Update pitch with placement_id
                     await pitch_queries.update_pitch_in_db(
@@ -159,12 +159,10 @@ class NylasEmailMonitor:
                         new_status = self._analyze_reply_for_status(reply_text)
                         
                         if new_status and new_status != updated_placement.get("current_status"):
-                            await placement_queries.update_placement_in_db(
-                                pitch_record['placement_id'],
-                                {
-                                    "current_status": new_status,
-                                    "status_ts": datetime.now(timezone.utc)
-                                }
+                            await placement_service.update_placement_status(
+                                placement_id=pitch_record['placement_id'],
+                                new_status=new_status,
+                                changed_by="NylasEmailMonitor"
                             )
                         
                         result["success"] = True

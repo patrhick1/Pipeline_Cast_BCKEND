@@ -1,0 +1,100 @@
+# podcast_outreach/services/placements.py
+
+import logging
+from typing import Any, Dict, Optional
+from datetime import datetime, timezone
+
+from podcast_outreach.database.connection import get_db_pool
+from podcast_outreach.database.queries import placements as placement_queries
+
+logger = logging.getLogger(__name__)
+
+class PlacementService:
+    """
+    Service for managing placements.
+    """
+
+    async def create_placement(self, placement_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """
+        Creates a new placement and a corresponding status history record.
+        """
+        try:
+            # Create the placement
+            created_placement = await placement_queries.create_placement_in_db(placement_data)
+            if not created_placement:
+                return None
+
+            # Create the initial status history record
+            await self.create_status_history(
+                placement_id=created_placement['placement_id'],
+                old_status=None,
+                new_status=created_placement['current_status'],
+                changed_by="system"
+            )
+
+            return created_placement
+        except Exception as e:
+            logger.exception(f"Error creating placement: {e}")
+            return None
+
+    async def update_placement_status(self, placement_id: int, new_status: str, changed_by: Optional[str] = "system") -> Optional[Dict[str, Any]]:
+        """
+        Updates the status of a placement and creates a status history record.
+        """
+        try:
+            # Get the current placement to find the old status
+            current_placement = await placement_queries.get_placement_by_id(placement_id)
+            if not current_placement:
+                return None
+
+            old_status = current_placement.get('current_status')
+
+            # Update the placement status
+            update_data = {
+                "current_status": new_status,
+                "status_ts": datetime.now(timezone.utc)
+            }
+            updated_placement = await placement_queries.update_placement_in_db(placement_id, update_data)
+
+            # Create the status history record
+            await self.create_status_history(
+                placement_id=placement_id,
+                old_status=old_status,
+                new_status=new_status,
+                changed_by=changed_by
+            )
+
+            return updated_placement
+        except Exception as e:
+            logger.exception(f"Error updating placement status for placement {placement_id}: {e}")
+            return None
+
+    async def create_status_history(self, placement_id: int, old_status: Optional[str], new_status: str, changed_by: str):
+        """
+        Creates a new status history record.
+        """
+        query = """
+        INSERT INTO status_history (
+            placement_id, old_status, new_status, changed_by, changed_at
+        ) VALUES (
+            $1, $2, $3, $4, $5
+        );
+        """
+        pool = await get_db_pool()
+        async with pool.acquire() as conn:
+            try:
+                await conn.execute(
+                    query,
+                    placement_id,
+                    old_status,
+                    new_status,
+                    changed_by,
+                    datetime.now(timezone.utc)
+                )
+                logger.info(f"Status history created for placement {placement_id}: {old_status} -> {new_status}")
+            except Exception as e:
+                logger.exception(f"Error creating status history for placement {placement_id}: {e}")
+                raise
+
+# Singleton instance
+placement_service = PlacementService()

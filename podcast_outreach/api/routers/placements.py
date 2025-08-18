@@ -13,6 +13,7 @@ from podcast_outreach.database.queries import placements as placement_queries
 from podcast_outreach.database.queries import campaigns as campaign_queries # For validation/auth
 from podcast_outreach.database.queries import media as media_queries # For validation
 from podcast_outreach.database.queries import people as people_queries # For client name
+from podcast_outreach.services.placements import placement_service
 
 # Import dependencies for authentication
 from ..dependencies import get_current_user, get_admin_user, get_staff_user
@@ -54,7 +55,7 @@ async def create_placement_api(placement_data: PlacementCreate, user: dict = Dep
 
     placement_dict = placement_data.model_dump()
     try:
-        created_db_placement = await placement_queries.create_placement_in_db(placement_dict)
+        created_db_placement = await placement_service.create_placement(placement_dict)
         if not created_db_placement:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to create placement in database.")
         
@@ -366,10 +367,20 @@ async def update_placement_api(placement_id: int, placement_update_data: Placeme
         return PlacementInDB(**enriched_current)
         
     try:
-        updated_db_placement = await placement_queries.update_placement_in_db(placement_id, update_data)
+        # If the status is being updated, use the placement service
+        if "current_status" in update_data:
+            updated_db_placement = await placement_service.update_placement_status(
+                placement_id=placement_id,
+                new_status=update_data["current_status"],
+                changed_by=user.get("email")
+            )
+        else:
+            # Otherwise, just update the placement directly
+            updated_db_placement = await placement_queries.update_placement_in_db(placement_id, update_data)
+
         if not updated_db_placement:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Placement with ID {placement_id} not found or update failed.")
-        
+
         enriched_placement = await _enrich_placement_details(dict(updated_db_placement))
         return PlacementInDB(**enriched_placement)
     except Exception as e:
