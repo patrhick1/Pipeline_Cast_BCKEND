@@ -32,7 +32,7 @@ from podcast_outreach.services.matches.match_creation import MatchCreationServic
 from podcast_outreach.services.enrichment.quality_score import QualityService
 from podcast_outreach.database.models.media_models import EnrichedPodcastProfile
 from podcast_outreach.config import ORCHESTRATOR_CONFIG, FFMPEG_PATH, FFPROBE_PATH
-from podcast_outreach.utils.memory_monitor import check_memory_usage, memory_guard, cleanup_memory
+from podcast_outreach.utils.memory_monitor import check_memory_usage, memory_guard, cleanup_memory, get_memory_info
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +82,7 @@ class MediaTranscriber:
     DEFAULT_OVERLAP_SECONDS = 30
     MAX_TRANSCRIPT_CHARS_FOR_EMBEDDING = 10000
     MEMORY_AWARE_PROCESSING = os.getenv("MEMORY_AWARE_PROCESSING", "true").lower() == "true"
-    SEQUENTIAL_MEMORY_THRESHOLD = float(os.getenv("SEQUENTIAL_MEMORY_THRESHOLD", "70.0"))
+    SEQUENTIAL_MEMORY_THRESHOLD = float(os.getenv("SEQUENTIAL_MEMORY_THRESHOLD", "65.0"))  # Lowered to trigger sequential processing earlier
 
     def __init__(self, api_key: Optional[str] = None):
         self._model: Optional[genai.GenerativeModel] = None
@@ -405,14 +405,16 @@ class MediaTranscriber:
             logger.error(f"Error processing chunk {chunk_index+1}: {e}", exc_info=True)
             return chunk_index, f"ERROR in chunk {chunk_index+1}: {str(e)}"
 
-    @memory_guard(threshold_percent=50.0, system_threshold=80.0)  # Adjusted thresholds
+    @memory_guard(threshold_percent=50.0, system_threshold=95.0)
     async def _process_long_audio(self, file_path: str, episode_name: Optional[str] = None) -> str:
         logger.info(f"Processing long audio file: {file_path}")
         
-        # Check memory before loading large audio file
+        # Force garbage collection before processing to free up memory
+        cleanup_memory()
+        
+        # Log current memory status
         memory_info = get_memory_info()
-        if memory_info["system_percent"] > 80:
-            raise MemoryError(f"System memory too high ({memory_info['system_percent']:.1f}%) to process long audio file")
+        logger.info(f"Memory before processing: System {memory_info['system_percent']:.1f}%, Process {memory_info['process_percent']:.1f}%")
         
         audio = await asyncio.to_thread(AudioSegment.from_file, file_path)
         chunk_length_ms = self.DEFAULT_CHUNK_MINUTES * 60 * 1000

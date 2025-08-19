@@ -24,13 +24,17 @@ async def init_db_pool():
             connect_timeout_seconds = 30
             pool_acquire_timeout_seconds = 10 # Shorter timeout for frontend requests
 
-            if not all([user, password, host, port, dbname]):
-                logger.error("Database connection parameters missing.")
-                raise ValueError("DB connection parameters missing for DSN.")
-
-            dsn = f"postgresql://{user}:{password}@{host}:{port}/{dbname}?connect_timeout={connect_timeout_seconds}&command_timeout=60"
-            
-            logger.info(f"Initializing frontend DB pool with DSN (connect_timeout={connect_timeout_seconds}s, acquire_timeout={pool_acquire_timeout_seconds}s)")
+            database_url = os.getenv("DATABASE_URL")
+            if database_url:
+                dsn = f"{database_url}&connect_timeout={connect_timeout_seconds}&command_timeout=60"
+                logger.info(f"Initializing frontend DB pool using DATABASE_URL (connect_timeout={connect_timeout_seconds}s, acquire_timeout={pool_acquire_timeout_seconds}s)")
+            else:
+                if not all([user, password, host, port, dbname]):
+                    logger.error("Database connection parameters missing.")
+                    raise ValueError("DB connection parameters missing for DSN.")
+                
+                dsn = f"postgresql://{user}:{password}@{host}:{port}/{dbname}?sslmode=require&connect_timeout={connect_timeout_seconds}&command_timeout=60"
+                logger.info(f"Initializing frontend DB pool with DSN (connect_timeout={connect_timeout_seconds}s, acquire_timeout={pool_acquire_timeout_seconds}s)")
 
             DB_POOL = await asyncpg.create_pool(
                 dsn=dsn,
@@ -60,13 +64,17 @@ async def init_background_task_pool():
             connect_timeout_seconds = 60
             pool_acquire_timeout_seconds = 60 # Longer timeout for background tasks
 
-            if not all([user, password, host, port, dbname]):
-                logger.error("Database connection parameters missing.")
-                raise ValueError("DB connection parameters missing for DSN.")
+            database_url = os.getenv("DATABASE_URL")
+            if database_url:
+                dsn = f"{database_url}&connect_timeout={connect_timeout_seconds}&command_timeout=1800"
+                logger.info(f"Initializing background task DB pool using DATABASE_URL (connect_timeout={connect_timeout_seconds}s, acquire_timeout={pool_acquire_timeout_seconds}s)")
+            else:
+                if not all([user, password, host, port, dbname]):
+                    logger.error("Database connection parameters missing.")
+                    raise ValueError("DB connection parameters missing for DSN.")
 
-            dsn = f"postgresql://{user}:{password}@{host}:{port}/{dbname}?connect_timeout={connect_timeout_seconds}&command_timeout=1800"
-            
-            logger.info(f"Initializing background task DB pool with DSN (connect_timeout={connect_timeout_seconds}s, acquire_timeout={pool_acquire_timeout_seconds}s)")
+                dsn = f"postgresql://{user}:{password}@{host}:{port}/{dbname}?sslmode=require&connect_timeout={connect_timeout_seconds}&command_timeout=1800"
+                logger.info(f"Initializing background task DB pool with DSN (connect_timeout={connect_timeout_seconds}s, acquire_timeout={pool_acquire_timeout_seconds}s)")
 
             BACKGROUND_TASK_POOL = await asyncpg.create_pool(
                 dsn=dsn,
