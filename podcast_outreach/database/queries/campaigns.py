@@ -302,6 +302,32 @@ async def update_campaign(campaign_id: uuid.UUID, update_fields: Dict[str, Any],
             logger.exception(f"Error updating campaign {campaign_id}: {e}")
             raise
 
+            logger.exception(f"Error updating campaign keywords: {e}")
+            raise
+
+async def create_temporary_discovery_campaign(keywords: List[str]) -> Optional[uuid.UUID]:
+    """Creates a temporary, dummy campaign to be used for a single discovery session."""
+    campaign_id = uuid.uuid4()
+    campaign_name = f"temp-discovery-{campaign_id}"
+    # A dummy person_id is required due to foreign key constraints.
+    # In a real application, this might point to a generic system user.
+    dummy_person_id = 1 # Assuming a person with ID 1 exists.
+
+    query = """
+    INSERT INTO campaigns (campaign_id, person_id, campaign_name, campaign_keywords, auto_discovery_enabled)
+    VALUES ($1, $2, $3, $4, FALSE)
+    RETURNING campaign_id;
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            result = await conn.fetchval(query, campaign_id, dummy_person_id, campaign_name, keywords)
+            logger.info(f"Created temporary discovery campaign {result} with {len(keywords)} keywords.")
+            return result
+        except Exception as e:
+            logger.error(f"Failed to create temporary discovery campaign: {e}")
+            return None
+
 async def delete_campaign_from_db(campaign_id: uuid.UUID) -> bool:
     query = "DELETE FROM campaigns WHERE campaign_id = $1;"
     pool = await get_db_pool()

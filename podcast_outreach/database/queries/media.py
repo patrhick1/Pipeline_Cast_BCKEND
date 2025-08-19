@@ -827,3 +827,39 @@ async def update_media_embedding(media_id: int, embedding: list) -> bool:
         except Exception as e:
             logger.error(f"Error updating embedding for media {media_id}: {e}")
             return False
+
+async def search_media_by_keywords(keywords: List[str], limit: int = 20) -> List[Dict[str, Any]]:
+    """Performs a full-text search on the media table against name, description, and ai_description."""
+    if not keywords:
+        return []
+
+    # Create a tsquery string that joins keywords with the OR operator
+    # e.g., 'keyword1' | 'keyword2'
+    tsquery_str = " | ".join(keywords)
+
+    query = """
+    SELECT 
+        media_id, 
+        name, 
+        description,
+        ai_description,
+        image_url,
+        website,
+        host_names,
+        source_api,
+        ts_rank_cd(to_tsvector('english', coalesce(name, '') || ' ' || coalesce(description, '') || ' ' || coalesce(ai_description, '')), to_tsquery('english', $1)) AS rank
+    FROM media
+    WHERE to_tsvector('english', coalesce(name, '') || ' ' || coalesce(description, '') || ' ' || coalesce(ai_description, '')) @@ to_tsquery('english', $1)
+    ORDER BY rank DESC
+    LIMIT $2;
+    """
+    
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            rows = await conn.fetch(query, tsquery_str, limit)
+            logger.info(f"Found {len(rows)} media records matching keywords: {keywords}")
+            return [dict(row) for row in rows]
+        except Exception as e:
+            logger.exception(f"Error searching media by keywords: {e}")
+            return []
