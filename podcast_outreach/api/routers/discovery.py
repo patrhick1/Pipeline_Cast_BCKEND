@@ -7,12 +7,12 @@ from typing import List, Dict, Any
 from podcast_outreach.services.discovery.external_discovery_service import ExternalDiscoveryService
 from podcast_outreach.services.media.podcast_fetcher import MediaFetcher
 from podcast_outreach.services.ai.gemini_client import GeminiService
-from podcast_outreach.api.dependencies import api_key_dependency # Assuming this dependency exists
+from podcast_outreach.api.dependencies import get_api_key
 
 router = APIRouter(
     prefix="/v1/discovery",
     tags=["Discovery"],
-    dependencies=[Depends(api_key_dependency)]
+    dependencies=[Depends(get_api_key)]
 )
 
 # Pydantic Models for Request and Response

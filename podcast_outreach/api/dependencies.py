@@ -1,8 +1,10 @@
 # podcast_outreach/api/dependencies.py
 
 import logging
+import os
 from typing import Dict, Optional, Any
-from fastapi import Request, HTTPException, Depends
+from fastapi import Request, HTTPException, Depends, Security
+from fastapi.security import APIKeyHeader
 from passlib.context import CryptContext
 
 # Database imports
@@ -129,3 +131,16 @@ def get_staff_user(request: Request) -> Dict[str, Any]:
         logger.warning(f"User '{user.get('username')}' with role '{user.get('role')}' attempted staff/admin access.")
         raise HTTPException(status_code=403, detail="Staff or Admin privileges required")
     return user
+
+API_KEY_NAME = "X-API-KEY"
+api_key_header = APIKeyHeader(name=API_KEY_NAME, auto_error=False)
+
+async def get_api_key(api_key: str = Security(api_key_header)):
+    """Dependency to verify the API key in the request header."""
+    expected_api_key = os.getenv("PGL_API_KEY")
+    if not expected_api_key:
+        raise HTTPException(status_code=500, detail="API key not configured on server.")
+
+    if not api_key or api_key != expected_api_key:
+        raise HTTPException(status_code=401, detail="Invalid or missing API Key")
+    return api_key
