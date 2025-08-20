@@ -833,9 +833,30 @@ async def search_media_by_keywords(keywords: List[str], limit: int = 20) -> List
     if not keywords:
         return []
 
-    # Create a tsquery string that joins keywords with the OR operator
-    # e.g., 'keyword1' | 'keyword2'
-    tsquery_str = " | ".join(keywords)
+    # Process keywords to handle multi-word terms properly
+    processed_keywords = []
+    for keyword in keywords:
+        # Remove leading/trailing whitespace
+        keyword = keyword.strip()
+        if not keyword:
+            continue
+            
+        # For multi-word terms, replace spaces with & to create a phrase
+        if ' ' in keyword:
+            # Use & to connect words within a phrase
+            processed_keyword = keyword.replace(' ', ' & ')
+            # Wrap in parentheses to group them
+            processed_keywords.append(f"({processed_keyword})")
+        else:
+            # Single word keywords can be used as-is
+            processed_keywords.append(keyword)
+    
+    if not processed_keywords:
+        return []
+    
+    # Join with OR operator
+    tsquery_str = " | ".join(processed_keywords)
+    logger.debug(f"Processed tsquery: {tsquery_str} from keywords: {keywords}")
 
     query = """
     SELECT 

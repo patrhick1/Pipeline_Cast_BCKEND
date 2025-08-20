@@ -187,7 +187,7 @@ def create_media_table(conn):
         -- existing core fields
         name                      TEXT,
         title                     TEXT,
-        rss_url                   TEXT,
+        rss_url                   TEXT, -- UNIQUE (enforced by idx_media_rss_url_unique) - primary identifier for deduplication
         rss_feed_url              TEXT,
         category                  TEXT,
         language                  VARCHAR(50),
@@ -278,6 +278,8 @@ def create_media_table(conn):
     CREATE INDEX IF NOT EXISTS idx_media_company_id           ON media (company_id);
     CREATE INDEX IF NOT EXISTS idx_media_embedding_hnsw       ON media USING hnsw (embedding vector_cosine_ops);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_media_api_id        ON media (api_id);
+    -- UNIQUE CONSTRAINT ON RSS URL to prevent duplicate podcasts
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_media_rss_url_unique ON media (rss_url) WHERE rss_url IS NOT NULL AND rss_url != '';
     -- NEW INDEXES
     CREATE INDEX IF NOT EXISTS idx_media_last_enriched_ts     ON media (last_enriched_timestamp);
     CREATE INDEX IF NOT EXISTS idx_media_social_stats_fetched ON media (social_stats_last_fetched_at);
