@@ -402,6 +402,29 @@ async def update_media_enrichment_data(media_id: int, update_fields: Dict[str, A
         values.append(val)
         idx += 1
     
+    # Check if any social media or audience fields are being updated
+    social_fields = ['twitter_followers', 'linkedin_connections', 'instagram_followers', 
+                    'tiktok_followers', 'facebook_likes', 'youtube_subscribers', 'audience_size']
+    updating_social = any(field in cleaned_fields for field in social_fields)
+    
+    # If social/audience metrics are being updated, calculate total_reach
+    if updating_social:
+        # Get current values from database for fields not being updated
+        current_media = await get_media_by_id_from_db(media_id)
+        if current_media:
+            total_reach = 0
+            for field in social_fields:
+                # Use the new value if it's being updated, otherwise use existing value
+                value = cleaned_fields.get(field, current_media.get(field))
+                if value and isinstance(value, (int, float)):
+                    total_reach += int(value)
+            
+            # Add total_reach to the update
+            set_clauses.append(f"total_reach = ${idx}")
+            values.append(total_reach)
+            idx += 1
+            logger.info(f"Calculated total_reach for media {media_id}: {total_reach}")
+    
     # Always update last_enriched_timestamp
     set_clauses.append(f"last_enriched_timestamp = NOW()")
 

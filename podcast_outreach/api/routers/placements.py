@@ -237,6 +237,57 @@ async def get_monthly_placements_chart_data(
             detail=f"Failed to fetch monthly placements chart data: {str(e)}"
         )
 
+@router.get("/my-placements", response_model=PaginatedPlacementList, summary="Get My Placements")
+async def get_my_placements(
+    campaign_id: Optional[uuid.UUID] = Query(None, description="Filter by specific campaign"),
+    status: Optional[str] = Query(None, description="Filter by status"),
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=100),
+    user: dict = Depends(get_current_user)
+):
+    """
+    Get placements for the current user's campaigns.
+    This endpoint is optimized for clients to see all their placements.
+    """
+    user_person_id = user.get("person_id")
+    if not user_person_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="User person_id not found")
+    
+    # If a specific campaign is requested, verify ownership
+    if campaign_id:
+        campaign = await campaign_queries.get_campaign_by_id(campaign_id)
+        if not campaign or (user.get("role") == "client" and campaign.get("person_id") != user_person_id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You don't have access to this campaign's placements"
+            )
+    
+    try:
+        # Get placements for this person's campaigns
+        placements, total = await placement_queries.get_placements_for_person_paginated(
+            person_id=user_person_id,
+            campaign_id=campaign_id,
+            status=status,
+            page=page,
+            size=size
+        )
+        
+        # Enrich placement details
+        enriched_placements = []
+        for placement in placements:
+            enriched = await _enrich_placement_details(dict(placement))
+            enriched_placements.append(PlacementInDB(**enriched))
+        
+        return PaginatedPlacementList(
+            items=enriched_placements,
+            total=total,
+            page=page,
+            size=size
+        )
+    except Exception as e:
+        logger.exception(f"Error in get_my_placements: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
 @router.get("/", response_model=PaginatedPlacementList, summary="List Placements")
 async def list_placements_api(
     campaign_id: Optional[uuid.UUID] = Query(None, description="Filter by campaign ID"),
@@ -320,16 +371,34 @@ async def get_placement_api(placement_id: int, user: dict = Depends(get_current_
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 @router.put("/{placement_id}", response_model=PlacementInDB, summary="Update Placement")
-async def update_placement_api(placement_id: int, placement_update_data: PlacementUpdate, user: dict = Depends(get_staff_user)): # Staff/Admin can update
+async def update_placement_api(placement_id: int, placement_update_data: PlacementUpdate, user: dict = Depends(get_current_user)): # Now allows authenticated users (including clients)
     """
     Updates an existing placement record.
+    Clients can only update their own campaign placements.
+    Staff/Admin can update any placement.
     """
+    # First, fetch the placement to check ownership
+    current_placement = await placement_queries.get_placement_by_id(placement_id)
+    if not current_placement:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Placement with ID {placement_id} not found.")
+    
+    # Check permissions
+    user_role = user.get("role", "client")
+    user_person_id = user.get("person_id")
+    
+    if user_role == "client":
+        # For clients, verify they own the campaign associated with this placement
+        campaign = await campaign_queries.get_campaign_by_id(current_placement["campaign_id"])
+        if not campaign or campaign.get("person_id") != user_person_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You don't have permission to update this placement. You can only update placements for your own campaigns."
+            )
+    # Staff and admin users can update any placement (no additional check needed)
+    
     update_data = placement_update_data.model_dump(exclude_unset=True)
     if not update_data:
         # Fetch and return current if no update data provided
-        current_placement = await placement_queries.get_placement_by_id(placement_id)
-        if not current_placement:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Placement with ID {placement_id} not found.")
         enriched_current = await _enrich_placement_details(dict(current_placement))
         return PlacementInDB(**enriched_current)
         
@@ -353,6 +422,26 @@ async def update_placement_api(placement_id: int, placement_update_data: Placeme
     except Exception as e:
         logger.exception(f"Error in update_placement_api for ID {placement_id}: {e}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+@router.patch("/{placement_id}", response_model=PlacementInDB, summary="Partially Update Placement")
+async def patch_placement_api(placement_id: int, placement_update_data: PlacementUpdate, user: dict = Depends(get_current_user)):
+    """
+    Partially updates a placement record (same as PUT but more explicit about partial updates).
+    Clients can only update their own campaign placements.
+    Staff/Admin can update any placement.
+    
+    Clients can update:
+    - current_status (to track booking progress)
+    - meeting_date (pre-interview date)
+    - call_date (separate call if needed)
+    - recording_date (actual podcast recording)
+    - go_live_date (when episode will be published)
+    - episode_link (once published)
+    - notes (any additional notes)
+    - outreach_topic (topic being discussed)
+    """
+    # Use the same logic as PUT endpoint
+    return await update_placement_api(placement_id, placement_update_data, user)
 
 @router.delete("/{placement_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete Placement")
 async def delete_placement_api(placement_id: int, user: dict = Depends(get_admin_user)): # Only Admin can delete

@@ -179,20 +179,27 @@ class QualityService:
         """Calculates social media presence score (0-1) by summing all followers across platforms."""
         cfg = QUALITY_CONFIG["social_metrics"]
         
-        # Sum all followers across all available platforms
+        # Use total_reach if available, otherwise sum all followers
         total_followers = 0
         
-        # Add followers from each platform if available
-        if profile.twitter_followers:
-            total_followers += profile.twitter_followers
-        if profile.instagram_followers:
-            total_followers += profile.instagram_followers
-        if profile.youtube_subscribers:
-            total_followers += profile.youtube_subscribers
-        if profile.tiktok_followers:
-            total_followers += profile.tiktok_followers
-        if profile.facebook_likes:
-            total_followers += profile.facebook_likes
+        # Check if total_reach is available (excluding audience_size since we want just social)
+        if hasattr(profile, 'total_reach') and profile.total_reach:
+            # Subtract audience_size to get just social followers
+            total_followers = profile.total_reach
+            if profile.audience_size:
+                total_followers -= profile.audience_size
+        else:
+            # Fallback to summing individual platforms
+            if profile.twitter_followers:
+                total_followers += profile.twitter_followers
+            if profile.instagram_followers:
+                total_followers += profile.instagram_followers
+            if profile.youtube_subscribers:
+                total_followers += profile.youtube_subscribers
+            if profile.tiktok_followers:
+                total_followers += profile.tiktok_followers
+            if profile.facebook_likes:
+                total_followers += profile.facebook_likes
             
         # Apply minimum threshold
         if total_followers < cfg["min_followers_for_score"]:

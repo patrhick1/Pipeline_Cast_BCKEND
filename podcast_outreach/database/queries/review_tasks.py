@@ -11,8 +11,8 @@ async def create_review_task_in_db(task_data: Dict[str, Any]) -> Optional[Dict[s
     """Creates a new review task in the database."""
     query = """
     INSERT INTO review_tasks (
-        task_type, related_id, campaign_id, assigned_to, status, notes
-    ) VALUES ($1, $2, $3, $4, $5, $6)
+        task_type, related_id, campaign_id, assigned_to, status, notes, reject_reason
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7)
     RETURNING *;
     """
     pool = await get_db_pool()
@@ -25,7 +25,8 @@ async def create_review_task_in_db(task_data: Dict[str, Any]) -> Optional[Dict[s
                 task_data.get('campaign_id'), # campaign_id can be None for other task types potentially
                 task_data.get('assigned_to'),
                 task_data.get('status', 'pending'), # Default status if not provided
-                task_data.get('notes')
+                task_data.get('notes'),
+                task_data.get('reject_reason')
             )
             if row:
                 logger.info(f"ReviewTask created for type '{row['task_type']}' related_id {row['related_id']}")
@@ -35,8 +36,8 @@ async def create_review_task_in_db(task_data: Dict[str, Any]) -> Optional[Dict[s
             logger.exception(f"Error creating ReviewTask in DB: {e}")
             raise
 
-async def update_review_task_status_in_db(review_task_id: int, status: str, notes: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """Updates the status and completed_at timestamp of a review task. Optionally updates notes."""
+async def update_review_task_status_in_db(review_task_id: int, status: str, notes: Optional[str] = None, reject_reason: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Updates the status and completed_at timestamp of a review task. Optionally updates notes and reject_reason."""
     set_clauses = ["status = $1", "completed_at = NOW()"]
     values = [status]
     idx = 2 # Start parameter index from $2
@@ -44,6 +45,11 @@ async def update_review_task_status_in_db(review_task_id: int, status: str, note
     if notes is not None:
         set_clauses.append(f"notes = ${idx}")
         values.append(notes)
+        idx += 1
+    
+    if reject_reason is not None:
+        set_clauses.append(f"reject_reason = ${idx}")
+        values.append(reject_reason)
         idx += 1
 
     query = f"""
@@ -79,7 +85,7 @@ async def get_review_task_by_id_from_db(review_task_id: int) -> Optional[Dict[st
             logger.exception(f"Error fetching ReviewTask by ID {review_task_id}: {e}")
             raise
 
-async def process_match_suggestion_approval(review_task_id: int, new_status: str, approver_notes: Optional[str] = None) -> bool:
+async def process_match_suggestion_approval(review_task_id: int, new_status: str, approver_notes: Optional[str] = None, reject_reason: Optional[str] = None) -> bool:
     """Processes the approval/rejection of a review task, specifically handling match_suggestion approvals."""
     
     # Step 1: Fetch the review task to get its details (like task_type and related_id)
@@ -88,8 +94,8 @@ async def process_match_suggestion_approval(review_task_id: int, new_status: str
         logger.error(f"ReviewTask ID {review_task_id} not found. Cannot process approval.")
         return False
 
-    # Step 2: Update the review task itself
-    updated_review_task = await update_review_task_status_in_db(review_task_id, new_status, approver_notes)
+    # Step 2: Update the review task itself, including reject_reason if status is 'rejected'
+    updated_review_task = await update_review_task_status_in_db(review_task_id, new_status, approver_notes, reject_reason)
     if not updated_review_task:
         logger.error(f"Failed to update ReviewTask ID {review_task_id}. Aborting further processing.")
         return False

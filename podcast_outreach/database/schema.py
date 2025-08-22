@@ -243,6 +243,9 @@ def create_media_table(conn):
         youtube_subscribers       INTEGER,
         publishing_frequency_days REAL,
         last_enriched_timestamp   TIMESTAMPTZ, -- When was this record last enriched
+        
+        -- NEW: Total Reach - Combined audience and social followers
+        total_reach               INTEGER, -- Sum of audience_size + all social media followers
         -- NEW: Data Provenance & Confidence Fields
         website_source            TEXT, -- e.g., 'api_listennotes', 'llm_discovery', 'manual'
         website_confidence        NUMERIC(3, 2), -- e.g., 1.00 for manual, 0.90 for API, 0.60 for LLM
@@ -767,7 +770,8 @@ def create_review_tasks(conn):
         status VARCHAR(50) DEFAULT 'pending',
         created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
         completed_at TIMESTAMPTZ,
-        notes TEXT
+        notes TEXT,
+        reject_reason TEXT -- Optional reason provided when rejecting a match
     );
     CREATE INDEX IF NOT EXISTS idx_review_tasks_campaign_id ON review_tasks (campaign_id);
     CREATE INDEX IF NOT EXISTS idx_review_tasks_assigned_to ON review_tasks (assigned_to);

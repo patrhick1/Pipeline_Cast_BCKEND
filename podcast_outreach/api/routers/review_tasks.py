@@ -13,6 +13,7 @@ from podcast_outreach.database.queries import media as media_queries
 from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.database.queries import match_suggestions as match_queries
 from podcast_outreach.api.dependencies import get_current_user # Assuming you have this dependency
+from podcast_outreach.utils.reach_calculator import calculate_reach_range
 
 logger = logging.getLogger(__name__)
 router = APIRouter(
@@ -265,7 +266,8 @@ async def update_review_task(
             success = await review_task_queries.process_match_suggestion_approval(
                 review_task_id=review_task_id,
                 new_status=update_data.status,
-                approver_notes=update_data.notes
+                approver_notes=update_data.notes,
+                reject_reason=update_data.reject_reason if update_data.status == 'rejected' else None
             )
             if not success:
                 raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, 
@@ -365,7 +367,8 @@ async def approve_review_task(
             success = await review_task_queries.process_match_suggestion_approval(
                 review_task_id=review_task_id,
                 new_status=approval_data.status,
-                approver_notes=approval_data.notes
+                approver_notes=approval_data.notes,
+                reject_reason=approval_data.reject_reason if approval_data.status == 'rejected' else None
             )
             if not success:
                 raise HTTPException(
@@ -507,6 +510,16 @@ async def _build_enhanced_review_task_optimized(
                 else:
                     potential_concerns.append(f"✗ {criterion}")
     
+    # Calculate reach range if media data is available
+    total_reach = None
+    reach_estimate_min = None
+    reach_estimate_max = None
+    reach_category = None
+    
+    if media_data and media_data.get("total_reach"):
+        total_reach = media_data["total_reach"]
+        reach_estimate_min, reach_estimate_max, reach_category = calculate_reach_range(total_reach)
+    
     return EnhancedReviewTaskResponse(
         review_task_id=task["review_task_id"],
         task_type=task["task_type"],
@@ -515,6 +528,7 @@ async def _build_enhanced_review_task_optimized(
         status=task["status"],
         created_at=task["created_at"],
         completed_at=task.get("completed_at"),
+        reject_reason=task.get("reject_reason"),
         
         # Campaign context
         campaign_name=campaign_data.get("campaign_name") if campaign_data else None,
@@ -539,6 +553,12 @@ async def _build_enhanced_review_task_optimized(
         # Discovery context
         discovery_keyword=discovery_data.get("discovery_keyword") if discovery_data else None,
         discovered_at=discovery_data.get("discovered_at") if discovery_data else None,
+        
+        # Reach metrics
+        total_reach=total_reach,
+        reach_estimate_min=reach_estimate_min,
+        reach_estimate_max=reach_estimate_max,
+        reach_category=reach_category,
         
         # AI Vetting Results
         vetting_score=vetting_score,
@@ -647,6 +667,16 @@ async def _build_enhanced_review_task(task: dict) -> EnhancedReviewTaskResponse:
                 else:
                     potential_concerns.append(f"✗ {criterion}")
     
+    # Calculate reach range if media data is available
+    total_reach = None
+    reach_estimate_min = None
+    reach_estimate_max = None
+    reach_category = None
+    
+    if media_data and media_data.get("total_reach"):
+        total_reach = media_data["total_reach"]
+        reach_estimate_min, reach_estimate_max, reach_category = calculate_reach_range(total_reach)
+    
     return EnhancedReviewTaskResponse(
         review_task_id=task["review_task_id"],
         task_type=task["task_type"],
@@ -655,6 +685,7 @@ async def _build_enhanced_review_task(task: dict) -> EnhancedReviewTaskResponse:
         status=task["status"],
         created_at=task["created_at"],
         completed_at=task.get("completed_at"),
+        reject_reason=task.get("reject_reason"),
         
         # Campaign context
         campaign_name=campaign_data.get("campaign_name") if campaign_data else None,
@@ -679,6 +710,12 @@ async def _build_enhanced_review_task(task: dict) -> EnhancedReviewTaskResponse:
         # Discovery context
         discovery_keyword=discovery_data.get("discovery_keyword") if discovery_data else None,
         discovered_at=discovery_data.get("discovered_at") if discovery_data else None,
+        
+        # Reach metrics
+        total_reach=total_reach,
+        reach_estimate_min=reach_estimate_min,
+        reach_estimate_max=reach_estimate_max,
+        reach_category=reach_category,
         
         # AI Vetting Results (from task or match_data)
         vetting_score=task.get("vetting_score") or (match_data.get("vetting_score") if match_data else None),

@@ -18,11 +18,13 @@ class ReviewTaskUpdate(BaseModel):
     status: Optional[str] = Field(None, description="New status for the review task")
     assigned_to_id: Optional[int] = Field(None, alias="assigned_to", description="ID of the person to assign this task to")
     notes: Optional[str] = Field(None, description="Additional notes for the review task update")
+    reject_reason: Optional[str] = Field(None, description="Reason for rejection (optional when status is 'rejected')")
 
 class ReviewTaskResponse(ReviewTaskBase):
     review_task_id: int
     created_at: datetime
     completed_at: Optional[datetime] = None
+    reject_reason: Optional[str] = Field(None, description="Reason for rejection if status is 'rejected'")
     # Enriched fields (especially for pitch_review tasks)
     draft_text: Optional[str] = None
     subject_line: Optional[str] = None

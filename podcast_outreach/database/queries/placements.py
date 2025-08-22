@@ -161,11 +161,12 @@ async def get_placements_paginated(
 
 async def get_placements_for_person_paginated(
     person_id: int,
-    campaign_id_filter: Optional[uuid.UUID] = None, # Optional: further filter by specific campaign of this person
+    campaign_id: Optional[uuid.UUID] = None, # Optional: further filter by specific campaign of this person
+    status: Optional[str] = None, # Optional: filter by placement status
     page: int = 1,
     size: int = 20
 ) -> Tuple[List[Dict[str, Any]], int]:
-    """Fetches placements for all campaigns belonging to a specific person, with pagination."""
+    """Fetches placements for all campaigns belonging to a specific person, with pagination and filtering."""
     offset = (page - 1) * size
     
     base_query = """
@@ -176,9 +177,13 @@ async def get_placements_for_person_paginated(
     params = [person_id]
     
     conditions = []
-    if campaign_id_filter:
+    if campaign_id:
         conditions.append(f"p.campaign_id = ${len(params) + 1}")
-        params.append(campaign_id_filter)
+        params.append(campaign_id)
+    
+    if status:
+        conditions.append(f"p.current_status = ${len(params) + 1}")
+        params.append(status)
         
     where_clause_additional = " AND " + " AND ".join(conditions) if conditions else ""
 

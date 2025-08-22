@@ -82,6 +82,12 @@ class EnhancedReviewTaskResponse(BaseModel):
     discovery_keyword: Optional[str] = Field(None, description="Keyword used to discover this podcast")
     discovered_at: Optional[datetime] = Field(None, description="When podcast was discovered")
     
+    # Reach metrics
+    total_reach: Optional[int] = Field(None, description="Total estimated reach (audience + social followers)")
+    reach_estimate_min: Optional[int] = Field(None, description="Minimum estimated reach for display")
+    reach_estimate_max: Optional[int] = Field(None, description="Maximum estimated reach for display")
+    reach_category: Optional[str] = Field(None, description="Reach category: Nano, Micro, Mid-tier, Macro, Mega")
+    
     # AI Vetting Results (for match_suggestion tasks)
     vetting_score: Optional[int] = Field(None, description="AI vetting score (0-100)")
     vetting_reasoning: Optional[str] = Field(None, description="Detailed AI reasoning")
@@ -96,6 +102,7 @@ class EnhancedReviewTaskResponse(BaseModel):
     recommendation: Optional[str] = Field(None, description="High-level recommendation: Highly Recommended, Good Match, etc.")
     key_highlights: Optional[List[str]] = Field(None, description="Key points from AI analysis")
     potential_concerns: Optional[List[str]] = Field(None, description="Any concerns identified by AI")
+    reject_reason: Optional[str] = Field(None, description="Reason for rejection if status is 'rejected'")
     
     # Pitch-related fields (for pitch_review tasks)
     pitch_gen_id: Optional[int] = Field(None, description="ID of the pitch generation")
@@ -113,6 +120,7 @@ class ReviewTaskApprovalRequest(BaseModel):
     """Request to approve/reject a review task"""
     status: str = Field(..., description="approved, rejected")
     notes: Optional[str] = Field(None, description="Optional notes from reviewer")
+    reject_reason: Optional[str] = Field(None, description="Reason for rejection (optional when status is 'rejected')")
     
 class ReviewTaskFilters(BaseModel):
     """Filters for review task listing"""

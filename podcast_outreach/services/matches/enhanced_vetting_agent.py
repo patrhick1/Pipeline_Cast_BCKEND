@@ -29,8 +29,8 @@ class CriterionScore(BaseModel):
 
 class VettingAnalysis(BaseModel):
     scores: List[CriterionScore] = Field(description="A list of scores for each criterion.")
-    final_summary: str = Field(description="A final summary of the podcast's fit, explaining the overall score.")
-    topic_match_analysis: str = Field(description="Specific analysis of how well the podcast topics match the client's expertise areas.")
+    final_summary: str = Field(description="A concise final summary of the podcast's fit, explaining the overall score. MUST be between 200-300 words.")
+    topic_match_analysis: str = Field(description="Specific analysis of how well the podcast topics match the client's expertise areas. Keep to 100-150 words.")
 
 # --- Enhanced Vetting Agent Service ---
 
@@ -302,8 +302,13 @@ class EnhancedVettingAgent:
         4. Be generous with scoring - if there's reasonable alignment, score in the 70-80 range
 
         Additionally, provide:
-        - A detailed topic match analysis explaining how well the podcast's content aligns with the client's expertise
-        - A final summary assessing overall fit
+        - A topic_match_analysis (100-150 words): Brief analysis of topic alignment with client's expertise
+        - A final_summary (200-300 words): Comprehensive assessment of overall fit explaining the score
+        
+        IMPORTANT LENGTH REQUIREMENTS:
+        - final_summary MUST be between 200-300 words - no more, no less
+        - topic_match_analysis MUST be between 100-150 words
+        - Be concise but comprehensive, focusing on key strengths and potential concerns
 
         Generate a JSON object that adheres to the VettingAnalysis schema.
         """
@@ -378,7 +383,16 @@ class EnhancedVettingAgent:
             # 5. Calculate final score
             final_score = self._calculate_final_weighted_score(analysis, checklist)
 
-            # 6. Compile comprehensive results
+            # 6. Log word counts for monitoring (but don't truncate)
+            final_summary_word_count = len(analysis.final_summary.split())
+            topic_analysis_word_count = len(analysis.topic_match_analysis.split())
+            
+            if final_summary_word_count > 300:
+                logger.info(f"Final summary has {final_summary_word_count} words (target: 200-300)")
+            if topic_analysis_word_count > 150:
+                logger.info(f"Topic analysis has {topic_analysis_word_count} words (target: 100-150)")
+
+            # 7. Compile comprehensive results (using original text, no truncation)
             vetting_results = {
                 "vetting_score": final_score,
                 "vetting_reasoning": analysis.final_summary,
