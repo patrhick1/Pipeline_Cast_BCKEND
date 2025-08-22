@@ -26,18 +26,15 @@ async def init_db_pool():
 
             database_url = os.getenv("DATABASE_URL")
             if database_url:
-                # Check if URL already has query parameters
-                if '?' in database_url:
-                    dsn = f"{database_url}&connect_timeout={connect_timeout_seconds}&command_timeout=60"
-                else:
-                    dsn = f"{database_url}?connect_timeout={connect_timeout_seconds}&command_timeout=60"
+                # Use the DATABASE_URL as-is, don't add parameters to the DSN
+                dsn = database_url
                 logger.info(f"Initializing frontend DB pool using DATABASE_URL (connect_timeout={connect_timeout_seconds}s, acquire_timeout={pool_acquire_timeout_seconds}s)")
             else:
                 if not all([user, password, host, port, dbname]):
                     logger.error("Database connection parameters missing.")
                     raise ValueError("DB connection parameters missing for DSN.")
                 
-                dsn = f"postgresql://{user}:{password}@{host}:{port}/{dbname}?sslmode=require&connect_timeout={connect_timeout_seconds}&command_timeout=60"
+                dsn = f"postgresql://{user}:{password}@{host}:{port}/{dbname}?sslmode=require"
                 logger.info(f"Initializing frontend DB pool with DSN (connect_timeout={connect_timeout_seconds}s, acquire_timeout={pool_acquire_timeout_seconds}s)")
 
             DB_POOL = await asyncpg.create_pool(
@@ -47,7 +44,10 @@ async def init_db_pool():
                 command_timeout=60, # Shorter timeout for frontend operations
                 timeout=pool_acquire_timeout_seconds, # Quick timeout for responsive UI
                 max_queries=10000,  # Reasonable limit per connection
-                max_inactive_connection_lifetime=300  # 5 minutes for frontend connections
+                max_inactive_connection_lifetime=300,  # 5 minutes for frontend connections
+                server_settings={
+                    'application_name': 'pgl_frontend'
+                }
             )
             logger.info("Frontend database connection pool initialized successfully.")
         except Exception as e:
@@ -70,18 +70,15 @@ async def init_background_task_pool():
 
             database_url = os.getenv("DATABASE_URL")
             if database_url:
-                # Check if URL already has query parameters
-                if '?' in database_url:
-                    dsn = f"{database_url}&connect_timeout={connect_timeout_seconds}&command_timeout=1800"
-                else:
-                    dsn = f"{database_url}?connect_timeout={connect_timeout_seconds}&command_timeout=1800"
+                # Use the DATABASE_URL as-is, don't add parameters to the DSN
+                dsn = database_url
                 logger.info(f"Initializing background task DB pool using DATABASE_URL (connect_timeout={connect_timeout_seconds}s, acquire_timeout={pool_acquire_timeout_seconds}s)")
             else:
                 if not all([user, password, host, port, dbname]):
                     logger.error("Database connection parameters missing.")
                     raise ValueError("DB connection parameters missing for DSN.")
 
-                dsn = f"postgresql://{user}:{password}@{host}:{port}/{dbname}?sslmode=require&connect_timeout={connect_timeout_seconds}&command_timeout=1800"
+                dsn = f"postgresql://{user}:{password}@{host}:{port}/{dbname}?sslmode=require"
                 logger.info(f"Initializing background task DB pool with DSN (connect_timeout={connect_timeout_seconds}s, acquire_timeout={pool_acquire_timeout_seconds}s)")
 
             BACKGROUND_TASK_POOL = await asyncpg.create_pool(
@@ -91,7 +88,10 @@ async def init_background_task_pool():
                 command_timeout=1800, # Extended timeout for long AI operations (30 minutes)
                 timeout=pool_acquire_timeout_seconds, # Longer timeout for background tasks
                 max_queries=50000,  # Higher limit for background processing
-                max_inactive_connection_lifetime=3600  # 1 hour for long-running tasks
+                max_inactive_connection_lifetime=3600,  # 1 hour for long-running tasks
+                server_settings={
+                    'application_name': 'pgl_background'
+                }
             )
             logger.info("Background task database connection pool initialized successfully.")
         except Exception as e:
