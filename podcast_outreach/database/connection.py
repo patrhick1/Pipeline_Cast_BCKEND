@@ -26,7 +26,11 @@ async def init_db_pool():
 
             database_url = os.getenv("DATABASE_URL")
             if database_url:
-                dsn = f"{database_url}&connect_timeout={connect_timeout_seconds}&command_timeout=60"
+                # Check if URL already has query parameters
+                if '?' in database_url:
+                    dsn = f"{database_url}&connect_timeout={connect_timeout_seconds}&command_timeout=60"
+                else:
+                    dsn = f"{database_url}?connect_timeout={connect_timeout_seconds}&command_timeout=60"
                 logger.info(f"Initializing frontend DB pool using DATABASE_URL (connect_timeout={connect_timeout_seconds}s, acquire_timeout={pool_acquire_timeout_seconds}s)")
             else:
                 if not all([user, password, host, port, dbname]):
@@ -66,7 +70,11 @@ async def init_background_task_pool():
 
             database_url = os.getenv("DATABASE_URL")
             if database_url:
-                dsn = f"{database_url}&connect_timeout={connect_timeout_seconds}&command_timeout=1800"
+                # Check if URL already has query parameters
+                if '?' in database_url:
+                    dsn = f"{database_url}&connect_timeout={connect_timeout_seconds}&command_timeout=1800"
+                else:
+                    dsn = f"{database_url}?connect_timeout={connect_timeout_seconds}&command_timeout=1800"
                 logger.info(f"Initializing background task DB pool using DATABASE_URL (connect_timeout={connect_timeout_seconds}s, acquire_timeout={pool_acquire_timeout_seconds}s)")
             else:
                 if not all([user, password, host, port, dbname]):
