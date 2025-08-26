@@ -13,7 +13,6 @@ from podcast_outreach.services.ai.utils import generate_genre_ids, generate_pods
 from podcast_outreach.services.ai.openai_client import OpenAIService
 from podcast_outreach.database.queries.media_upsert_fix import upsert_media_with_rss_fallback
 from podcast_outreach.database.connection import get_db_pool
-from podcast_outreach.services.media.episode_handler import EpisodeHandlerService
 from podcast_outreach.utils.exceptions import APIClientError, RateLimitError
 
 logger = logging.getLogger(__name__)
@@ -35,7 +34,6 @@ class StandaloneDiscoveryService:
         self.openai_service = OpenAIService()
         self.listennotes_client = ListenNotesAPIClient()
         self.podscan_client = PodscanAPIClient()
-        self.episode_handler_service = EpisodeHandlerService()
         logger.info("StandaloneDiscoveryService initialized.")
 
     async def _analyze_query(self, natural_query: str) -> Dict[str, Any]:
@@ -136,7 +134,7 @@ class StandaloneDiscoveryService:
         offset = 0
         
         try:
-            response = await self.listennotes_client.search_podcasts(
+            response = self.listennotes_client.search_podcasts(
                 query=keyword,
                 genre_ids=genre_ids,
                 offset=offset,
@@ -173,13 +171,7 @@ class StandaloneDiscoveryService:
                 if media and media.get('media_id'):
                     media_ids.append(media['media_id'])
                     processed_ids.add(api_id)
-                    
-                    # Fetch episodes for new podcasts
-                    if not await media_queries.check_media_exists_by_api_id(api_id):
-                        await self.episode_handler_service.fetch_and_store_latest_episodes(
-                            media_id=media['media_id'], 
-                            num_latest=10
-                        )
+                    # Episode fetching removed - episodes will be fetched by background tasks
                         
         except (RateLimitError, APIClientError) as e:
             logger.warning(f"ListenNotes API error for '{keyword}': {e}")
@@ -200,7 +192,7 @@ class StandaloneDiscoveryService:
         page = 1
         
         try:
-            response = await self.podscan_client.search_podcasts(
+            response = self.podscan_client.search_podcasts(
                 query=keyword,
                 category_ids=category_ids,
                 page=page,
@@ -240,13 +232,7 @@ class StandaloneDiscoveryService:
                 if media and media.get('media_id'):
                     media_ids.append(media['media_id'])
                     processed_ids.add(api_id)
-                    
-                    # Fetch episodes for new podcasts
-                    if not await media_queries.check_media_exists_by_api_id(api_id):
-                        await self.episode_handler_service.fetch_and_store_latest_episodes(
-                            media_id=media['media_id'], 
-                            num_latest=10
-                        )
+                    # Episode fetching removed - episodes will be fetched by background tasks
                         
         except (RateLimitError, APIClientError) as e:
             logger.warning(f"Podscan API error for '{keyword}': {e}")

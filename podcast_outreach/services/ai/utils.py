@@ -54,7 +54,7 @@ async def generate_genre_ids(openai_service: OpenAIService, run_keyword: str, re
         workflow="generate_listennotes_genre_ids",
         parse_json=True,
         json_key="ids",
-        related_campaign_id=record_id,
+        related_campaign_id=None,
         related_media_id=None
     )
     if isinstance(genre_ids_str, str):
@@ -100,7 +100,7 @@ async def generate_podscan_category_ids(openai_service: OpenAIService, run_keywo
         workflow="generate_podscan_category_ids",
         parse_json=True,
         json_key="ids",
-        related_campaign_id=record_id,
+        related_campaign_id=None,
         related_media_id=None
     )
     if isinstance(category_ids_str, str):
