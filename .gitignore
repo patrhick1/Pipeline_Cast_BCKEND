@@ -46,6 +46,8 @@ old script/
 # Documentation Archive
 docs_archive/
 
+openai_responses/
+
 # Replit specific
 .replit
 replit.nix

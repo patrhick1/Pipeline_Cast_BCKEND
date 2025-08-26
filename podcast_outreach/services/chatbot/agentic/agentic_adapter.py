@@ -221,7 +221,8 @@ class AgenticChatbotAdapter:
             return False
         
         # Check if conversation was started with agentic
-        if conversation_data.get('metadata', {}).get('is_agentic'):
+        meta = conversation_data.get("conversation_metadata", {})  # was "metadata"
+        if meta.get("is_agentic"):
             return True
         
         # Check rollout percentage

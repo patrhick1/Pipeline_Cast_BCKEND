@@ -17,11 +17,12 @@ async def create_pitch_generation_in_db(pitch_gen_data: Dict[str, Any]) -> Optio
     """
     query = """
     INSERT INTO pitch_generations (
-        campaign_id, media_id, template_id, draft_text, ai_model_used,
+        campaign_id, media_id, match_id, pitch_type, sequence_number, 
+        parent_pitch_gen_id, template_id, draft_text, ai_model_used,
         pitch_topic, temperature, reviewer_id, reviewed_at,
         final_text, send_ready_bool, generation_status
     ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
     ) RETURNING *;
     """
     pool = await get_db_pool()
@@ -31,6 +32,10 @@ async def create_pitch_generation_in_db(pitch_gen_data: Dict[str, Any]) -> Optio
                 query,
                 pitch_gen_data['campaign_id'],
                 pitch_gen_data['media_id'],
+                pitch_gen_data.get('match_id'),
+                pitch_gen_data.get('pitch_type', 'initial'),
+                pitch_gen_data.get('sequence_number', 1),
+                pitch_gen_data.get('parent_pitch_gen_id'),
                 pitch_gen_data['template_id'],
                 pitch_gen_data['draft_text'],
                 pitch_gen_data.get('ai_model_used'),
@@ -166,4 +171,52 @@ async def get_all_pitch_generations_from_db(skip: int = 0, limit: int = 100) -> 
             return [dict(row) for row in rows]
         except Exception as e:
             logger.exception(f"Error fetching all pitch generations: {e}")
+            raise
+
+async def get_pitch_generations_by_match(match_id: int) -> List[Dict[str, Any]]:
+    """Get all pitch generations for a specific match, ordered by sequence number."""
+    query = """
+    SELECT * FROM pitch_generations 
+    WHERE match_id = $1 
+    ORDER BY sequence_number ASC, generated_at ASC;
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            rows = await conn.fetch(query, match_id)
+            return [dict(row) for row in rows]
+        except Exception as e:
+            logger.exception(f"Error fetching pitch generations for match {match_id}: {e}")
+            raise
+
+async def get_pitch_generation_by_match_and_type(match_id: int, pitch_type: str) -> Optional[Dict[str, Any]]:
+    """Get a specific pitch generation by match and type."""
+    query = """
+    SELECT * FROM pitch_generations 
+    WHERE match_id = $1 AND pitch_type = $2
+    LIMIT 1;
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            row = await conn.fetchrow(query, match_id, pitch_type)
+            return dict(row) if row else None
+        except Exception as e:
+            logger.exception(f"Error fetching pitch generation for match {match_id} and type {pitch_type}: {e}")
+            raise
+
+async def get_next_sequence_number(match_id: int) -> int:
+    """Get the next sequence number for a match's pitches."""
+    query = """
+    SELECT COALESCE(MAX(sequence_number), 0) + 1 as next_seq
+    FROM pitch_generations 
+    WHERE match_id = $1;
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            row = await conn.fetchrow(query, match_id)
+            return row['next_seq'] if row else 1
+        except Exception as e:
+            logger.exception(f"Error getting next sequence number for match {match_id}: {e}")
             raise

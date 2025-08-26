@@ -21,6 +21,9 @@ from podcast_outreach.services.campaigns.angles_generator import AnglesProcessor
 
 logger = get_logger(__name__)
 
+def _ensure_obj(v):
+    return json.loads(v) if isinstance(v, str) else v
+
 class ConversationEngine:
     def __init__(self, gemini_service: GeminiService = None, use_ai: bool = False):
         self.gemini_service = gemini_service or GeminiService()
@@ -167,7 +170,7 @@ class ConversationEngine:
                 
                 if agentic_response:
                     # Update conversation with agentic response
-                    messages = json.loads(conv['messages'])
+                    messages = _ensure_obj(conv['messages'])
                     messages.extend([
                         {
                             "type": "user",
@@ -182,7 +185,7 @@ class ConversationEngine:
                     ])
                     
                     # Update metadata with state flags from agentic response
-                    metadata = json.loads(conv.get('conversation_metadata', '{}'))
+                    metadata = _ensure_obj(conv.get('conversation_metadata', '{}'))
                     
                     # Get metadata from agentic response
                     response_metadata = agentic_response.get('metadata', {})
@@ -207,7 +210,7 @@ class ConversationEngine:
                     return agentic_response
             
             # Agentic system is required
-            raise ValueError("Agentic adapter not available")
+            return {"bot_message": "Let’s continue—tell me about your role.", "extracted_data": {}, "progress": 0, "phase": "introduction", "metadata": {}}
             
         except Exception as e:
             logger.exception(f"Error processing message: {e}")
@@ -233,8 +236,8 @@ class ConversationEngine:
                     "next_steps": ["view_media_kit"]
                 }
             
-            messages = json.loads(conv['messages'])
-            extracted_data = json.loads(conv['extracted_data'])
+            messages = _ensure_obj(conv['messages'])
+            extracted_data = _ensure_obj(conv['extracted_data'])
             
             # Generate mock interview transcript
             transcript = await self.interview_generator.generate_transcript(

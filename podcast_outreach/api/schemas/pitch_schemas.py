@@ -22,6 +22,8 @@ class SubjectLine(BaseModel):
 class PitchGenerationRequest(BaseModel):
     match_id: int = Field(..., description="The ID of the approved match suggestion for which to generate a pitch.")
     pitch_template_id: str = Field(..., description="ID of the pitch template to use (e.g., 'friendly_intro_template').")
+    pitch_type: str = Field("initial", description="Type of pitch: initial, follow_up_1, follow_up_2, follow_up_3, or custom")
+    parent_pitch_gen_id: Optional[int] = Field(None, description="ID of parent pitch for follow-ups")
 
 class ManualPitchCreateRequest(BaseModel):
     """Request model for creating a manual pitch without AI generation"""
@@ -29,6 +31,8 @@ class ManualPitchCreateRequest(BaseModel):
     subject_line: str = Field(..., min_length=1, max_length=200, description="Email subject line")
     body_text: str = Field(..., min_length=10, description="Email body content")
     recipient_email: Optional[str] = Field(None, description="Override recipient email (defaults to media contact_email)")
+    pitch_type: str = Field("initial", description="Type of pitch: initial, follow_up_1, follow_up_2, follow_up_3, or custom")
+    parent_pitch_gen_id: Optional[int] = Field(None, description="ID of parent pitch for follow-ups")
 
 class PitchGenerationResponse(BaseModel):
     pitch_gen_id: int
@@ -78,6 +82,10 @@ class PitchGenerationInDB(BaseModel):
     pitch_gen_id: int
     campaign_id: uuid.UUID
     media_id: int
+    match_id: Optional[int] = None
+    pitch_type: Optional[str] = "initial"
+    sequence_number: Optional[int] = 1
+    parent_pitch_gen_id: Optional[int] = None
     template_id: Optional[str] = None
     draft_text: Optional[str] = None
     ai_model_used: Optional[str]
@@ -92,6 +100,12 @@ class PitchGenerationInDB(BaseModel):
 
     class Config:
         from_attributes = True
+
+class FollowUpPitchRequest(BaseModel):
+    """Request model for generating a follow-up pitch"""
+    template_id: str = Field(..., description="ID of the pitch template to use for the follow-up")
+    custom_subject: Optional[str] = Field(None, description="Optional custom subject line")
+    custom_body: Optional[str] = Field(None, description="Optional custom body text")
 
 class PitchGenerationContentUpdate(BaseModel):
     draft_text: Optional[str] = Field(None, description="The updated draft text of the pitch email body.")

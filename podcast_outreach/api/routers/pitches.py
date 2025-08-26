@@ -12,7 +12,8 @@ from ..schemas.pitch_schemas import (
     PitchInDB, 
     PitchGenerationInDB, 
     PitchGenerationContentUpdate,
-    ManualPitchCreateRequest
+    ManualPitchCreateRequest,
+    FollowUpPitchRequest
 )
 
 # Import services
@@ -351,7 +352,9 @@ async def generate_pitch_for_match_api(
     try:
         result = await generator_service.generate_pitch_for_match(
             match_id=request_data.match_id,
-            pitch_template_id=request_data.pitch_template_id
+            pitch_template_id=request_data.pitch_template_id,
+            pitch_type=request_data.pitch_type,
+            parent_pitch_gen_id=request_data.parent_pitch_gen_id
         )
         
         if result.get("status") == "failed":
@@ -405,10 +408,17 @@ async def create_manual_pitch(
         media_data = await media_queries.get_media_by_id_from_db(media_id)
         recipient_email = request_data.recipient_email or (media_data.get('contact_email') if media_data else None)
         
+        # Get the next sequence number for this match
+        sequence_number = await pitch_gen_queries.get_next_sequence_number(request_data.match_id)
+        
         # Create pitch generation record (marked as manual)
         pitch_gen_data = {
             "campaign_id": campaign_id,
             "media_id": media_id,
+            "match_id": request_data.match_id,
+            "pitch_type": request_data.pitch_type,
+            "sequence_number": sequence_number,
+            "parent_pitch_gen_id": request_data.parent_pitch_gen_id,
             "template_id": None,  # NULL for manual pitches (no template used)
             "draft_text": request_data.body_text,
             "ai_model_used": "manual",  # Indicates manual creation
@@ -1082,3 +1092,104 @@ async def update_pitch_generation_content_api(
     except Exception as e:
         logger.exception(f"Error updating pitch generation {pitch_gen_id}: {e}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Error updating pitch: {str(e)}")
+
+@router.get("/match/{match_id}/pitches", response_model=List[PitchGenerationInDB], summary="Get All Pitches for a Match")
+async def get_pitches_for_match(
+    match_id: int,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Get all pitch generations for a specific match, ordered by sequence number.
+    This allows viewing the full pitch sequence including initial and follow-ups.
+    """
+    # Verify user owns the match
+    if not await validate_match_ownership(match_id, user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have permission to view pitches for this match"
+        )
+    
+    try:
+        pitches = await pitch_gen_queries.get_pitch_generations_by_match(match_id)
+        return pitches
+    except Exception as e:
+        logger.exception(f"Error fetching pitches for match {match_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch pitches: {str(e)}"
+        )
+
+@router.post("/match/{match_id}/generate-followup", response_model=PitchGenerationResponse, summary="Generate Follow-up Pitch")
+async def generate_followup_pitch(
+    match_id: int,
+    request: FollowUpPitchRequest,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Generate a follow-up pitch for a match. 
+    Automatically determines the next pitch type (follow_up_1, follow_up_2, etc.)
+    based on existing pitches for the match.
+    """
+    # Check if user has access to AI pitch generation
+    has_ai_access = await check_pitch_generation_access(user)
+    if not has_ai_access:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="AI pitch generation is available for Premium users. Upgrade to access this feature."
+        )
+    
+    # Verify user owns the match
+    if not await validate_match_ownership(match_id, user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have permission to generate pitches for this match"
+        )
+    
+    try:
+        # Get existing pitches for the match
+        existing_pitches = await pitch_gen_queries.get_pitch_generations_by_match(match_id)
+        
+        if not existing_pitches:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No initial pitch found for this match. Please generate an initial pitch first."
+            )
+        
+        # Find the last pitch and determine next type
+        last_pitch = max(existing_pitches, key=lambda x: x['sequence_number'])
+        
+        # Determine next pitch type
+        if last_pitch['pitch_type'] == 'initial':
+            next_type = 'follow_up_1'
+        elif last_pitch['pitch_type'] == 'follow_up_1':
+            next_type = 'follow_up_2'
+        elif last_pitch['pitch_type'] == 'follow_up_2':
+            next_type = 'follow_up_3'
+        else:
+            next_type = 'custom'
+        
+        # Generate the follow-up
+        generator_service = PitchGeneratorService()
+        result = await generator_service.generate_pitch_for_match(
+            match_id=match_id,
+            pitch_template_id=request.template_id,
+            pitch_type=next_type,
+            parent_pitch_gen_id=last_pitch['pitch_gen_id']
+        )
+        
+        if result.get("status") == "failed":
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=result.get("message")
+            )
+        
+        return PitchGenerationResponse(**result)
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error generating follow-up for match {match_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to generate follow-up: {str(e)}"
+        )

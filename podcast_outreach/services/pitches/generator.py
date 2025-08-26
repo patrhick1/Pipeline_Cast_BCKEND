@@ -333,12 +333,19 @@ class PitchGeneratorService:
         execution_time = time.time() - start_time
         return generated_email_body, generated_subject_line, total_token_usage, execution_time
  
-    async def generate_pitch_for_match(self, match_id: int, pitch_template_id: str = "generic_pitch_v1") -> Dict[str, Any]:
+    async def generate_pitch_for_match(
+        self, 
+        match_id: int, 
+        pitch_template_id: str = "generic_pitch_v1",
+        pitch_type: str = "initial",
+        parent_pitch_gen_id: Optional[int] = None
+    ) -> Dict[str, Any]:
         """
         Orchestrates the pitch generation process for an approved match suggestion.
         Uses the specified pitch_template_id from the database.
+        Supports multiple pitches per match with pitch_type and parent tracking.
         """
-        logger.info(f"Starting pitch generation for match_id: {match_id} using template_id: {pitch_template_id}")
+        logger.info(f"Starting pitch generation for match_id: {match_id} using template_id: {pitch_template_id}, type: {pitch_type}")
         
         result = {
             "status": "failed",
@@ -405,9 +412,24 @@ class PitchGeneratorService:
                 result["error_details"] = {"email_body_error": email_body, "subject_line_error": subject_line}
                 return result
  
+            # Check if this pitch type already exists for this match (except for custom)
+            if pitch_type != 'custom':
+                existing = await pitch_gen_queries.get_pitch_generation_by_match_and_type(match_id, pitch_type)
+                if existing:
+                    result["message"] = f"A {pitch_type} pitch already exists for match {match_id}"
+                    result["error_details"] = {"existing_pitch_gen_id": existing['pitch_gen_id']}
+                    return result
+            
+            # Get the next sequence number for this match
+            sequence_number = await pitch_gen_queries.get_next_sequence_number(match_id)
+            
             pitch_gen_data = {
                 "campaign_id": campaign_id,
                 "media_id": media_id,
+                "match_id": match_id,
+                "pitch_type": pitch_type,
+                "sequence_number": sequence_number,
+                "parent_pitch_gen_id": parent_pitch_gen_id,
                 "template_id": pitch_template_id,
                 "draft_text": email_body,
                 "ai_model_used": self.model_name,
