@@ -535,8 +535,8 @@ def create_match_tracking_functions_and_triggers(conn):
         RETURNING 
             cp.person_id,
             cp.plan_type,
-            current_weekly_matches as prev_weekly_matches,
-            0 as prev_auto_discovery,
+            cp.current_weekly_matches as prev_weekly_matches,
+            0 as prev_auto_discovery,  -- Return 0 since auto_discovery_matches_this_week column no longer exists
             cp.weekly_match_allowance as weekly_limit;
     END;
     $$ LANGUAGE plpgsql;
