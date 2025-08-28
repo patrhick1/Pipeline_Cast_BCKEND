@@ -391,16 +391,23 @@ class ResponseBuilder:
             update_result = state['update_result']
             
             # Check if LinkedIn was analyzed
-            if 'linkedin_url' in update_result.updated_buckets and state_manager.state.get('linkedin_analysis'):
-                # Simplified LinkedIn acknowledgment
-                analysis = state_manager.state['linkedin_analysis']
-                prefilled = state_manager.state.get('linkedin_prefilled_buckets', [])
+            if 'linkedin_url' in update_result.updated_buckets:
+                linkedin_status = state_manager.state.get('linkedin_analysis_status', 'pending')
                 
-                # Keep it brief
-                parts.append(f"Excellent! I've analyzed your LinkedIn profile and extracted key information about your background and expertise.")
-                
-                # Log but don't add to response to keep it short
-                logger.info(f"LinkedIn analysis prefilled: {prefilled}")
+                if linkedin_status == 'success' and state_manager.state.get('linkedin_analysis'):
+                    # Simplified LinkedIn acknowledgment for successful analysis
+                    prefilled = state_manager.state.get('linkedin_prefilled_buckets', [])
+                    parts.append(f"Excellent! I've analyzed your LinkedIn profile and extracted key information about your background and expertise.")
+                    logger.info(f"LinkedIn analysis prefilled: {prefilled}")
+                    
+                elif linkedin_status == 'retrying':
+                    # LinkedIn analysis failed but retry scheduled
+                    parts.append("Thanks for the LinkedIn profile! I'm having a slight connection issue accessing it right now, but I'll try again in the background. Let's continue with a few questions in the meantime.")
+                    logger.info("LinkedIn analysis failed, retry scheduled")
+                    
+                else:
+                    # LinkedIn URL received but no analysis attempted yet
+                    parts.append("Thanks for sharing your LinkedIn profile!")
                 # Don't return early - continue to ask next question
                 
             elif update_result.corrections_applied:

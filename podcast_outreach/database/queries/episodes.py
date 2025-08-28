@@ -586,6 +586,46 @@ async def get_episode_by_api_id(api_episode_id: str, media_id: int, source_api: 
             logger.exception(f"Error fetching episode by api_episode_id '{api_episode_id}' for media_id {media_id}: {e}")
             return None
 
+async def get_episode_by_title_and_date(media_id: int, title: str, publish_date: date) -> Optional[Dict[str, Any]]:
+    """
+    Fetches a single episode by media_id, title, and publish_date.
+    This is more stable than API IDs which can change when source_api changes.
+    Used as a fallback for duplicate detection.
+    """
+    query = """
+    SELECT * FROM episodes 
+    WHERE media_id = $1 AND title = $2 AND publish_date = $3
+    LIMIT 1;
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            row = await conn.fetchrow(query, media_id, title, publish_date)
+            return dict(row) if row else None
+        except Exception as e:
+            logger.exception(f"Error fetching episode by title '{title}' and date {publish_date} for media_id {media_id}: {e}")
+            return None
+
+async def update_episode_api_identifiers(episode_id: int, source_api: str, api_episode_id: str) -> Optional[Dict[str, Any]]:
+    """
+    Updates the source_api and api_episode_id for an episode.
+    This is needed when episodes from Airtable migration get discovered through ListenNotes/Podscan.
+    """
+    query = """
+    UPDATE episodes
+    SET source_api = $2, api_episode_id = $3, updated_at = NOW()
+    WHERE episode_id = $1
+    RETURNING *;
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            row = await conn.fetchrow(query, episode_id, source_api, api_episode_id)
+            return dict(row) if row else None
+        except Exception as e:
+            logger.exception(f"Error updating API identifiers for episode {episode_id}: {e}")
+            return None
+
 # DEPRECATED: This function is too broad. Use flag_specific_episodes_for_transcription instead.
 async def flag_recent_episodes_for_transcription(media_id: int, count: int = 4) -> int:
     """DEPRECATED: Flag the most recent episodes for transcription."""

@@ -173,12 +173,17 @@ async def bucket_update_node(state: GraphState) -> GraphState:
                 from podcast_outreach.services.chatbot.linkedin_analyzer import LinkedInAnalyzer
                 analyzer = LinkedInAnalyzer()
                 
+                # Track LinkedIn analysis state
+                linkedin_success = False
+                linkedin_retry_scheduled = False
+                
                 try:
-                    # Analyze the LinkedIn profile
+                    # First attempt at LinkedIn analysis
                     analysis_results = await analyzer.analyze_profile(linkedin_url)
                     
                     if analysis_results:
                         logger.info(f"LinkedIn analysis successful. Extracted data: {list(analysis_results.keys())}")
+                        linkedin_success = True
                         
                         # Pre-fill buckets with LinkedIn data
                         linkedin_updates = {}
@@ -215,21 +220,48 @@ async def bucket_update_node(state: GraphState) -> GraphState:
                                 state_manager.update_bucket(bucket_id, value, confidence=0.8)
                                 logger.info(f"Pre-filled {bucket_id} from LinkedIn analysis")
                         
-                        # Store analysis results in chatbot state metadata for response generation
+                        # Store analysis results in chatbot state metadata
                         state_manager.state['linkedin_analysis'] = analysis_results
                         state_manager.state['linkedin_prefilled_buckets'] = list(linkedin_updates.keys())
-                        
-                        # Update chatbot state
-                        state['chatbot_state'] = state_manager.state
+                        state_manager.state['linkedin_analysis_status'] = 'success'
                         
                         # Update successful extractions count
                         state['successful_extractions'] += len(linkedin_updates)
                     else:
-                        logger.warning("LinkedIn analysis returned no results")
+                        logger.warning("LinkedIn analysis returned no results - will retry in background")
+                        linkedin_retry_scheduled = True
                         
                 except Exception as e:
                     logger.error(f"Error analyzing LinkedIn profile: {e}")
-                    # Continue without LinkedIn data
+                    linkedin_retry_scheduled = True
+                
+                # Schedule retry if initial analysis failed
+                if not linkedin_success and linkedin_retry_scheduled:
+                    # Mark in state that we're retrying
+                    state_manager.state['linkedin_analysis_status'] = 'retrying'
+                    state_manager.state['linkedin_retry_scheduled'] = True
+                    
+                    # Schedule background retry task
+                    import asyncio
+                    conversation_id = state['chatbot_state'].get('session_id', 
+                                     state['chatbot_state'].get('conversation_id'))
+                    
+                    # Import the retry function
+                    from .linkedin_retry import retry_linkedin_analysis
+                    
+                    # Create background task for retry
+                    asyncio.create_task(
+                        retry_linkedin_analysis(
+                            linkedin_url, 
+                            conversation_id,
+                            max_retries=3
+                        )
+                    )
+                    
+                    logger.info(f"Scheduled LinkedIn retry task for {linkedin_url}")
+                
+                # Update chatbot state regardless of success
+                state['chatbot_state'] = state_manager.state
         
         return state
         

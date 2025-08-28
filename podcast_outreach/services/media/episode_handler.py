@@ -140,11 +140,26 @@ class EpisodeHandlerService:
                 continue
             
             try:
+                # First try to find by API ID (fast path for same source)
                 existing_episode = await episode_queries.get_episode_by_api_id(
                     api_episode_id=standardized_episode['api_episode_id'],
                     media_id=media_id,
                     source_api=standardized_episode['source_api']
                 )
+                
+                # If not found by API ID, try by title and publish_date (handles source_api changes)
+                # This is crucial for episodes migrated from Airtable or when source changes
+                if not existing_episode and standardized_episode.get('title') and standardized_episode.get('publish_date'):
+                    existing_episode = await episode_queries.get_episode_by_title_and_date(
+                        media_id=media_id,
+                        title=standardized_episode['title'],
+                        publish_date=standardized_episode['publish_date']
+                    )
+                    if existing_episode:
+                        logger.info(f"Found existing episode by title/date match for media {media_id}: '{standardized_episode['title'][:50]}...' on {standardized_episode['publish_date']}")
+                        # Update the API ID and source_api to the new values if they've changed
+                        if existing_episode.get('source_api') != standardized_episode['source_api']:
+                            logger.info(f"Updating episode {existing_episode['episode_id']} source_api from '{existing_episode.get('source_api')}' to '{standardized_episode['source_api']}'")
                 
                 if existing_episode:
                     # If transcript was missing and now we have it (from Podscan), update it.
@@ -154,6 +169,16 @@ class EpisodeHandlerService:
                             transcript=standardized_episode['transcript']
                         )
                         logger.info(f"Updated existing episode {existing_episode['episode_id']} with transcript from Podscan.")
+                    
+                    # Update API identifiers if source has changed (e.g., from Airtable to ListenNotes)
+                    if existing_episode.get('source_api') != standardized_episode['source_api'] or \
+                       existing_episode.get('api_episode_id') != standardized_episode['api_episode_id']:
+                        await episode_queries.update_episode_api_identifiers(
+                            episode_id=existing_episode['episode_id'],
+                            source_api=standardized_episode['source_api'],
+                            api_episode_id=standardized_episode['api_episode_id']
+                        )
+                        logger.info(f"Updated episode {existing_episode['episode_id']} API identifiers to {standardized_episode['source_api']}/{standardized_episode['api_episode_id']}")
                 else:
                     created_episode = await episode_queries.insert_episode(standardized_episode)
                     if created_episode:
