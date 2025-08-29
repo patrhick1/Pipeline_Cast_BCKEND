@@ -99,18 +99,32 @@ class ResponseStrategyEngine:
         momentum = state.get('conversation_momentum', 'starting')
         frustration = state.get('frustration_indicators', 0)
         
-        # First message - warm welcome
+        # First message - warm welcome - Ask for email first
         if total_messages <= 2:
-            return StrategyContext(
-                strategy=ResponseStrategy.WARM_WELCOME,
-                priority_buckets=['full_name'],
-                group_questions=False,
-                show_progress=False,
-                offer_examples=True,
-                acknowledge_previous=False,
-                style_adjustment=style,
-                reasoning="First interaction - warm welcome"
-            )
+            # If we don't have email yet, ask for it
+            if 'email' not in filled_buckets:
+                return StrategyContext(
+                    strategy=ResponseStrategy.WARM_WELCOME,
+                    priority_buckets=['email'],  # Start with email to enable LinkedIn auto-fill
+                    group_questions=False,
+                    show_progress=False,
+                    offer_examples=True,
+                    acknowledge_previous=False,
+                    style_adjustment=style,
+                    reasoning="First interaction - warm welcome"
+                )
+            # If we have email but not LinkedIn, ask for LinkedIn
+            elif 'linkedin_url' not in filled_buckets:
+                return StrategyContext(
+                    strategy=ResponseStrategy.WARM_WELCOME,
+                    priority_buckets=['linkedin_url'],  # Ask for LinkedIn after email
+                    group_questions=False,
+                    show_progress=False,
+                    offer_examples=True,
+                    acknowledge_previous=False,
+                    style_adjustment=style,
+                    reasoning="First interaction - ask for LinkedIn"
+                )
         
         # High frustration - rescue mode
         if frustration > 3 or momentum == 'stalled':
@@ -165,9 +179,13 @@ class ResponseStrategyEngine:
         
         # Good progress - acknowledge and continue
         if len(filled_buckets) > 0 and momentum == 'flowing':
-            next_buckets = self._get_next_logical_buckets(
-                filled_buckets, empty_required, style
-            )
+            # CRITICAL: Always prioritize LinkedIn after email
+            if 'email' in filled_buckets and 'linkedin_url' not in filled_buckets:
+                next_buckets = ['linkedin_url']
+            else:
+                next_buckets = self._get_next_logical_buckets(
+                    filled_buckets, empty_required, style
+                )
             
             # If no next buckets from logical flow, check required first then optional
             if not next_buckets:
@@ -322,16 +340,18 @@ class ResponseStrategyEngine:
     ) -> List[str]:
         """Get next logical buckets based on what's filled"""
         
-        # If we have name but not contact, prioritize contact
-        if 'full_name' in filled and not any(b in filled for b in ['email', 'phone']):
-            contact_buckets = [b for b in ['email', 'phone'] if b in empty_required]
-            if contact_buckets:
-                return contact_buckets[:1]  # Just email first
-        
         # CRITICAL: If we have email but not LinkedIn, ALWAYS suggest LinkedIn next
-        if 'email' in filled and 'linkedin_url' not in filled:
+        if 'email' in filled and 'linkedin_url' not in filled and 'linkedin_url' in empty_required:
             # LinkedIn is our top priority after email for profile analysis
             return ['linkedin_url']
+        
+        # After LinkedIn, ask for name if not auto-filled
+        if 'linkedin_url' in filled and 'full_name' not in filled and 'full_name' in empty_required:
+            return ['full_name']
+        
+        # If we have name but not other contact info, get phone
+        if 'full_name' in filled and 'phone' not in filled and 'phone' in empty_required:
+            return ['phone']
         
         # After LinkedIn analysis, we need current role
         if 'linkedin_url' in filled and 'current_role' not in filled and 'current_role' in empty_required:
@@ -370,10 +390,11 @@ class ResponseStrategyEngine:
     ) -> List[str]:
         """Prioritize which required buckets to ask for"""
         
-        # Priority order
+        # Priority order - Ask for email and LinkedIn early to enable auto-fill
         priority_order = [
-            'full_name',
             'email',
+            'linkedin_url',  # Ask for LinkedIn early to auto-fill name and other fields
+            'full_name',     # This might be auto-filled from LinkedIn
             'current_role',
             'professional_bio',
             'expertise_keywords',

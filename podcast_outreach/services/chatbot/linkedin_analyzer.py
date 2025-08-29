@@ -98,6 +98,9 @@ class LinkedInAnalyzer:
         """Structure the combined results for the chatbot"""
         return {
             # Direct data from LinkedIn
+            "full_name": scraped_data.get("full_name"),
+            "first_name": scraped_data.get("first_name"),
+            "last_name": scraped_data.get("last_name"),
             "headline": scraped_data.get("headline"),
             "summary": scraped_data.get("summary"),
             "followers_count": scraped_data.get("followers_count"),

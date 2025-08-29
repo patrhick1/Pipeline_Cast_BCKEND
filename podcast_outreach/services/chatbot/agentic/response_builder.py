@@ -379,10 +379,33 @@ class ResponseBuilder:
     
     def _build_welcome_response(self, context: StrategyContext) -> str:
         """Build welcome response"""
-        return self.templates.get_template(
-            'warm_welcome',
-            style=context.style_adjustment
-        )
+        # Check if we have specific buckets to ask for
+        if context.priority_buckets:
+            bucket_id = context.priority_buckets[0]
+            
+            # Generate a contextual welcome with the appropriate question
+            if bucket_id == 'email':
+                return "Welcome! I'll help you create your podcast guest profile. This usually takes about 15-20 minutes, and I'll guide you through everything step by step. Let's begin - what's the best email address for podcast hosts to contact you?"
+            elif bucket_id == 'linkedin_url':
+                return "Great! Now, could you share your LinkedIn profile URL? This will help me gather your professional background information."
+            elif bucket_id == 'full_name':
+                return "Welcome! I'll help you create your podcast guest profile. Let's start with your name."
+            else:
+                # Generate question for other buckets
+                bucket_def = INFORMATION_BUCKETS.get(bucket_id)
+                if bucket_def:
+                    return f"Welcome! Let's continue building your profile. {bucket_def.description}?"
+                else:
+                    return self.templates.get_template(
+                        'warm_welcome',
+                        style=context.style_adjustment
+                    )
+        else:
+            # Fall back to default template
+            return self.templates.get_template(
+                'warm_welcome',
+                style=context.style_adjustment
+            )
     
     async def _build_progress_response(
         self,

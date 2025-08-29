@@ -177,8 +177,16 @@ class SocialDiscoveryService:
 
     def _map_linkedin_profile_result(self, item: Dict[str, Any]) -> Dict[str, Any]:
         """Maps fields from supreme_coder/linkedin-profile-scraper results."""
+        # Extract name - try multiple possible field names
+        full_name = (item.get('fullName') or 
+                    item.get('name') or 
+                    item.get('firstName', '') + ' ' + item.get('lastName', '')).strip()
+        
         return {
             'profile_url': self._normalize_url(item.get('inputUrl') or item.get('url')),
+            'full_name': full_name if full_name else None,
+            'first_name': item.get('firstName'),
+            'last_name': item.get('lastName'),
             'headline': item.get('headline') or item.get('occupation'),
             'summary': item.get('summary'),
             'followers_count': self._safe_int_cast(item.get('followersCount')), # May not be present for personal profiles

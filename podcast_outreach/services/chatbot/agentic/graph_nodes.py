@@ -189,6 +189,10 @@ async def bucket_update_node(state: GraphState) -> GraphState:
                         linkedin_updates = {}
                         
                         # Map LinkedIn data to buckets
+                        # Auto-fill name from LinkedIn if available
+                        if analysis_results.get('full_name'):
+                            linkedin_updates['full_name'] = analysis_results['full_name']
+                        
                         if analysis_results.get('professional_bio'):
                             linkedin_updates['professional_bio'] = analysis_results['professional_bio']
                         

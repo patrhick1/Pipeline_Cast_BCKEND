@@ -555,6 +555,64 @@ async def get_latest_conversation(
             detail=f"Failed to get latest conversation: {str(e)}"
         )
 
+@router.post("/restart",
+             summary="Restart Chatbot Session",
+             description="Complete any existing conversation and start a new one")
+async def restart_chatbot_session(
+    campaign_id: UUID4,
+    request: Request,
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Complete any existing conversation and start a new one"""
+    try:
+        person_id = user.get("person_id")
+        if not person_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="User profile incomplete - missing person_id"
+            )
+        
+        # Find any active or paused conversation
+        existing_conv = await conv_queries.get_latest_resumable_conversation(campaign_id, person_id)
+        
+        if existing_conv:
+            logger.info(f"Found existing conversation {existing_conv['conversation_id']} with status {existing_conv['status']}")
+            
+            # If it's active or paused, complete it
+            if existing_conv['status'] in ['active', 'paused']:
+                try:
+                    # Mark as completed
+                    await conv_queries.complete_conversation(existing_conv['conversation_id'])
+                    logger.info(f"Completed existing conversation {existing_conv['conversation_id']}")
+                except Exception as e:
+                    logger.warning(f"Failed to complete existing conversation: {e}")
+                    # Continue anyway - we'll start a new one
+        
+        # Now start a new conversation
+        engine = get_conversation_engine()
+        result = await engine.create_conversation(
+            str(campaign_id), 
+            person_id
+        )
+        
+        logger.info(f"Started new conversation {result['conversation_id']}")
+        
+        return {
+            "conversation_id": result["conversation_id"],
+            "initial_message": result["initial_message"],
+            "estimated_time": result["estimated_time"],
+            "previous_conversation_completed": existing_conv is not None
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error restarting chatbot session: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to restart conversation: {str(e)}"
+        )
+
 @router.get("/latest-completed",
             summary="Get Latest Completed Conversation",
             description="Get the latest completed conversation for the campaign")

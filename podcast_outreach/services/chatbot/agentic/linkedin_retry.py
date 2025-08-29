@@ -57,6 +57,10 @@ async def retry_linkedin_analysis(
                     metadata['linkedin_retry_attempts'] = retry_count + 1
                     
                     # Update extracted data with LinkedIn results if not already filled
+                    # Auto-fill name from LinkedIn if available
+                    if analysis_results.get('full_name') and 'full_name' not in extracted_data:
+                        extracted_data['full_name'] = analysis_results['full_name']
+                    
                     if analysis_results.get('professional_bio') and 'professional_bio' not in extracted_data:
                         extracted_data['professional_bio'] = analysis_results['professional_bio']
                     
@@ -83,7 +87,7 @@ async def retry_linkedin_analysis(
                     
                     # Track which fields were prefilled
                     prefilled_fields = []
-                    for field in ['professional_bio', 'expertise_keywords', 'years_experience', 
+                    for field in ['full_name', 'professional_bio', 'expertise_keywords', 'years_experience', 
                                   'success_stories', 'podcast_topics', 'unique_perspective', 
                                   'target_audience', 'achievements']:
                         if field in extracted_data and analysis_results.get(field if field != 'achievements' else 'key_achievements'):
