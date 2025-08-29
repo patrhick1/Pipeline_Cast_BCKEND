@@ -136,13 +136,32 @@ class ResponseBuilder:
             if bucket_id == 'expertise_keywords':
                 return ", ".join(str(item) for item in value)
             elif bucket_id == 'podcast_topics':
-                return "\n  " + "\n  ".join([f"{i+1}. {str(topic)}" for i, topic in enumerate(value)])
-            elif bucket_id in ['success_stories', 'achievements']:
+                # Handle special case where podcast_topics might contain dict with key_message
+                formatted_topics = []
+                for topic in value:
+                    if isinstance(topic, dict) and 'key_message' in topic:
+                        # Extract the key_message value from the dict
+                        formatted_topics.append(str(topic['key_message']))
+                    else:
+                        formatted_topics.append(str(topic))
+                return "\n  " + "\n  ".join([f"{i+1}. {formatted_topics[i]}" for i in range(len(formatted_topics))])
+            elif bucket_id in ['success_stories', 'achievements', 'speaking_experience']:
                 return "\n  " + "\n  ".join([f"{i+1}. {str(item)}" for i, item in enumerate(value)])
             elif bucket_id == 'social_media':
                 return "\n  " + "\n  ".join([f"- {str(item)}" for item in value])
             else:
                 return ", ".join(str(item) for item in value)
+        elif isinstance(value, dict):
+            # Handle dict values - extract meaningful content
+            if bucket_id == 'key_message' and 'value' in value:
+                # Extract the value from key_message dict structure
+                return str(value['value'])
+            elif 'key_message' in value:
+                # If it's a dict containing key_message, extract it
+                return str(value['key_message'])
+            else:
+                # For other dicts, try to format them nicely
+                return str(value)
         else:
             return str(value)
         
@@ -248,6 +267,7 @@ class ResponseBuilder:
                 
                 if any(indicator in message_lower for indicator in negative_indicators):
                     # Get the strategy context to see what buckets we were asking about
+                    update_result = state.get('update_result')
                     strategy_context = self.strategy_engine.analyze_conversation_state(
                         state_manager, state, update_result
                     )
