@@ -74,6 +74,7 @@ tests/
 test_instantly_emails.py
 temp_show_tables.py
 temp_backup_script.py
+podcast_outreach/upgrade_client_to_paid_fixed.py
 
 # Ignore specific data files
 processed_instantly_to_attio_ids.txt

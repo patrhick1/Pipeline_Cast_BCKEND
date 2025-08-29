@@ -237,6 +237,7 @@ async def get_monthly_placements_chart_data(
             detail=f"Failed to fetch monthly placements chart data: {str(e)}"
         )
 
+#my-placement
 @router.get("/my-placements", response_model=PaginatedPlacementList, summary="Get My Placements")
 async def get_my_placements(
     campaign_id: Optional[uuid.UUID] = Query(None, description="Filter by specific campaign"),
