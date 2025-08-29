@@ -179,6 +179,11 @@ class IntelligentQuestionGenerator:
         
         # Follow-up question templates based on context
         self.follow_up_templates = {
+            'years_mentioned_for_success': [
+                "With {years} years of experience, what's been your biggest success story?",
+                "In your {years} years, what achievement are you most proud of?",
+                "{years} years is impressive! Can you share 1-2 specific wins or impact stories?"
+            ],
             'years_mentioned': [
                 "You mentioned {years} years of experience - what's been the highlight?",
                 "With {years} years in the field, what key insights have you gained?",
@@ -341,17 +346,34 @@ class IntelligentQuestionGenerator:
         # Years experience follow-up
         if target_bucket in ['achievements', 'success_stories'] and 'years_experience' in filled:
             years = filled['years_experience']
-            if isinstance(years, (int, str)) and int(str(years)) > 5:
-                template = random.choice(self.follow_up_templates['years_mentioned'])
-                question = template.format(years=years)
-                
-                return GeneratedQuestion(
-                    question_text=question,
-                    target_buckets=[target_bucket],
-                    question_type='follow_up',
-                    includes_examples=False,
-                    personalized=True
-                )
+            try:
+                # Extract numeric value from years
+                if isinstance(years, str):
+                    # Extract number from strings like "10 years", "10", etc.
+                    import re
+                    match = re.search(r'\d+', str(years))
+                    if match:
+                        years_num = int(match.group())
+                    else:
+                        return None
+                else:
+                    years_num = int(years)
+                    
+                if years_num > 5:
+                    # Use success-specific templates for success_stories and achievements
+                    template = random.choice(self.follow_up_templates['years_mentioned_for_success'])
+                    question = template.format(years=years)
+                    
+                    return GeneratedQuestion(
+                        question_text=question,
+                        target_buckets=[target_bucket],
+                        question_type='follow_up',
+                        includes_examples=False,
+                        personalized=True
+                    )
+            except (ValueError, TypeError):
+                # If we can't parse years, just skip the follow-up
+                pass
         
         # Role-based follow-up
         if target_bucket in ['unique_perspective', 'podcast_topics'] and 'current_role' in filled:

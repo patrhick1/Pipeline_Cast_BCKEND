@@ -1,6 +1,7 @@
 # podcast_outreach/services/business_logic/media_processing.py
 
 import logging
+import os
 from podcast_outreach.services.database_service import DatabaseService
 from podcast_outreach.services.media.episode_sync import main_episode_sync_orchestrator
 
@@ -32,9 +33,17 @@ async def transcribe_episodes(db_service: DatabaseService) -> bool:
     """
     Pure business logic function for episode transcription.
     Assumes database resources are available via db_service.
+    Only runs in production environment (IS_PRODUCTION=True).
     """
+    # Check if we're in production
+    is_production = os.getenv('IS_PRODUCTION', 'False').lower() == 'true'
+    
+    if not is_production:
+        logger.info("Skipping episode transcription - not in production environment (IS_PRODUCTION=False)")
+        return True  # Return True to avoid error state, just skip the task
+    
     try:
-        logger.info("Running episode transcription")
+        logger.info("Running episode transcription (production environment)")
         # Import here to avoid circular imports
         from podcast_outreach.scripts.transcribe_episodes import run_transcription_logic
         await run_transcription_logic(db_service)

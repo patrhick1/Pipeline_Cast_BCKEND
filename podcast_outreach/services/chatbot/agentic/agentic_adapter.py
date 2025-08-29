@@ -222,6 +222,12 @@ class AgenticChatbotAdapter:
         
         # Check if conversation was started with agentic
         meta = conversation_data.get("conversation_metadata", {})  # was "metadata"
+        # Handle case where metadata might be a JSON string
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta) if meta else {}
+            except (json.JSONDecodeError, ValueError):
+                meta = {}
         if meta.get("is_agentic"):
             return True
         

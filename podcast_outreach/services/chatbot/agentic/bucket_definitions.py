@@ -51,11 +51,14 @@ def validate_non_empty_string(value: str) -> bool:
     """Validate non-empty string"""
     return isinstance(value, str) and len(value.strip()) > 0
 
-def validate_string_list(value: List[str]) -> bool:
+def validate_string_list(value: Any) -> bool:
     """Validate list of strings"""
     # Accept the special "none" marker
     if value == "none":
         return True
+    # If it's a single string (for individual item validation), accept it
+    if isinstance(value, str):
+        return len(value.strip()) > 0
     return isinstance(value, list) and all(isinstance(item, str) for item in value) and len(value) > 0
 
 def validate_string_list_optional(value: Any) -> bool:
@@ -63,6 +66,9 @@ def validate_string_list_optional(value: Any) -> bool:
     # Accept the special "none" marker
     if value == "none":
         return True
+    # If it's a single string (for individual item validation), accept it
+    if isinstance(value, str):
+        return len(value.strip()) > 0
     # Accept empty lists for optional fields
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
