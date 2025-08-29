@@ -1061,19 +1061,43 @@ Ready to get started?"""
         # Extract comprehensive information
         keywords = self._extract_all_keywords(extracted_data)[:10]
         stories = extracted_data.get('stories', [])
-        expertise = extracted_data.get('keywords', {}).get('explicit', [])
+        
+        # Safely get expertise, ensuring it's a list
+        keywords_data = extracted_data.get('keywords', {})
+        if isinstance(keywords_data, dict):
+            expertise = keywords_data.get('explicit', [])
+        else:
+            expertise = []
+        
+        # Ensure expertise is a list
+        if not isinstance(expertise, list):
+            expertise = []
         podcast_topics = extracted_data.get('podcast_topics', [])
         target_audience = extracted_data.get('target_audience', '')
         key_message = extracted_data.get('key_message', '')
         speaking_experience = extracted_data.get('speaking_experience', '')
         expertise_keywords = extracted_data.get('expertise_keywords', [])
         
+        # Handle podcast_topics if it's a dict (e.g., {'key_message': '...'})
+        if isinstance(podcast_topics, dict):
+            # Extract values from dict or convert to list
+            if 'key_message' in podcast_topics:
+                podcast_topics = [podcast_topics['key_message']]
+            else:
+                podcast_topics = list(podcast_topics.values()) if podcast_topics else []
+        elif not isinstance(podcast_topics, list):
+            podcast_topics = []
+        
+        # Handle key_message if it's a dict with 'value' field
+        if isinstance(key_message, dict) and 'value' in key_message:
+            key_message = key_message['value']
+        
         # Build comprehensive prompt
         prompt = f"""Create a specific 2-3 sentence description of the ideal podcast for this guest.
 
 Guest Profile:
-- Expertise: {', '.join(expertise_keywords[:5]) if expertise_keywords else ', '.join(expertise[:5])}
-- Topics They Want to Discuss: {', '.join(podcast_topics[:5]) if podcast_topics else ', '.join(keywords[:5])}
+- Expertise: {', '.join(expertise_keywords[:5]) if isinstance(expertise_keywords, list) and expertise_keywords else (', '.join(expertise[:5]) if expertise else 'Various topics')}
+- Topics They Want to Discuss: {', '.join(podcast_topics[:5]) if isinstance(podcast_topics, list) and podcast_topics else (', '.join(keywords[:5]) if keywords else 'Industry insights and experiences')}
 - Their Target Audience: {target_audience or 'Not specified'}
 - Core Message: {key_message or 'Not specified'}
 - Speaking Experience: {speaking_experience or 'New to podcasting'}

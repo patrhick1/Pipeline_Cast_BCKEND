@@ -187,7 +187,7 @@ class IntelligentQuestionGenerator:
             'years_mentioned': [
                 "You mentioned {years} years of experience - what's been the highlight?",
                 "With {years} years in the field, what key insights have you gained?",
-                "{years} years is impressive! What's changed most in your industry?"
+                "After {years} years, what unique perspective do you bring to your field?"
             ],
             'role_mentioned': [
                 "As a {role}, what unique perspectives do you bring to podcasts?",
