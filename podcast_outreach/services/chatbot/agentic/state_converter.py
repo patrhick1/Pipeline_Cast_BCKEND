@@ -343,11 +343,18 @@ class StateConverter:
             topics = extracted_data['topics']
             if topics.get('suggested') and isinstance(topics['suggested'], list):
                 buckets['podcast_topics'] = [create_entry(topic) for topic in topics['suggested']]
+                logger.info(f"Loaded {len(buckets['podcast_topics'])} podcast topics from 'topics.suggested' field")
             # Handle both key_messages and key_message
             if topics.get('key_messages'):
                 buckets['key_message'] = [create_entry(topics['key_messages'])]
             if topics.get('key_message'):
                 buckets['key_message'] = [create_entry(topics['key_message'])]
+        
+        # 3b. FALLBACK: Also check for direct podcast_topics field (in case of old data)
+        if 'podcast_topics' not in buckets and 'podcast_topics' in extracted_data:
+            if isinstance(extracted_data['podcast_topics'], list):
+                buckets['podcast_topics'] = [create_entry(topic) for topic in extracted_data['podcast_topics'] if topic]
+                logger.info(f"Loaded {len(buckets['podcast_topics'])} podcast topics from FALLBACK 'podcast_topics' field")
         
         # 4. Handle stories array
         if 'stories' in extracted_data and isinstance(extracted_data['stories'], list):
@@ -363,6 +370,13 @@ class StateConverter:
                         buckets['success_stories'].append(create_entry(story_text))
                 elif isinstance(story, str) and story:
                     buckets['success_stories'].append(create_entry(story))
+            logger.info(f"Loaded {len(buckets['success_stories'])} success stories from 'stories' field")
+        
+        # 4b. FALLBACK: Also check for success_stories field (in case of old data)
+        if 'success_stories' not in buckets and 'success_stories' in extracted_data:
+            if isinstance(extracted_data['success_stories'], list):
+                buckets['success_stories'] = [create_entry(story) for story in extracted_data['success_stories'] if story]
+                logger.info(f"Loaded {len(buckets['success_stories'])} success stories from FALLBACK 'success_stories' field")
         
         # 5. Handle achievements array
         if 'achievements' in extracted_data and isinstance(extracted_data['achievements'], list):
@@ -484,6 +498,82 @@ class StateConverter:
                     # Don't use the bucket_to_field mapping for social_media
                     # It needs to stay as 'social_media' for the data merger
                     extracted['social_media'] = values if 'values' in locals() else value
+        
+        # CRITICAL FIX: Handle field name mismatches to prevent data loss
+        # These buckets load from different field names than they save to
+        
+        # 1. Fix success_stories: loads from 'stories' but was saving to 'success_stories'
+        if 'success_stories' in buckets and buckets['success_stories']:
+            stories_list = []
+            for entry in buckets['success_stories']:
+                if isinstance(entry, dict):
+                    story_value = entry.get('value')
+                elif hasattr(entry, 'value'):
+                    story_value = entry.value
+                else:
+                    story_value = entry
+                if story_value and story_value != "none":
+                    stories_list.append(story_value)
+            
+            if stories_list:
+                # Save as 'stories' to match the load expectation
+                extracted['stories'] = stories_list
+                # Remove the incorrect field name if present
+                if 'success_stories' in extracted:
+                    del extracted['success_stories']
+                logger.info(f"Fixed success_stories persistence: saving {len(stories_list)} stories to 'stories' field")
+        
+        # 2. Fix podcast_topics: loads from 'topics' structure but was saving to 'podcast_topics'
+        if 'podcast_topics' in buckets and buckets['podcast_topics']:
+            topics_list = []
+            for entry in buckets['podcast_topics']:
+                if isinstance(entry, dict):
+                    topic_value = entry.get('value')
+                elif hasattr(entry, 'value'):
+                    topic_value = entry.value
+                else:
+                    topic_value = entry
+                if topic_value and topic_value != "none":
+                    topics_list.append(topic_value)
+            
+            if topics_list:
+                # Ensure topics structure exists
+                if 'topics' not in extracted:
+                    extracted['topics'] = {}
+                # Save in the structure that matches the loader expectation
+                extracted['topics']['suggested'] = topics_list
+                # Keep podcast_topics for backward compatibility if it's not redundant
+                # but prioritize the topics.suggested structure
+                if 'podcast_topics' in extracted and extracted.get('podcast_topics') == topics_list:
+                    # Remove redundant field to avoid confusion
+                    del extracted['podcast_topics']
+                logger.info(f"Fixed podcast_topics persistence: saving {len(topics_list)} topics to 'topics.suggested' field")
+        
+        # 3. Fix unique_perspective: ensure consistent naming
+        # The bucket is 'unique_perspective' but sometimes saved as 'differentiator'
+        if 'unique_perspective' in buckets and buckets['unique_perspective']:
+            # Get the value
+            perspective_value = None
+            entries = buckets['unique_perspective']
+            if entries:
+                latest = entries[-1]
+                if isinstance(latest, dict):
+                    perspective_value = latest.get('value')
+                elif hasattr(latest, 'value'):
+                    perspective_value = latest.value
+                else:
+                    perspective_value = latest
+            
+            if perspective_value and perspective_value != "none":
+                # Save as both for compatibility
+                extracted['unique_perspective'] = perspective_value
+                extracted['differentiator'] = perspective_value
+                logger.info("Fixed unique_perspective persistence: saving to both 'unique_perspective' and 'differentiator' fields")
+        
+        # Log the final extracted data structure for debugging
+        logger.debug(f"Final extracted_data keys after fixes: {list(extracted.keys())}")
+        if 'topics' in extracted:
+            logger.debug(f"Topics structure: {list(extracted['topics'].keys())}")
         
         return extracted
     
