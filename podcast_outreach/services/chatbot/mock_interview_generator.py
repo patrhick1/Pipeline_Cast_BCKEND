@@ -20,8 +20,8 @@ class MockInterviewGenerator:
         transcript += "========================\n\n"
         
         # Add introduction if available
-        if extracted_data.get("contact_info", {}).get("name"):
-            name = extracted_data["contact_info"]["name"]
+        name = extracted_data.get("full_name") or extracted_data.get("contact_info", {}).get("name")
+        if name:
             transcript += f"INTERVIEWER: Today we're joined by {name}. Welcome to the show!\n\n"
             transcript += f"GUEST: Thank you for having me!\n\n"
         
@@ -39,40 +39,53 @@ class MockInterviewGenerator:
         transcript += "=====================\n"
         
         # Add expertise areas
-        if "keywords" in extracted_data:
-            explicit_keywords = extracted_data['keywords'].get('explicit', [])
+        keywords_data = extracted_data.get("keywords", {})
+        if isinstance(keywords_data, dict):
+            explicit_keywords = keywords_data.get('explicit', [])
             if explicit_keywords:
                 transcript += f"\nEXPERTISE AREAS: {', '.join(explicit_keywords[:10])}\n"
         
         # Add key achievements
-        if "achievements" in extracted_data and extracted_data["achievements"]:
+        achievements = extracted_data.get("achievements", [])
+        if achievements:
             transcript += "\nKEY ACHIEVEMENTS:\n"
-            for achievement in extracted_data["achievements"][:5]:
+            for achievement in achievements[:5]:
                 if isinstance(achievement, dict):
                     transcript += f"- {achievement.get('text', str(achievement))}\n"
                 else:
                     transcript += f"- {achievement}\n"
         
         # Add notable stories
-        if "stories" in extracted_data and extracted_data["stories"]:
+        stories = extracted_data.get("stories", [])
+        if stories:
             transcript += "\nNOTABLE STORIES SHARED:\n"
-            for i, story in enumerate(extracted_data["stories"][:3], 1):
-                story_type = story.get('type', 'Story').replace('_', ' ').title()
-                transcript += f"{i}. {story_type}"
-                if story.get('components', {}).get('result'):
-                    transcript += f" - Result: {story['components']['result']}"
-                transcript += "\n"
+            for i, story in enumerate(stories[:3], 1):
+                if isinstance(story, dict):
+                    story_type = story.get('type', 'Story').replace('_', ' ').title()
+                    transcript += f"{i}. {story_type}"
+                    if story.get('components', {}).get('result'):
+                        transcript += f" - Result: {story['components']['result']}"
+                    transcript += "\n"
+                elif isinstance(story, str):
+                    transcript += f"{i}. Story: {story}\n"
         
         # Add contact information
-        if extracted_data.get("contact_info"):
-            contact = extracted_data["contact_info"]
+        contact_info = extracted_data.get("contact_info", {})
+        if not isinstance(contact_info, dict):
+            contact_info = {}
+
+        email = extracted_data.get("email") or contact_info.get("email")
+        website = extracted_data.get("website") or contact_info.get("website")
+        social_media = extracted_data.get("social_media") or contact_info.get("social_media")
+
+        if email or website or social_media:
             transcript += "\nCONTACT INFORMATION:\n"
-            if contact.get("email"):
-                transcript += f"- Email: {contact['email']}\n"
-            if contact.get("website"):
-                transcript += f"- Website: {contact['website']}\n"
-            if contact.get("social_media"):
-                for social in contact["social_media"][:3]:
+            if email:
+                transcript += f"- Email: {email}\n"
+            if website:
+                transcript += f"- Website: {website}\n"
+            if social_media and isinstance(social_media, list):
+                for social in social_media[:3]:
                     transcript += f"- {social}\n"
         
         return transcript
