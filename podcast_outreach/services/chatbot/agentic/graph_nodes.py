@@ -5,11 +5,98 @@ from datetime import datetime
 import logging
 
 from .graph_state import GraphState, GraphStateManager
-from .state_manager import StateManager
+from .state_manager import StateManager, BucketEntry, Message
 from .message_classifier import MessageClassifier, ClassificationResult
 from .bucket_manager import BucketManager
 from .bucket_definitions import INFORMATION_BUCKETS
 from .response_builder import ResponseBuilder
+
+logger = logging.getLogger(__name__)
+
+# Helper function to robustly create and populate a StateManager
+def _create_state_manager_from_graph_state(state: GraphState) -> StateManager:
+    """Creates and populates a StateManager from the graph's chatbot_state."""
+    chatbot_state_dict = state['chatbot_state']
+    state_manager = StateManager(
+        conversation_id=chatbot_state_dict.get('session_id', 'default'),
+        campaign_id=chatbot_state_dict.get('company_id', 'default'),
+        person_id=chatbot_state_dict['person_id']
+    )
+
+    # Directly use the buckets if they are already populated
+    if 'buckets' in chatbot_state_dict and chatbot_state_dict['buckets']:
+        try:
+            restored_buckets = {}
+            all_bucket_ids = INFORMATION_BUCKETS.keys()
+            
+            # Initialize all buckets as empty
+            for bucket_id in all_bucket_ids:
+                restored_buckets[bucket_id] = []
+
+            # Populate with data from state
+            for bucket_id, entries in chatbot_state_dict['buckets'].items():
+                if bucket_id not in all_bucket_ids:
+                    logger.warning(f"Ignoring unknown bucket '{bucket_id}' from state.")
+                    continue
+                
+                if not entries:
+                    continue
+
+                converted_entries = []
+                for entry in entries:
+                    if isinstance(entry, dict):
+                        ts_str = entry.get('timestamp', datetime.utcnow().isoformat())
+                        if not isinstance(ts_str, str):
+                            ts_str = datetime.utcnow().isoformat()
+                        
+                        converted_entries.append(BucketEntry(
+                            value=entry.get('value'),
+                            confidence=entry.get('confidence', 1.0),
+                            timestamp=datetime.fromisoformat(ts_str),
+                            source_message_index=entry.get('source_message_index', 0),
+                            is_corrected=entry.get('is_corrected', False),
+                            previous_value=entry.get('previous_value')
+                        ))
+                    elif isinstance(entry, BucketEntry):
+                        converted_entries.append(entry)
+                    else:
+                        logger.warning(f"Skipping unknown entry type in bucket '{bucket_id}': {type(entry)}")
+                
+                restored_buckets[bucket_id] = converted_entries
+            
+            state_manager.state['buckets'] = restored_buckets
+            filled_count = len([b for b, e in restored_buckets.items() if e])
+            logger.info(f"Successfully restored {filled_count} buckets into StateManager.")
+
+        except Exception as e:
+            logger.error(f"Error restoring buckets into StateManager: {e}", exc_info=True)
+            # Fallback to empty buckets on error
+            for bucket_id in INFORMATION_BUCKETS:
+                state_manager.state['buckets'][bucket_id] = []
+
+    # Copy other state fields
+    for key in ['user_corrections', 'completion_signals', 'context_summary',
+                'last_updated', 'communication_style', 'is_reviewing', 
+                'awaiting_confirmation', 'completion_confirmed', 'skipped_optional_buckets']:
+        if key in chatbot_state_dict:
+            state_manager.state[key] = chatbot_state_dict[key]
+
+    # Restore messages, converting dicts to Message objects
+    if 'messages' in chatbot_state_dict:
+        converted_messages = []
+        for msg in chatbot_state_dict['messages']:
+            if isinstance(msg, dict):
+                converted_messages.append(Message(
+                    role=msg.get('role', 'user'),
+                    content=msg.get('content', ''),
+                    timestamp=datetime.fromisoformat(msg.get('timestamp', datetime.utcnow().isoformat())),
+                    metadata=msg.get('metadata', {})
+                ))
+            elif isinstance(msg, Message):
+                converted_messages.append(msg)
+        state_manager.state['messages'] = converted_messages
+
+    return state_manager
 
 logger = logging.getLogger(__name__)
 
@@ -28,14 +115,7 @@ async def classification_node(state: GraphState) -> GraphState:
     try:
         # Initialize classifier
         classifier = MessageClassifier()
-        
-        # Create state manager from chatbot state
-        state_manager = StateManager(
-            conversation_id=state['chatbot_state'].get('session_id', 'default'),
-            campaign_id=state['chatbot_state'].get('company_id', 'default'),
-            person_id=state['chatbot_state']['person_id']
-        )
-        state_manager.state = state['chatbot_state']
+        state_manager = _create_state_manager_from_graph_state(state)
         
         # Classify the message
         classification = await classifier.classify_message(
@@ -83,64 +163,7 @@ async def bucket_update_node(state: GraphState) -> GraphState:
         
         # Initialize bucket manager
         manager = BucketManager()
-        
-        # Create state manager
-        state_manager = StateManager(
-            conversation_id=state['chatbot_state'].get('session_id', 'default'),
-            campaign_id=state['chatbot_state'].get('company_id', 'default'),
-            person_id=state['chatbot_state']['person_id']
-        )
-        
-        # Restore state properly without losing bucket initialization
-        if 'buckets' in state['chatbot_state']:
-            from podcast_outreach.services.chatbot.agentic.state_manager import BucketEntry
-            
-            # Log what buckets we have from database
-            db_buckets = list(state['chatbot_state']['buckets'].keys()) if state['chatbot_state']['buckets'] else []
-            logger.info(f"Database has {len(db_buckets)} buckets: {db_buckets[:5]}...")
-            logger.info(f"StateManager initialized with {len(state_manager.state['buckets'])} buckets")
-            
-            # Only update buckets that have data, keeping empty initialized buckets
-            if state['chatbot_state']['buckets']:
-                for bucket_id, entries in state['chatbot_state']['buckets'].items():
-                    if bucket_id in state_manager.state['buckets'] and entries:
-                        # Convert dict entries to BucketEntry objects
-                        converted_entries = []
-                        for entry in entries:
-                            if isinstance(entry, dict):
-                                converted_entries.append(BucketEntry(
-                                    value=entry.get('value'),
-                                    confidence=entry.get('confidence', 1.0),
-                                    timestamp=datetime.fromisoformat(entry.get('timestamp', datetime.utcnow().isoformat())),
-                                    source_message_index=entry.get('source_message_index', 0),
-                                    is_corrected=entry.get('is_corrected', False)
-                                ))
-                            else:
-                                converted_entries.append(entry)
-                        state_manager.state['buckets'][bucket_id] = converted_entries
-        
-        # Copy other state fields
-        for key in ['user_corrections', 'completion_signals', 'context_summary',
-                    'last_updated', 'communication_style', 'is_reviewing', 
-                    'awaiting_confirmation', 'completion_confirmed']:
-            if key in state['chatbot_state']:
-                state_manager.state[key] = state['chatbot_state'][key]
-        
-        # Convert messages from dicts to Message objects if needed
-        if 'messages' in state['chatbot_state']:
-            from podcast_outreach.services.chatbot.agentic.state_manager import Message
-            converted_messages = []
-            for msg in state['chatbot_state']['messages']:
-                if isinstance(msg, dict):
-                    converted_messages.append(Message(
-                        role=msg.get('role', 'user'),
-                        content=msg.get('content', ''),
-                        timestamp=datetime.fromisoformat(msg.get('timestamp', datetime.utcnow().isoformat())),
-                        metadata=msg.get('metadata', {})
-                    ))
-                else:
-                    converted_messages.append(msg)
-            state_manager.state['messages'] = converted_messages
+        state_manager = _create_state_manager_from_graph_state(state)
         
         # Process the classification
         update_result = await manager.process_classification(
@@ -289,13 +312,7 @@ async def response_generation_node(state: GraphState) -> GraphState:
     4. Suggests next questions if needed
     """
     try:
-        # Create state manager for analysis
-        state_manager = StateManager(
-            conversation_id=state['chatbot_state'].get('session_id', 'default'),
-            campaign_id=state['chatbot_state'].get('company_id', 'default'),
-            person_id=state['chatbot_state']['person_id']
-        )
-        state_manager.state = state['chatbot_state']
+        state_manager = _create_state_manager_from_graph_state(state)
         
         # Use the new ResponseBuilder
         response_builder = ResponseBuilder()
@@ -383,63 +400,7 @@ async def completion_check_node(state: GraphState) -> GraphState:
     3. Confirms with user
     """
     try:
-        # Create state manager
-        state_manager = StateManager(
-            conversation_id=state['chatbot_state'].get('session_id', 'default'),
-            campaign_id=state['chatbot_state'].get('company_id', 'default'),
-            person_id=state['chatbot_state']['person_id']
-        )
-        
-        # Restore state properly without losing bucket initialization
-        if 'buckets' in state['chatbot_state']:
-            from podcast_outreach.services.chatbot.agentic.state_manager import BucketEntry
-            
-            # Log what buckets we have from database
-            db_buckets = list(state['chatbot_state']['buckets'].keys()) if state['chatbot_state']['buckets'] else []
-            logger.info(f"Database has {len(db_buckets)} buckets: {db_buckets[:5]}...")
-            logger.info(f"StateManager initialized with {len(state_manager.state['buckets'])} buckets")
-            
-            # Only update buckets that have data, keeping empty initialized buckets
-            if state['chatbot_state']['buckets']:
-                for bucket_id, entries in state['chatbot_state']['buckets'].items():
-                    if bucket_id in state_manager.state['buckets'] and entries:
-                        # Convert dict entries to BucketEntry objects
-                        converted_entries = []
-                        for entry in entries:
-                            if isinstance(entry, dict):
-                                converted_entries.append(BucketEntry(
-                                    value=entry.get('value'),
-                                    confidence=entry.get('confidence', 1.0),
-                                    timestamp=datetime.fromisoformat(entry.get('timestamp', datetime.utcnow().isoformat())),
-                                    source_message_index=entry.get('source_message_index', 0),
-                                    is_corrected=entry.get('is_corrected', False)
-                                ))
-                            else:
-                                converted_entries.append(entry)
-                        state_manager.state['buckets'][bucket_id] = converted_entries
-        
-        # Copy other state fields
-        for key in ['user_corrections', 'completion_signals', 'context_summary',
-                    'last_updated', 'communication_style', 'is_reviewing', 
-                    'awaiting_confirmation', 'completion_confirmed']:
-            if key in state['chatbot_state']:
-                state_manager.state[key] = state['chatbot_state'][key]
-        
-        # Convert messages from dicts to Message objects if needed
-        if 'messages' in state['chatbot_state']:
-            from podcast_outreach.services.chatbot.agentic.state_manager import Message
-            converted_messages = []
-            for msg in state['chatbot_state']['messages']:
-                if isinstance(msg, dict):
-                    converted_messages.append(Message(
-                        role=msg.get('role', 'user'),
-                        content=msg.get('content', ''),
-                        timestamp=datetime.fromisoformat(msg.get('timestamp', datetime.utcnow().isoformat())),
-                        metadata=msg.get('metadata', {})
-                    ))
-                else:
-                    converted_messages.append(msg)
-            state_manager.state['messages'] = converted_messages
+        state_manager = _create_state_manager_from_graph_state(state)
         
         # Check required buckets
         empty_required = state_manager.get_empty_required_buckets()
