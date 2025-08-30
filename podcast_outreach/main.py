@@ -173,64 +173,58 @@ async def lifespan(app: FastAPI):
 # Initialize FastAPI app with lifespan context manager
 app = FastAPI(lifespan=lifespan)
 
-# CRITICAL: Add SessionMiddleware IMMEDIATELY after app creation
-# This must be done before any other configuration
+# --- Middleware Configuration ---
+# The order of middleware is important. It's processed in reverse order of addition.
+
+# Define origins and cookie settings for production
+# It's recommended to set these in your environment variables for flexibility
+APP_ORIGIN = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")
+COOKIE_DOMAIN = os.getenv("COOKIE_DOMAIN") # e.g., .podcastguestlaunch.com
+
+# Get the session secret key
 SESSION_SECRET_KEY = os.getenv("SESSION_SECRET_KEY")
 if not SESSION_SECRET_KEY:
     logger.warning(
-        "SESSION_SECRET_KEY is not set in environment variables. "
-        "Using a default temporary key. THIS IS NOT SAFE FOR PRODUCTION. "
-        "Please set a strong, unique SESSION_SECRET_KEY in your .env file."
+        "SESSION_SECRET_KEY is not set. Using a temporary key. THIS IS NOT SAFE FOR PRODUCTION."
     )
     SESSION_SECRET_KEY = secrets.token_hex(32)
 
-# Add ProxyHeaders middleware BEFORE SessionMiddleware in production (Render environment)
-# This ensures proper HTTPS detection behind Render's proxy
-if IS_PRODUCTION:
-    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
-    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
-    logger.info("ProxyHeadersMiddleware added for production environment (Render)")
+# 1. ProxyHeadersMiddleware (runs first)
+# This ensures the app is aware of running behind Render's proxy and handles HTTPS correctly.
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
 
-app.add_middleware(
-    SessionMiddleware,
-    secret_key=SESSION_SECRET_KEY,
-    max_age=ONE_HOUR_IN_SECONDS,  # Session expires after 1 hour
-    session_cookie="pgl_session_id",
-    path="/",
-    same_site="none" if IS_PRODUCTION else "lax",  # 'none' for production cross-origin, 'lax' for local dev
-    https_only=IS_PRODUCTION,  # Must be True when same_site="none" for cross-domain cookies
-    domain=None  # Let the browser handle the domain
-)
-
-# --- Session Middleware Configuration ---
-
-# Import the CORS configuration helper
+# 2. CORSMiddleware
+# This must be configured to allow credentials from the specific frontend origin.
+# Use the helper from config_cors.py which reads from environment variables
 from podcast_outreach.config_cors import get_allowed_origins
-
-# Get allowed origins from the configuration
 origins = get_allowed_origins()
 logger.info(f"CORS origins configured: {origins}")
 
-# Add middleware in correct order - middleware executes in REVERSE order of addition
-# SessionMiddleware was added first (right after app creation)
-# Now adding: CORS, then Auth
-# Final execution order: Session -> Auth -> CORS
-
-# Add CORS middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins, # Now origins is defined
-    allow_credentials=True, # Allow cookies
-    allow_methods=["*"],    # Allow all methods
-    allow_headers=["*"],    # Allow all headers
+    allow_origins=origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
-# Add resource cleanup middleware (before auth middleware)
+# 3. SessionMiddleware
+# Configured for cross-subdomain cookies in production.
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=SESSION_SECRET_KEY,
+    session_cookie="pgl_session_id",
+    same_site="none" if IS_PRODUCTION else "lax",
+    https_only=IS_PRODUCTION,
+    domain=COOKIE_DOMAIN if IS_PRODUCTION else None, # Share cookie across subdomains in prod
+    max_age=60 * 60 * 24 * 14,  # 14 days
+)
+
+# 4. Custom Middlewares (Resource Cleanup, Connection Monitor, Auth)
 from podcast_outreach.api.middleware_cleanup import ResourceCleanupMiddleware, ConnectionMonitorMiddleware
 app.add_middleware(ResourceCleanupMiddleware, cleanup_frequency=50)
 app.add_middleware(ConnectionMonitorMiddleware)
-
-# Add authentication middleware
 app.add_middleware(AuthMiddleware)
 
 # Initialize Jinja2Templates for HTML rendering
