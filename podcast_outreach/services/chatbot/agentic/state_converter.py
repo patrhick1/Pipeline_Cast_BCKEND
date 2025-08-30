@@ -88,6 +88,35 @@ class StateConverter:
             'promotion_items': 'promotion_items',
             'ideal_podcast': 'ideal_podcast'
         }
+        
+        # Canonical mapping from bucket to primary field for saving state
+        self.bucket_to_primary_field = {
+            'full_name': 'full_name',
+            'email': 'email',
+            'phone': 'phone',
+            'linkedin_url': 'linkedin_url',
+            'website': 'website',
+            'social_media': 'social_media',
+            'current_role': 'current_role',
+            'company': 'company',
+            'professional_bio': 'professional_bio',
+            'years_experience': 'years_experience',
+            'expertise_keywords': 'expertise_keywords',
+            'success_stories': 'success_stories',
+            'achievements': 'achievements',
+            'unique_perspective': 'unique_perspective',
+            'podcast_topics': 'podcast_topics',
+            'target_audience': 'target_audience',
+            'key_message': 'key_message',
+            'speaking_experience': 'speaking_experience',
+            'media_experience': 'media_experience',
+            'interesting_hooks': 'interesting_hooks',
+            'controversial_takes': 'controversial_takes',
+            'fun_fact': 'fun_fact',
+            'scheduling_preference': 'scheduling_preference',
+            'promotion_items': 'promotion_items',
+            'ideal_podcast': 'ideal_podcast'
+        }
     
     def legacy_to_agentic(self, legacy_data: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -454,8 +483,8 @@ class StateConverter:
             if buckets['key_message']:
                 logger.info(f"Key message value: {buckets['key_message'][-1]}")
         
-        # Reverse mapping
-        bucket_to_field = {v: k for k, v in self.field_to_bucket.items()}
+        # Use the canonical mapping for saving
+        bucket_to_field = self.bucket_to_primary_field
         
         for bucket_id, entries in buckets.items():
             if entries:
