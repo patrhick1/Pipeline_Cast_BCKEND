@@ -29,7 +29,7 @@ class LinkedInAnalyzer:
             analysis_prompt = self._create_analysis_prompt(profile_data)
             gemini_response = await self.gemini_service.create_message(
                 prompt=analysis_prompt,
-                model="gemini-2.0-flash",
+                model="gemini-2.5-pro",
                 workflow="chatbot_linkedin_analysis"
             )
             

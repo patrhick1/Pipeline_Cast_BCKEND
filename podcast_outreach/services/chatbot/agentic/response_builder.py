@@ -55,9 +55,11 @@ class ResponseBuilder:
 
             response = await self.gemini_service.create_message(
                 prompt=prompt,
-                model="gemini-2.0-flash",
+                model="gemini-2.5-pro",
                 workflow="chatbot_quick_replies"
             )
+
+            logger.info(f"Raw quick replies response from AI: {response}")
 
             # Clean and parse the JSON response
             # Find the start and end of the JSON array
@@ -69,16 +71,20 @@ class ResponseBuilder:
                 try:
                     replies = json.loads(json_str)
                     if isinstance(replies, list) and all(isinstance(r, str) for r in replies):
+                        logger.info(f"Successfully parsed quick replies: {replies}")
                         return replies[:3]  # Ensure we only return up to 3 replies
+                    else:
+                        logger.warning(f"Parsed quick replies is not a list of strings: {replies}")
                 except json.JSONDecodeError:
                     logger.error(f"Failed to parse extracted JSON for quick replies: {json_str}")
             else:
                 logger.error(f"Could not find JSON array in quick reply response: {response}")
 
         except Exception as e:
-            logger.error(f"Error generating dynamic quick replies: {e}")
+            logger.error(f"Error generating dynamic quick replies: {e}", exc_info=True)
         
         # Fallback to default static replies
+        logger.warning("Falling back to default quick replies.")
         return default_replies
     
     def _build_complete_summary(self, filled_buckets: Dict[str, Any]) -> str:

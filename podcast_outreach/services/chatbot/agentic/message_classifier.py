@@ -28,7 +28,7 @@ class MessageClassifier:
     
     def __init__(self, gemini_service: Optional[GeminiService] = None):
         self.gemini_service = gemini_service or GeminiService()
-        self.model_name = "gemini-2.0-flash"
+        self.model_name = "gemini-2.5-pro"
         
         # Entity extractors for objective patterns (emails, URLs, etc)
         # These are kept because they extract specific formatted data
@@ -136,7 +136,8 @@ class MessageClassifier:
                 recent_messages, 
                 filled_buckets,
                 empty_required,
-                bucket_info
+                bucket_info,
+                extracted_entities
             )
         except Exception as e:
             logger.error(f"Error building classification prompt: {e}", exc_info=True)
@@ -212,7 +213,8 @@ class MessageClassifier:
         recent_messages: List[Any],
         filled_buckets: Dict[str, Any],
         empty_required: List[str],
-        bucket_info: str
+        bucket_info: str,
+        extracted_entities: Optional[Dict[str, Any]] = None
     ) -> str:
         """Build the classification prompt for AI"""
         
@@ -236,6 +238,11 @@ class MessageClassifier:
         
         # Format empty required buckets
         empty_text = ", ".join(empty_required) if empty_required else "None"
+
+        # Format pre-extracted entities to guide the AI
+        entities_text = "None"
+        if extracted_entities:
+            entities_text = "\n".join([f"- {etype}: {evalue}" for etype, evalue in extracted_entities.items()])
         
         prompt = f"""You are a message classifier for a chatbot that collects information in buckets.
 
@@ -251,23 +258,25 @@ Empty required buckets: {empty_text}
 RECENT CONVERSATION:
 {history_text}
 
+PRE-EXTRACTED ENTITIES FROM CURRENT MESSAGE:
+{entities_text}
+
 NEW MESSAGE TO CLASSIFY:
 User: {message}
 
 TASK:
-1. Identify which buckets this message provides information for
-2. Extract the values with confidence scores (0.0-1.0)
-3. Determine the user's intent
-4. Check if the message is ambiguous or needs clarification
+1. Identify which buckets this message provides information for. Use the PRE-EXTRACTED ENTITIES as strong hints.
+2. Extract the values with confidence scores (0.0-1.0).
+3. Determine the user's intent.
+4. Check if the message is ambiguous or needs clarification.
 
 INTENTS:
-- provide_info: User is providing new information
-- acknowledgment: User is acknowledging without providing new info
-- correction: User is correcting previously provided information  
-- completion: User explicitly wants to complete/submit
-- review: User wants to see collected data
-- question: User is asking a question
-- hint_linkedin: User is hinting about LinkedIn
+- provide_info: User is providing new information.
+- acknowledgment: User is acknowledging without providing new info (e.g., "ok", "thanks").
+- correction: User is correcting previously provided information.
+- completion: User explicitly wants to complete/submit.
+- review: User wants to see collected data.
+- question: User is asking a question.
 
 Return JSON in this format:
 {{
@@ -285,43 +294,29 @@ Return JSON in this format:
 }}
 
 IMPORTANT:
-- Only extract information explicitly stated in the message
-- Use high confidence (>0.8) only when extraction is clear
-- Let the AI understand context naturally without rigid rules
+- If PRE-EXTRACTED ENTITIES contains a value (e.g., a phone number), you MUST classify the intent as 'provide_info' and map it to the correct bucket (e.g., 'phone').
+- Only extract information explicitly stated in the message.
+- Use high confidence (>0.8) only when extraction is clear.
 
 HANDLING NEGATIVE RESPONSES FOR OPTIONAL FIELDS:
-- When a user indicates they DON'T have something for an OPTIONAL field, DO NOT extract any value
-- Examples of negative responses: "I don't have a website", "no website", "don't have one", "none", "not applicable"
-- For these cases, DO NOT include the bucket in bucket_updates at all
-- Example: User says "I don't have a website" → DO NOT include 'website' in bucket_updates
-- Example: User says "I don't have a phone number" → DO NOT include 'phone' in bucket_updates
+- When a user indicates they DON'T have something for an OPTIONAL field, DO NOT extract any value.
+- Examples: "I don't have a website", "no website", "none", "not applicable".
+- For these cases, DO NOT include the bucket in bucket_updates.
 
-- For buckets that allow multiple values (social_media, expertise_keywords, success_stories, achievements, podcast_topics, speaking_experience, promotion_items):
-  * If the user provides multiple items separated by newlines, commas, or bullets, extract as an array
-  * Example: "Twitter: @john\nLinkedIn: john-doe" → value: ["Twitter: @john", "LinkedIn: john-doe"]
+- For buckets that allow multiple values (social_media, expertise_keywords, etc.):
+  * If the user provides multiple items, extract as a JSON array.
   * Example: "AI, Machine Learning, Data Science" → value: ["AI", "Machine Learning", "Data Science"]
-  * If user says they don't have any (e.g., "I don't have any", "none", "no experience"), extract as empty array: value: []
-  * Example: "I don't have any speaking experience" → value: [] for speaking_experience bucket
-
-SPECIAL HANDLING FOR SOCIAL MEDIA:
-- Extract social media information exactly as the user provides it
-- Include platform names, handles, URLs - whatever format they use
-- Examples of valid social media extractions:
-  * "Instagram: @myhandle" → value: ["Instagram: @myhandle"]
-  * "https://twitter.com/john" → value: ["https://twitter.com/john"]
-  * "I'm on LinkedIn at linkedin.com/in/jane" → value: ["LinkedIn at linkedin.com/in/jane"]
-  * Multi-line: "Instagram: @user\nTwitter: @handle" → value: ["Instagram: @user", "Twitter: @handle"]
-- The system will intelligently parse and normalize these later
+  * If user says they don't have any (e.g., "none"), extract as an empty array: value: []
 
 SPECIAL HANDLING FOR YEARS_EXPERIENCE:
-- Extract ONLY the numeric value from years of experience
-- Examples:
-  * "4 years" → value: "4"
-  * "10 years of experience" → value: "10"
-  * "I have 5 years" → value: "5"
-  * "15+ years" → value: "15"
-  * Just "7" → value: "7"
-- The bucket expects a numeric string or integer"""
+- Extract ONLY the numeric value.
+- Examples: "4 years" → value: "4"; "10 years of experience" → value: "10".
+
+Example for a phone number:
+- User message: "my number is +1 555-123-4567"
+- Pre-extracted entities: phone: 555-123-4567
+- Your output MUST include: "bucket_updates": {{"phone": {{"value": "555-123-4567", "confidence": 0.99}}}}, "user_intent": "provide_info"
+"""
 
         return prompt
     
