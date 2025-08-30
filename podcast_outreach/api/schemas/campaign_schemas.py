@@ -27,6 +27,13 @@ class CampaignBase(BaseModel):
     instantly_campaign_id: Optional[str] = None # Instantly.ai campaign ID for integration
     ideal_podcast_description: Optional[str] = None  # Description of ideal podcast for vetting
     questionnaire_responses: Optional[Dict[str, Any]] = None
+    # Auto-discovery fields
+    auto_discovery_enabled: Optional[bool] = True
+    auto_discovery_status: Optional[str] = 'pending'
+    auto_discovery_last_run: Optional[datetime] = None
+    auto_discovery_last_heartbeat: Optional[datetime] = None
+    auto_discovery_progress: Optional[Dict[str, Any]] = None
+    auto_discovery_error: Optional[str] = None
 
 class CampaignCreate(CampaignBase):
     campaign_id: uuid.UUID = Field(default_factory=uuid.uuid4) # Client can provide or defaults to new UUID
@@ -52,10 +59,14 @@ class CampaignUpdate(BaseModel):
     instantly_campaign_id: Optional[str] = None # Instantly.ai campaign ID for integration
     ideal_podcast_description: Optional[str] = None  # Description of ideal podcast for vetting
     questionnaire_responses: Optional[Dict[str, Any]] = None
+    # Auto-discovery fields
+    auto_discovery_enabled: Optional[bool] = None
+    auto_discovery_status: Optional[str] = None  # 'pending', 'running', 'completed', 'disabled', 'error'
 
 class CampaignInDB(CampaignBase):
     campaign_id: uuid.UUID
     created_at: datetime
+    # Auto-discovery fields are inherited from CampaignBase
 
     class Config:
         from_attributes = True # For SQLAlchemy or other ORMs; helps map to DB objects

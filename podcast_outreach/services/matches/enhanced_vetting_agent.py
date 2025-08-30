@@ -29,7 +29,7 @@ class CriterionScore(BaseModel):
 
 class VettingAnalysis(BaseModel):
     scores: List[CriterionScore] = Field(description="A list of scores for each criterion.")
-    final_summary: str = Field(description="A concise final summary of the podcast's fit, explaining the overall score. MUST be between 200-300 words.")
+    final_summary: str = Field(description="A concise final summary of the podcast's fit, explaining the overall score. MUST be between 80-110 words.")
     topic_match_analysis: str = Field(description="Specific analysis of how well the podcast topics match the client's expertise areas. Keep to 100-150 words.")
 
 # --- Enhanced Vetting Agent Service ---
@@ -303,10 +303,10 @@ class EnhancedVettingAgent:
 
         Additionally, provide:
         - A topic_match_analysis (100-150 words): Brief analysis of topic alignment with client's expertise
-        - A final_summary (200-300 words): Comprehensive assessment of overall fit explaining the score
+        - A final_summary (80-110 words): Comprehensive assessment of overall fit explaining the score
         
         IMPORTANT LENGTH REQUIREMENTS:
-        - final_summary MUST be between 200-300 words - no more, no less
+        - final_summary MUST be between 80-110 words - no more, no less
         - topic_match_analysis MUST be between 100-150 words
         - Be concise but comprehensive, focusing on key strengths and potential concerns
 

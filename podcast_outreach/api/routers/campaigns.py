@@ -421,6 +421,180 @@ async def trigger_angles_bio_generation_api(campaign_id: uuid.UUID, user: dict =
         processor.cleanup()
 
 
+@router.patch("/{campaign_id}/admin/auto-discovery", summary="Admin: Manage Auto-Discovery Settings")
+async def admin_update_auto_discovery(
+    campaign_id: uuid.UUID,
+    enabled: bool = Query(..., description="Enable or disable auto-discovery"),
+    reset_status: bool = Query(False, description="Reset status to pending if enabling"),
+    user: dict = Depends(get_admin_user)
+):
+    """
+    Admin-only endpoint to manage auto-discovery settings for any campaign.
+    
+    Parameters:
+    - campaign_id: The campaign to update
+    - enabled: Enable (true) or disable (false) auto-discovery
+    - reset_status: If true and enabling, sets status to 'pending' to trigger new discovery
+    
+    Returns updated campaign with auto-discovery fields.
+    """
+    # Verify campaign exists
+    campaign = await campaign_queries.get_campaign_by_id(campaign_id)
+    if not campaign:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, 
+            detail=f"Campaign {campaign_id} not found."
+        )
+    
+    # Prepare update data
+    update_data = {
+        'auto_discovery_enabled': enabled
+    }
+    
+    # Set appropriate status based on enabled state
+    if enabled:
+        # When enabling, optionally reset to pending to trigger discovery
+        if reset_status or campaign.get('auto_discovery_status') == 'disabled':
+            update_data['auto_discovery_status'] = 'pending'
+        # Clear any previous errors when re-enabling
+        update_data['auto_discovery_error'] = None
+    else:
+        # When disabling, set status to disabled
+        update_data['auto_discovery_status'] = 'disabled'
+    
+    try:
+        # Update the campaign
+        updated_campaign = await campaign_queries.update_campaign(campaign_id, update_data)
+        if not updated_campaign:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to update campaign auto-discovery settings."
+            )
+        
+        # Log the admin action
+        logger.info(
+            f"Admin {user.get('username')} {'enabled' if enabled else 'disabled'} "
+            f"auto-discovery for campaign {campaign_id}"
+        )
+        
+        # If enabling and campaign has ideal_podcast_description, optionally trigger discovery
+        if enabled and updated_campaign.get('ideal_podcast_description') and reset_status:
+            try:
+                from podcast_outreach.services.tasks.manager import task_manager
+                import time
+                
+                task_id = f"admin_auto_discovery_{campaign_id}_{int(time.time())}"
+                task_manager.start_task(task_id, "admin_triggered_auto_discovery")
+                task_manager.run_single_campaign_auto_discovery(task_id, str(campaign_id))
+                
+                message = "Auto-discovery enabled and discovery process initiated"
+            except Exception as e:
+                logger.warning(f"Could not trigger immediate discovery: {e}")
+                message = "Auto-discovery enabled (will run on next scheduled cycle)"
+        else:
+            message = f"Auto-discovery {'enabled' if enabled else 'disabled'} for campaign"
+        
+        return {
+            "campaign_id": campaign_id,
+            "auto_discovery_enabled": updated_campaign.get('auto_discovery_enabled'),
+            "auto_discovery_status": updated_campaign.get('auto_discovery_status'),
+            "auto_discovery_last_run": updated_campaign.get('auto_discovery_last_run'),
+            "auto_discovery_error": updated_campaign.get('auto_discovery_error'),
+            "message": message,
+            "updated_by": user.get('username'),
+            "updated_at": datetime.now()
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error updating auto-discovery for campaign {campaign_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update auto-discovery settings: {str(e)}"
+        )
+
+@router.get("/{campaign_id}/admin/auto-discovery-details", summary="Admin: Get Detailed Auto-Discovery Info")
+async def admin_get_auto_discovery_details(
+    campaign_id: uuid.UUID,
+    user: dict = Depends(get_admin_user)
+):
+    """
+    Admin-only endpoint to get detailed auto-discovery information for a campaign.
+    Includes discovery history, progress details, and diagnostic information.
+    """
+    # Verify campaign exists
+    campaign = await campaign_queries.get_campaign_by_id(campaign_id)
+    if not campaign:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Campaign {campaign_id} not found."
+        )
+    
+    # Get additional discovery statistics
+    from podcast_outreach.database.connection import get_db_pool, close_db_pool
+    pool = await get_db_pool()
+    
+    try:
+        async with pool.acquire() as conn:
+            # Get discovery statistics
+            stats = await conn.fetchrow("""
+                SELECT 
+                    COUNT(DISTINCT ms.media_id) as total_discoveries,
+                    COUNT(DISTINCT CASE WHEN ms.vetting_score >= 70 THEN ms.media_id END) as qualified_discoveries,
+                    COUNT(DISTINCT CASE WHEN ms.match_status = 'approved' THEN ms.media_id END) as approved_matches,
+                    MAX(ms.created_at) as last_discovery_date
+                FROM match_suggestions ms
+                WHERE ms.campaign_id = $1
+            """, campaign_id)
+            
+            # Get recent discovery activity
+            recent_activity = await conn.fetch("""
+                SELECT 
+                    created_at,
+                    media_name,
+                    vetting_score,
+                    match_status
+                FROM match_suggestions
+                WHERE campaign_id = $1
+                ORDER BY created_at DESC
+                LIMIT 5
+            """, campaign_id)
+            
+    except Exception as e:
+        logger.error(f"Error fetching discovery stats: {e}")
+        stats = None
+        recent_activity = []
+    
+    return {
+        "campaign_id": campaign_id,
+        "campaign_name": campaign.get('campaign_name'),
+        "auto_discovery": {
+            "enabled": campaign.get('auto_discovery_enabled'),
+            "status": campaign.get('auto_discovery_status'),
+            "last_run": campaign.get('auto_discovery_last_run'),
+            "last_heartbeat": campaign.get('auto_discovery_last_heartbeat'),
+            "progress": campaign.get('auto_discovery_progress', {}),
+            "error": campaign.get('auto_discovery_error'),
+            "ideal_podcast_description": bool(campaign.get('ideal_podcast_description'))
+        },
+        "statistics": {
+            "total_discoveries": stats['total_discoveries'] if stats else 0,
+            "qualified_discoveries": stats['qualified_discoveries'] if stats else 0,
+            "approved_matches": stats['approved_matches'] if stats else 0,
+            "last_discovery_date": stats['last_discovery_date'] if stats else None
+        },
+        "recent_discoveries": [
+            {
+                "date": act['created_at'],
+                "media_name": act['media_name'],
+                "vetting_score": act['vetting_score'],
+                "status": act['match_status']
+            }
+            for act in recent_activity
+        ] if recent_activity else []
+    }
+
 @router.get("/{campaign_id}/placement-metrics", summary="Get Placement Metrics for Campaign")
 async def get_placement_metrics(
     campaign_id: uuid.UUID,

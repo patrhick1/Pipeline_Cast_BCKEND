@@ -17,11 +17,28 @@ def _process_campaign_row(row: dict, campaign_id: Optional[uuid.UUID] = None) ->
     # Handle JSONB fields deserialization
     jsonb_fields = ['questionnaire_responses', 'auto_discovery_progress']
     for field in jsonb_fields:
-        if field in processed_row and isinstance(processed_row[field], str):
-            try:
-                processed_row[field] = json.loads(processed_row[field])
-            except json.JSONDecodeError as e:
-                logger.error(f"Failed to parse {field} for campaign {campaign_id or 'unknown'}: {e}. Leaving as string or None.")
+        if field in processed_row:
+            value = processed_row[field]
+            # asyncpg should return JSONB as dict/list, but handle edge cases
+            if isinstance(value, str):
+                # Handle string representation of JSON
+                if value == '{}':
+                    processed_row[field] = {}
+                elif value == '[]':
+                    processed_row[field] = []
+                elif value in ('null', 'NULL', None):
+                    processed_row[field] = None
+                else:
+                    try:
+                        processed_row[field] = json.loads(value)
+                    except json.JSONDecodeError as e:
+                        logger.error(f"Failed to parse {field} for campaign {campaign_id or 'unknown'}: {e}. Setting to empty dict.")
+                        processed_row[field] = {} if field == 'auto_discovery_progress' else None
+            elif value is None:
+                # Set default for auto_discovery_progress if None
+                if field == 'auto_discovery_progress':
+                    processed_row[field] = {}
+            # If it's already a dict/list, leave it as is
     
     # Handle embedding conversion
     if processed_row.get('embedding') and isinstance(processed_row['embedding'], str):
@@ -210,17 +227,8 @@ async def get_all_campaigns_from_db(
     async with pool.acquire() as conn:
         try:
             rows = await conn.fetch(query, *final_params)
-            processed_rows = []
-            for row in rows:
-                processed_row = dict(row)
-                if "questionnaire_responses" in processed_row and isinstance(processed_row["questionnaire_responses"], str):
-                    try:
-                        processed_row["questionnaire_responses"] = json.loads(processed_row["questionnaire_responses"])
-                    except json.JSONDecodeError as e:
-                        logger.error(f"Failed to parse questionnaire_responses for campaign {processed_row.get('campaign_id')}: {e}. Leaving as string or None.")
-                        # Depending on strictness, you might set it to None or leave as is, or re-raise
-                processed_rows.append(processed_row)
-            return processed_rows
+            # Use the helper function to process rows
+            return [_process_campaign_row(row) for row in rows]
         except Exception as e:
             logger.exception(f"Error fetching campaigns (person_id: {person_id}): {e}")
             # Consider re-raising or returning empty list based on desired error handling
