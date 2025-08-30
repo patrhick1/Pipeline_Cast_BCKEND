@@ -313,10 +313,8 @@ async def response_generation_node(state: GraphState) -> GraphState:
     """
     try:
         state_manager = _create_state_manager_from_graph_state(state)
-        
-        # Use the new ResponseBuilder
         response_builder = ResponseBuilder()
-        response = await response_builder.build_response(state, state_manager)
+        response, quick_replies = await response_builder.build_response(state, state_manager)
         
         # Ensure response is a string
         if not isinstance(response, str):
@@ -328,6 +326,7 @@ async def response_generation_node(state: GraphState) -> GraphState:
         
         # Update chatbot state from state manager (important for state changes in response builder)
         state['chatbot_state'] = state_manager.state
+        state['quick_replies'] = quick_replies
         
         # Update state
         state = GraphStateManager.update_after_response_generation(

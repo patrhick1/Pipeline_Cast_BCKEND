@@ -351,10 +351,6 @@ class BucketManager:
             if norm1 == norm2:
                 return True
             
-            # Check for subset (one contains the other)
-            if norm1 in norm2 or norm2 in norm1:
-                return True
-            
             # TODO: Add fuzzy matching for typos
         
         # Dict similarity (for stories, achievements)

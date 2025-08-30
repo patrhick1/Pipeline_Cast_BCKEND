@@ -57,6 +57,8 @@ class ConversationOrchestrator:
                 # Create new or restore from existing state
                 if existing_state:
                     # Restore from saved state
+                    filled_buckets_count = len([b for b, e in existing_state.get('buckets', {}).items() if e])
+                    logger.info(f"Orchestrator received state with {filled_buckets_count} filled buckets.")
                     logger.info(f"Existing state keys: {list(existing_state.keys())}")
                     if 'buckets' in existing_state:
                         bucket_count = len(existing_state.get('buckets', {}))

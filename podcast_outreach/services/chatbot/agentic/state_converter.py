@@ -235,11 +235,8 @@ class StateConverter:
                 extracted_data
             )
             
-            # Generate quick replies based on context
-            quick_replies = self._generate_quick_replies(
-                phase,
-                new_state.get('buckets', {})
-            )
+            # Get quick replies from the new state
+            quick_replies = new_state.get('quick_replies') or []
             
             # Debug logging for response
             logger.info(f"State converter - response has {response.count(chr(10))} newlines")
@@ -680,43 +677,6 @@ class StateConverter:
                 topics.append(str(podcast_topics))
         
         return keywords, topics, len(keywords)
-    
-    def _generate_quick_replies(
-        self,
-        phase: str,
-        buckets: Dict[str, List[Any]]
-    ) -> List[str]:
-        """Generate context-appropriate quick replies"""
-        
-        quick_replies = {
-            'introduction': [
-                "I prefer not to share",
-                "Skip this question",
-                "Can you clarify?"
-            ],
-            'basic_info': [
-                "I'm self-employed",
-                "I work at multiple companies",
-                "I don't have a LinkedIn"
-            ],
-            'experience': [
-                "Less than 1 year",
-                "5-10 years",
-                "Over 20 years"
-            ],
-            'achievements': [
-                "I don't have any major achievements",
-                "I prefer not to share",
-                "Skip this section"
-            ],
-            'podcast_fit': [
-                "I can talk about multiple topics",
-                "I'm not sure",
-                "I'm flexible on topics"
-            ]
-        }
-        
-        return quick_replies.get(phase, ["Skip", "I'm not sure", "Can you help?"])
     
     def _generate_context_summary(self, legacy_data: Dict[str, Any]) -> str:
         """Generate a context summary from legacy data"""

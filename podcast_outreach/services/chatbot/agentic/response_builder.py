@@ -15,6 +15,7 @@ from .response_templates import ResponseTemplates
 from .state_manager import StateManager
 from .graph_state import GraphState
 from .bucket_definitions import INFORMATION_BUCKETS
+from podcast_outreach.services.ai.gemini_client import GeminiService
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,48 @@ class ResponseBuilder:
         self.strategy_engine = ResponseStrategyEngine()
         self.question_generator = IntelligentQuestionGenerator()
         self.templates = ResponseTemplates()
+        self.gemini_service = GeminiService()
+
+    async def _generate_dynamic_quick_replies(self, bot_question: str, state_manager: StateManager) -> List[str]:
+        """Generates dynamic quick replies using an AI model."""
+        default_replies = ["Skip", "I'm not sure", "Can you help?"]
+        try:
+            empty_required = state_manager.get_empty_required_buckets()
+            next_topics = [INFORMATION_BUCKETS[b].name for b in empty_required[:3]]
+
+            prompt = f"""You are a helpful assistant designing user-friendly chatbot interactions.
+            The chatbot just asked the user the following question:
+            '{bot_question}'
+
+            The next topics the chatbot wants to cover are: {next_topics}
+
+            Based on the question, generate 3 concise quick replies (under 4 words each) that would be helpful for the user.
+            One of the replies should always be a way to skip or decline (e.g., "Skip for now", "I don't have this").
+            The other replies should be common, positive actions or answers related to the question.
+
+            Return ONLY a valid JSON array of strings.
+            Example: ["Sure, here it is", "I'll do it later", "Skip for now"]
+            """
+
+            response = await self.gemini_service.create_message(
+                prompt=prompt,
+                model="gemini-2.0-flash",
+                workflow="chatbot_quick_replies"
+            )
+
+            # Clean and parse the JSON response
+            cleaned_response = response.strip().replace("```json", "").replace("```", "").strip()
+            replies = json.loads(cleaned_response)
+            
+            if isinstance(replies, list) and all(isinstance(r, str) for r in replies):
+                return replies[:3]  # Ensure we only return up to 3 replies
+
+        except Exception as e:
+            logger.error(f"Error generating dynamic quick replies: {e}")
+        
+        # Fallback to default static replies
+        return default_replies
+        self.gemini_service = GeminiService()
     
     def _build_complete_summary(self, filled_buckets: Dict[str, Any]) -> str:
         """Build a complete summary showing all collected information"""
@@ -169,7 +212,7 @@ class ResponseBuilder:
         self,
         state: GraphState,
         state_manager: StateManager
-    ) -> str:
+    ) -> Tuple[str, List[str]]:
         """
         Build a complete response based on current state
         
@@ -178,204 +221,56 @@ class ResponseBuilder:
             state_manager: State manager with conversation history
             
         Returns:
-            Complete response string
+            A tuple containing the response string and a list of quick replies.
         """
+        default_replies = ["Skip", "I'm not sure", "Can you help?"]
+        response_message = ""
+
         # Debug logging
         logger.info(f"build_response - awaiting_confirmation: {state_manager.state.get('awaiting_confirmation')}")
-        logger.info(f"build_response - current_message: {state.get('current_message', '')}")
         logger.info(f"build_response - is_reviewing: {state_manager.state.get('is_reviewing')}")
-        logger.info(f"build_response - completion_confirmed: {state_manager.state.get('completion_confirmed')}")
-        logger.info(f"build_response - state keys: {list(state_manager.state.keys())}")
+        
         classification = state.get('classification_result')
         if classification:
             logger.info(f"build_response - user_intent: {classification.user_intent}")
-        
+
         # Check if we're in a confirmation state and user is responding
         if state_manager.state.get('awaiting_confirmation') == 'profile_review':
             classification = state.get('classification_result')
             if classification:
-                # User is responding to the profile review
                 if classification.user_intent in ['completion', 'acknowledgment', 'affirmation']:
                     logger.info("User confirmed profile - ready for completion")
                     state_manager.state['completion_confirmed'] = True
                     state_manager.state['awaiting_confirmation'] = None
-                    # Update the chatbot state immediately
                     state['chatbot_state'] = state_manager.state
-                    return "Perfect! Your profile is now complete. Click the 'Complete' button to finalize your media kit. This will include your professional bio, suggested podcast topics, and all the information needed for podcast hosts. Thank you for taking the time to share your expertise!"
+                    response_message = "Perfect! Your profile is now complete. Click the 'Complete' button to finalize your media kit. This will include your professional bio, suggested podcast topics, and all the information needed for podcast hosts. Thank you for taking the time to share your expertise!"
+                    return response_message, ["Got it, thanks!", "What's next?"]
                 elif classification.user_intent == 'correction' or classification.bucket_updates:
-                    # User wants to make changes
                     state_manager.state['is_reviewing'] = False
                     state_manager.state['awaiting_confirmation'] = None
-                    # Update the chatbot state
                     state['chatbot_state'] = state_manager.state
-                    # Let the normal flow handle the updates
                     logger.info("User wants to make changes during review")
                 else:
-                    # User said something else - remind them of the options
-                    return "Please review your profile above. If everything looks correct, confirm to finalize. If you'd like to make changes, just tell me what you'd like to update."
-        
-        # Handle completion intent when not in review state
-        classification = state.get('classification_result')
-        if classification and classification.user_intent == 'completion' and not state_manager.state.get('awaiting_confirmation'):
-            # User wants to complete but we haven't shown the full review yet
-            # Check if we have database extracted data (more complete)
-            db_data = state.get('db_extracted_data')
-            if db_data:
-                logger.info(f"User requested completion - showing full review from database")
-                from .db_summary_builder import build_complete_summary_from_db
-                summary = build_complete_summary_from_db(db_data)
-                
-                # Set awaiting_confirmation so the next response is handled properly
-                state_manager.state['awaiting_confirmation'] = 'profile_review'
-                state_manager.state['is_reviewing'] = True
-                state['chatbot_state'] = state_manager.state
-                
-                return f"Here's your complete profile:\n\n{summary}\n\nEverything looks great! Would you like to make any changes or would you like to finalize your media kit?"
-            else:
-                # Fall back to state data
-                filled = state_manager.get_filled_buckets()
-                if filled:
-                    logger.info(f"User requested completion - showing full review from state")
-                    summary = self._build_complete_summary(filled)
-                    
-                    # Check for missing required
-                    empty_required = state_manager.get_empty_required_buckets()
-                    
-                    if empty_required:
-                        missing_names = [INFORMATION_BUCKETS[bid].name for bid in empty_required[:3]]
-                        missing_text = ", ".join(missing_names)
-                        if len(empty_required) > 3:
-                            missing_text += f" (and {len(empty_required) - 3} more)"
-                        
-                        return f"Here's what I have so far:\n\n{summary}\n\nStill need: {missing_text}\n\nWhat would you like to provide next?"
-                    else:
-                        # Set awaiting_confirmation
-                        state_manager.state['awaiting_confirmation'] = 'profile_review'
-                        state_manager.state['is_reviewing'] = True
-                        state['chatbot_state'] = state_manager.state
-                        
-                        return f"Here's your complete profile:\n\n{summary}\n\nEverything looks great! Would you like to make any changes or would you like to finalize your media kit?"
-        
-        # Check if user is repeating they don't have an optional field
-        classification = state.get('classification_result')
-        if classification:
-            # If no buckets were extracted and user is providing info
-            if classification.user_intent == 'provide_info' and not classification.bucket_updates:
-                # Check if the message indicates they don't have something
-                message_lower = state.get('current_message', '').lower()
-                negative_indicators = ["don't have", "dont have", "do not have", "no ", "none", "not applicable", "n/a"]
-                
-                if any(indicator in message_lower for indicator in negative_indicators):
-                    # Get the strategy context to see what buckets we were asking about
-                    update_result = state.get('update_result')
-                    strategy_context = self.strategy_engine.analyze_conversation_state(
-                        state_manager, state, update_result
-                    )
-                    
-                    # If we have priority buckets, mark the first optional one as skipped
-                    if strategy_context.priority_buckets:
-                        for bucket_id in strategy_context.priority_buckets:
-                            bucket_def = INFORMATION_BUCKETS.get(bucket_id)
-                            if bucket_def and not bucket_def.required:
-                                logger.info(f"User repeated they don't have {bucket_id} - marking as skipped")
-                                state_manager.mark_optional_bucket_skipped(bucket_id)
-                                # Only mark the first one they're likely responding to
-                                break
-        
-        # Handle review intent - let AI classification handle this
-        if classification and classification.user_intent == 'review':
-            logger.info("Handling review request - showing collected data")
-            
-            # Check if we have database extracted data (more complete)
-            db_data = state.get('db_extracted_data')
-            if db_data:
-                logger.info(f"Using database data with {len(db_data)} fields for review")
-                from .db_summary_builder import build_complete_summary_from_db
-                summary = build_complete_summary_from_db(db_data)
-                
-                # Debug logging for newlines
-                logger.info(f"Summary has {summary.count(chr(10))} newlines")
-                logger.info(f"First 200 chars of summary: {repr(summary[:200])}")
-                
-                # When we have DB data, show complete profile regardless of state buckets
-                # Set awaiting_confirmation so the next response is handled properly
-                state_manager.state['awaiting_confirmation'] = 'profile_review'
-                state_manager.state['is_reviewing'] = True
-                
-                full_response = f"Here's your complete profile:\n\n{summary}\n\nEverything looks great! Would you like to make any changes? Type 'looks good' or 'complete' to finalize your media kit."
-                logger.info(f"Full response has {full_response.count(chr(10))} newlines")
-                logger.info(f"First 200 chars of response: {repr(full_response[:200])}")
-                
-                return full_response
-            else:
-                # Fall back to state data
-                filled = state_manager.get_filled_buckets()
-                if filled:
-                    logger.info(f"Using state data with {len(filled)} buckets for review")
-                    summary = self._build_complete_summary(filled)
-                    
-                    # Only check for missing required if using state data
-                    empty_required = state_manager.get_empty_required_buckets()
-                    
-                    if empty_required:
-                        missing_names = [INFORMATION_BUCKETS[bid].name for bid in empty_required[:3]]
-                        missing_text = ", ".join(missing_names)
-                        if len(empty_required) > 3:
-                            missing_text += f" (and {len(empty_required) - 3} more)"
-                        
-                        return f"Here's what I have so far:\n\n{summary}\n\nStill need: {missing_text}\n\nWhat would you like to provide next?"
-                    else:
-                        return f"Here's your complete profile:\n\n{summary}\n\nEverything looks great! Would you like to make any changes?"
-                else:
-                    return "I haven't collected any information yet. Let's start with your name!"
-        
-        # Analyze state and determine strategy
-        strategy_context = self.strategy_engine.analyze_conversation_state(
-            state, state_manager
-        )
-        logger.info(f"Strategy determined: {strategy_context.strategy}, priority buckets: {strategy_context.priority_buckets}")
-        
-        # Build response based on strategy
-        if strategy_context.strategy == ResponseStrategy.WARM_WELCOME:
-            return self._build_welcome_response(strategy_context)
-        
-        elif strategy_context.strategy == ResponseStrategy.ACKNOWLEDGE_PROGRESS:
-            return await self._build_progress_response(
-                state, state_manager, strategy_context
-            )
-        
-        elif strategy_context.strategy == ResponseStrategy.GATHER_REQUIRED:
-            return await self._build_gather_response(
-                state_manager, strategy_context, required=True
-            )
-        
-        elif strategy_context.strategy == ResponseStrategy.GATHER_OPTIONAL:
-            return await self._build_gather_response(
-                state_manager, strategy_context, required=False
-            )
-        
-        elif strategy_context.strategy == ResponseStrategy.CLARIFY_AMBIGUOUS:
-            return self._build_clarification_response(state, strategy_context)
-        
-        elif strategy_context.strategy == ResponseStrategy.COMPLETION_READY:
-            return self._build_completion_response(state_manager, strategy_context)
-        
-        elif strategy_context.strategy == ResponseStrategy.COMPLETION_BLOCKED:
-            return self._build_blocked_completion_response(
-                state_manager, strategy_context
-            )
-        
-        elif strategy_context.strategy == ResponseStrategy.ERROR_RECOVERY:
-            return self._build_error_response(strategy_context)
-        
-        elif strategy_context.strategy == ResponseStrategy.CONVERSATION_RESCUE:
-            return self._build_rescue_response(state_manager, strategy_context)
-        
-        else:
-            # Default fallback
-            return await self._build_gather_response(
-                state_manager, strategy_context, required=True
-            )
+                    response_message = "Please review your profile above. If everything looks correct, confirm to finalize. If you'd like to make changes, just tell me what you'd like to update."
+                    return response_message, ["Yes, it's correct", "I need to change something", "What happens now?"]
+
+        if not response_message: # If not returned from confirmation logic
+            strategy_context = self.strategy_engine.analyze_conversation_state(state, state_manager)
+            logger.info(f"Strategy determined: {strategy_context.strategy}, priority buckets: {strategy_context.priority_buckets}")
+
+            if strategy_context.strategy == ResponseStrategy.ACKNOWLEDGE_PROGRESS:
+                response_message = await self._build_progress_response(state, state_manager, strategy_context)
+            elif strategy_context.strategy == ResponseStrategy.GATHER_REQUIRED:
+                response_message = await self._build_gather_response(state_manager, strategy_context, required=True)
+            else: # Fallback to optional or other strategies
+                response_message = await self._build_gather_response(state_manager, strategy_context, required=False)
+
+        # After determining the response_message, generate dynamic quick replies
+        quick_replies = default_replies
+        if "?" in response_message:  # Only generate for questions
+            quick_replies = await self._generate_dynamic_quick_replies(response_message, state_manager)
+
+        return response_message, quick_replies
     
     def _build_welcome_response(self, context: StrategyContext) -> str:
         """Build welcome response"""

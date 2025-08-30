@@ -31,6 +31,7 @@ class GraphState(TypedDict):
     response_strategy: Optional[str]  # 'ask_required', 'ask_related', 'clarify', 'confirm', 'complete'
     generated_response: Optional[str]
     suggested_questions: Optional[List[str]]
+    quick_replies: Optional[List[str]]
     
     # Flow control
     next_action: str  # 'classify', 'update', 'generate_response', 'verify', 'complete', 'error'
@@ -102,6 +103,7 @@ def create_initial_graph_state(
         response_strategy=None,
         generated_response=None,
         suggested_questions=None,
+        quick_replies=None,
         next_action='classify',
         requires_verification=False,
         verification_context=None,
