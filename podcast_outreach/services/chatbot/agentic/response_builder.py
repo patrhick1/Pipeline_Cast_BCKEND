@@ -3,6 +3,7 @@
 from typing import Dict, List, Optional, Any, Tuple
 import re
 import logging
+import json
 
 from .response_strategies import (
     ResponseStrategyEngine, 
@@ -59,18 +60,26 @@ class ResponseBuilder:
             )
 
             # Clean and parse the JSON response
-            cleaned_response = response.strip().replace("```json", "").replace("```", "").strip()
-            replies = json.loads(cleaned_response)
+            # Find the start and end of the JSON array
+            start_index = response.find('[')
+            end_index = response.rfind(']')
             
-            if isinstance(replies, list) and all(isinstance(r, str) for r in replies):
-                return replies[:3]  # Ensure we only return up to 3 replies
+            if start_index != -1 and end_index != -1:
+                json_str = response[start_index:end_index+1]
+                try:
+                    replies = json.loads(json_str)
+                    if isinstance(replies, list) and all(isinstance(r, str) for r in replies):
+                        return replies[:3]  # Ensure we only return up to 3 replies
+                except json.JSONDecodeError:
+                    logger.error(f"Failed to parse extracted JSON for quick replies: {json_str}")
+            else:
+                logger.error(f"Could not find JSON array in quick reply response: {response}")
 
         except Exception as e:
             logger.error(f"Error generating dynamic quick replies: {e}")
         
         # Fallback to default static replies
         return default_replies
-        self.gemini_service = GeminiService()
     
     def _build_complete_summary(self, filled_buckets: Dict[str, Any]) -> str:
         """Build a complete summary showing all collected information"""
@@ -659,14 +668,7 @@ class ResponseBuilder:
         if response and response[-1] not in '.!?':
             response += '.'
         
-        # Check length - but allow longer responses for summaries/reviews
-        # A review/summary can be much longer than 300 chars
-        if len(response) > 300 and "Here's your complete profile:" not in response and "Here's what I have so far:" not in response:
-            # Find natural break point
-            sentences = response.split('. ')
-            if len(sentences) > 2:
-                # Keep first 2 sentences
-                response = '. '.join(sentences[:2]) + '.'
+        
         
         # Remove repeated words while preserving newlines
         # Process each line separately to maintain formatting

@@ -23,17 +23,15 @@ def _create_state_manager_from_graph_state(state: GraphState) -> StateManager:
         person_id=chatbot_state_dict['person_id']
     )
 
-    # Directly use the buckets if they are already populated
     if 'buckets' in chatbot_state_dict and chatbot_state_dict['buckets']:
         try:
             restored_buckets = {}
             all_bucket_ids = INFORMATION_BUCKETS.keys()
             
-            # Initialize all buckets as empty
             for bucket_id in all_bucket_ids:
                 restored_buckets[bucket_id] = []
 
-            # Populate with data from state
+            logger.info(f"Attempting to restore {len(chatbot_state_dict.get('buckets', {}))} buckets from chatbot_state.")
             for bucket_id, entries in chatbot_state_dict['buckets'].items():
                 if bucket_id not in all_bucket_ids:
                     logger.warning(f"Ignoring unknown bucket '{bucket_id}' from state.")
@@ -42,27 +40,34 @@ def _create_state_manager_from_graph_state(state: GraphState) -> StateManager:
                 if not entries:
                     continue
 
+                logger.info(f"Processing bucket: '{bucket_id}' with {len(entries)} entries of type {type(entries)}.")
+
                 converted_entries = []
-                for entry in entries:
-                    if isinstance(entry, dict):
-                        ts_str = entry.get('timestamp', datetime.utcnow().isoformat())
-                        if not isinstance(ts_str, str):
-                            ts_str = datetime.utcnow().isoformat()
-                        
-                        converted_entries.append(BucketEntry(
-                            value=entry.get('value'),
-                            confidence=entry.get('confidence', 1.0),
-                            timestamp=datetime.fromisoformat(ts_str),
-                            source_message_index=entry.get('source_message_index', 0),
-                            is_corrected=entry.get('is_corrected', False),
-                            previous_value=entry.get('previous_value')
-                        ))
-                    elif isinstance(entry, BucketEntry):
-                        converted_entries.append(entry)
-                    else:
-                        logger.warning(f"Skipping unknown entry type in bucket '{bucket_id}': {type(entry)}")
-                
+                for i, entry in enumerate(entries):
+                    try:
+                        if isinstance(entry, dict):
+                            ts_str = entry.get('timestamp', datetime.utcnow().isoformat())
+                            if not isinstance(ts_str, str):
+                                ts_str = datetime.utcnow().isoformat()
+                            
+                            converted_entries.append(BucketEntry(
+                                value=entry.get('value'),
+                                confidence=entry.get('confidence', 1.0),
+                                timestamp=datetime.fromisoformat(ts_str),
+                                source_message_index=entry.get('source_message_index', 0),
+                                is_corrected=entry.get('is_corrected', False),
+                                previous_value=entry.get('previous_value')
+                            ))
+                        elif isinstance(entry, BucketEntry):
+                            converted_entries.append(entry)
+                        else:
+                            logger.warning(f"Skipping unknown entry type in bucket '{bucket_id}': {type(entry)}")
+                    except Exception as e:
+                        logger.error(f"Error converting entry #{i} in bucket '{bucket_id}': {e}", exc_info=True)
+
                 restored_buckets[bucket_id] = converted_entries
+                if not converted_entries and entries:
+                     logger.warning(f"Bucket '{bucket_id}' had entries but resulted in zero converted entries.")
             
             state_manager.state['buckets'] = restored_buckets
             filled_count = len([b for b, e in restored_buckets.items() if e])
@@ -70,18 +75,15 @@ def _create_state_manager_from_graph_state(state: GraphState) -> StateManager:
 
         except Exception as e:
             logger.error(f"Error restoring buckets into StateManager: {e}", exc_info=True)
-            # Fallback to empty buckets on error
             for bucket_id in INFORMATION_BUCKETS:
                 state_manager.state['buckets'][bucket_id] = []
 
-    # Copy other state fields
     for key in ['user_corrections', 'completion_signals', 'context_summary',
                 'last_updated', 'communication_style', 'is_reviewing', 
                 'awaiting_confirmation', 'completion_confirmed', 'skipped_optional_buckets']:
         if key in chatbot_state_dict:
             state_manager.state[key] = chatbot_state_dict[key]
 
-    # Restore messages, converting dicts to Message objects
     if 'messages' in chatbot_state_dict:
         converted_messages = []
         for msg in chatbot_state_dict['messages']:
