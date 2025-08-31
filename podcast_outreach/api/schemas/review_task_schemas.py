@@ -51,4 +51,11 @@ class PaginatedReviewTaskList(BaseModel):
     items: List[ReviewTaskResponse]
     total: int
     page: int
-    size: int 
+    size: int
+
+class BulkReviewTaskApproval(BaseModel):
+    """Schema for bulk approval/rejection of review tasks"""
+    review_task_ids: List[int] = Field(..., description="List of review task IDs to process", min_items=1)
+    status: str = Field(..., description="New status for all tasks ('approved' or 'rejected')", pattern="^(approved|rejected)$")
+    notes: Optional[str] = Field(None, description="Optional notes from the approver")
+    reject_reason: Optional[str] = Field(None, description="Reason for rejection (required when status is 'rejected')") 

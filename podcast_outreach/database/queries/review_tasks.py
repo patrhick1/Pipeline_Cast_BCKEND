@@ -311,3 +311,127 @@ async def complete_review_tasks_for_match(match_id: int, completion_notes: str =
         except Exception as e:
             logger.error(f"Error completing review tasks for match {match_id}: {e}")
             return False
+
+async def bulk_process_match_suggestion_approvals(
+    review_task_ids: List[int], 
+    new_status: str, 
+    approver_notes: Optional[str] = None,
+    reject_reason: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Process bulk approval/rejection of multiple review tasks.
+    
+    Args:
+        review_task_ids: List of review task IDs to process
+        new_status: 'approved' or 'rejected'
+        approver_notes: Optional notes from the approver
+        reject_reason: Optional reason for rejection
+    
+    Returns:
+        Dict with results including successful, failed, and details
+    """
+    pool = await get_db_pool()
+    results = {
+        "total": len(review_task_ids),
+        "successful": [],
+        "failed": [],
+        "details": []
+    }
+    
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            try:
+                for review_task_id in review_task_ids:
+                    try:
+                        # Fetch the review task details
+                        review_task = await get_review_task_by_id_from_db(review_task_id)
+                        if not review_task:
+                            results["failed"].append(review_task_id)
+                            results["details"].append({
+                                "review_task_id": review_task_id,
+                                "status": "failed",
+                                "error": "Review task not found"
+                            })
+                            continue
+                        
+                        # Only process pending tasks
+                        if review_task.get('status') != 'pending':
+                            results["failed"].append(review_task_id)
+                            results["details"].append({
+                                "review_task_id": review_task_id,
+                                "status": "failed",
+                                "error": f"Task is not pending (current status: {review_task.get('status')})"
+                            })
+                            continue
+                        
+                        # Update the review task status
+                        updated_task = await update_review_task_status_in_db(
+                            review_task_id, 
+                            new_status, 
+                            approver_notes, 
+                            reject_reason
+                        )
+                        
+                        if not updated_task:
+                            results["failed"].append(review_task_id)
+                            results["details"].append({
+                                "review_task_id": review_task_id,
+                                "status": "failed",
+                                "error": "Failed to update review task"
+                            })
+                            continue
+                        
+                        # Handle match_suggestion specific logic
+                        if review_task.get('task_type') == 'match_suggestion' and new_status == 'approved':
+                            related_match_id = review_task.get('related_id')
+                            if related_match_id:
+                                # Approve the match and create pitch task
+                                approved_match = await match_suggestions.approve_match_and_create_pitch_task(related_match_id)
+                                if approved_match:
+                                    results["successful"].append(review_task_id)
+                                    results["details"].append({
+                                        "review_task_id": review_task_id,
+                                        "status": "success",
+                                        "match_id": related_match_id,
+                                        "action": "approved_and_pitch_task_created"
+                                    })
+                                else:
+                                    # Rollback this specific task if match approval failed
+                                    await update_review_task_status_in_db(review_task_id, 'pending', None, None)
+                                    results["failed"].append(review_task_id)
+                                    results["details"].append({
+                                        "review_task_id": review_task_id,
+                                        "status": "failed",
+                                        "error": "Failed to approve match suggestion"
+                                    })
+                            else:
+                                results["failed"].append(review_task_id)
+                                results["details"].append({
+                                    "review_task_id": review_task_id,
+                                    "status": "failed",
+                                    "error": "No related match ID found"
+                                })
+                        else:
+                            # For rejections or other task types
+                            results["successful"].append(review_task_id)
+                            results["details"].append({
+                                "review_task_id": review_task_id,
+                                "status": "success",
+                                "action": new_status
+                            })
+                    
+                    except Exception as e:
+                        logger.error(f"Error processing review task {review_task_id}: {e}")
+                        results["failed"].append(review_task_id)
+                        results["details"].append({
+                            "review_task_id": review_task_id,
+                            "status": "failed",
+                            "error": str(e)
+                        })
+                
+                logger.info(f"Bulk approval completed: {len(results['successful'])} successful, {len(results['failed'])} failed")
+                return results
+                
+            except Exception as e:
+                logger.error(f"Transaction error in bulk approval: {e}")
+                raise

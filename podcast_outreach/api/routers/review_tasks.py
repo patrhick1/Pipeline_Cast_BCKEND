@@ -415,6 +415,90 @@ async def approve_review_task(
             detail=f"Failed to approve review task: {str(e)}"
         )
 
+@router.post("/bulk-approve",
+            response_model=dict,
+            summary="Bulk approve/reject multiple review tasks")
+async def bulk_approve_review_tasks(
+    bulk_approval_data: review_task_schemas.BulkReviewTaskApproval,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    🎯 FRONTEND INTEGRATION: Bulk approve or reject multiple review tasks at once.
+    
+    This endpoint processes multiple review tasks in a single transaction.
+    For match_suggestion tasks:
+    - approved: Creates outreach eligibility for each match
+    - rejected: Archives each match
+    
+    Returns:
+    - Summary of successful and failed operations
+    - Detailed results for each task ID
+    """
+    try:
+        # Validate that at least one task ID is provided
+        if not bulk_approval_data.review_task_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No review task IDs provided"
+            )
+        
+        # For client users, verify ownership of all tasks first
+        if current_user.get("role") == "client":
+            # Fetch all tasks to verify ownership
+            for task_id in bulk_approval_data.review_task_ids:
+                task = await review_task_queries.get_review_task_by_id_from_db(task_id)
+                if not task:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=f"Review task {task_id} not found"
+                    )
+                
+                # Get campaign and verify ownership
+                campaign = await campaign_queries.get_campaign_by_id(task.get("campaign_id"))
+                if not campaign or campaign.get("person_id") != current_user.get("person_id"):
+                    logger.warning(
+                        f"Client {current_user.get('username')} attempted to bulk approve task "
+                        f"{task_id} for campaign they don't own"
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail=f"You don't have permission to approve task {task_id}"
+                    )
+        
+        # Process bulk approval
+        results = await review_task_queries.bulk_process_match_suggestion_approvals(
+            review_task_ids=bulk_approval_data.review_task_ids,
+            new_status=bulk_approval_data.status,
+            approver_notes=bulk_approval_data.notes,
+            reject_reason=bulk_approval_data.reject_reason if bulk_approval_data.status == 'rejected' else None
+        )
+        
+        # Log the operation
+        logger.info(
+            f"User {current_user.get('username')} bulk {bulk_approval_data.status} "
+            f"{len(bulk_approval_data.review_task_ids)} tasks: "
+            f"{len(results['successful'])} successful, {len(results['failed'])} failed"
+        )
+        
+        return {
+            "message": f"Bulk {bulk_approval_data.status} completed",
+            "total": results["total"],
+            "successful_count": len(results["successful"]),
+            "failed_count": len(results["failed"]),
+            "successful_ids": results["successful"],
+            "failed_ids": results["failed"],
+            "details": results["details"]
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error in bulk approval: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to process bulk approval: {str(e)}"
+        )
+
 # Optimized helper function using cached lookups
 async def _build_enhanced_review_task_optimized(
     task: dict,
