@@ -50,10 +50,22 @@ class ConversationOrchestrator:
         """
         try:
             # Get or create session
-            if session_id and session_id in self._active_sessions:
+            # IMPORTANT: Always prefer fresh state from DB over cached state
+            # to avoid stale data issues
+            use_cached_state = False
+            
+            if existing_state:
+                # We have fresh state from DB, always use it
+                if session_id and session_id in self._active_sessions:
+                    logger.info(f"Session {session_id} was cached, but using fresh state from DB instead")
+                use_cached_state = False
+            elif session_id and session_id in self._active_sessions:
+                # No DB state provided, but we have a cached session
                 graph_state = self._active_sessions[session_id]
-                logger.info(f"Resuming session {session_id}")
-            else:
+                logger.info(f"Resuming cached session {session_id} (no DB state provided)")
+                use_cached_state = True
+            
+            if not use_cached_state:
                 # Create new or restore from existing state
                 if existing_state:
                     # Restore from saved state
