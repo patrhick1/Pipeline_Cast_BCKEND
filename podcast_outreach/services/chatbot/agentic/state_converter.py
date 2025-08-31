@@ -216,7 +216,11 @@ class StateConverter:
 
             # Determine phase and progress from the most complete state available
             phase = self._determine_phase_from_buckets(new_state.get('buckets', {}), old_conversation_data.get('phase', 'introduction'))
-            progress = self._calculate_progress(new_state.get('buckets', {}))
+            
+            # Calculate progress but ensure it never decreases (monotonic)
+            new_progress = self._calculate_progress(new_state.get('buckets', {}))
+            old_progress = float(old_conversation_data.get('progress', 0))
+            progress = max(old_progress, new_progress)  # Never allow progress to decrease
 
             # Extract keywords and topics from the merged data
             keywords, topics, keyword_count = self._extract_keywords_topics(merged_extracted)
@@ -241,6 +245,26 @@ class StateConverter:
                 len([k for k, v in merged_extracted.items() if v])
             )
 
+            # Check if LinkedIn analysis was completed (indicated by presence of LinkedIn-sourced buckets)
+            linkedin_analysis_complete = False
+            if 'linkedin_url' in merged_extracted or 'linkedin' in merged_extracted:
+                # Check for buckets typically filled by LinkedIn analysis
+                linkedin_derived_fields = ['headline', 'summary', 'followers_count', 'years_experience', 
+                                         'success_stories', 'has_professional_summary', 'has_expertise']
+                if any(field in merged_extracted for field in linkedin_derived_fields):
+                    linkedin_analysis_complete = True
+            
+            # Prepare metadata dict
+            metadata_dict = {
+                'is_agentic': True,
+                'buckets_filled': merged_bucket_count,
+                'completion_confirmed': new_state.get('completion_confirmed', False),
+                'is_reviewing': new_state.get('is_reviewing', False),
+                'awaiting_confirmation': new_state.get('awaiting_confirmation'),
+                'skipped_optional_buckets': new_state.get('skipped_optional_buckets', []),
+                'linkedin_analysis_complete': linkedin_analysis_complete
+            }
+            
             return {
                 'bot_message': response,
                 'extracted_data': merged_extracted,
@@ -252,14 +276,8 @@ class StateConverter:
                 'quick_replies': quick_replies,
                 'ready_for_completion': new_state.get('completion_confirmed', False),
                 'awaiting_confirmation': new_state.get('awaiting_confirmation'),
-                'metadata': {
-                    'is_agentic': True,
-                    'buckets_filled': merged_bucket_count,
-                    'completion_confirmed': new_state.get('completion_confirmed', False),
-                    'is_reviewing': new_state.get('is_reviewing', False),
-                    'awaiting_confirmation': new_state.get('awaiting_confirmation'),
-                    'skipped_optional_buckets': new_state.get('skipped_optional_buckets', [])
-                }
+                'metadata': metadata_dict,
+                'conversation_metadata': metadata_dict  # Write to both keys for compatibility
             }
             
         except Exception as e:
@@ -486,7 +504,25 @@ class StateConverter:
             if media_exp.get('speaking_experience'):
                 buckets['speaking_experience'] = [create_entry(media_exp['speaking_experience'])]
         
-        # 8. Handle direct top-level fields using original mapping
+        # 8. Handle LinkedIn-derived fields to ensure they're restored
+        # These fields indicate LinkedIn analysis was completed
+        linkedin_fields_mapping = {
+            'headline': 'headline',
+            'summary': 'professional_bio',  # LinkedIn summary often maps to professional bio
+            'followers_count': 'followers_count',
+            'has_professional_summary': 'has_professional_summary',
+            'has_expertise': 'has_expertise',
+            'has_stories': 'has_stories',
+            'analysis_complete': 'analysis_complete'
+        }
+        
+        for field, bucket_id in linkedin_fields_mapping.items():
+            if field in extracted_data and extracted_data[field]:
+                # Create bucket entry if it doesn't exist
+                if bucket_id not in buckets:
+                    buckets[bucket_id] = [create_entry(extracted_data[field], source='linkedin')]
+        
+        # 9. Handle direct top-level fields using original mapping
         for field, value in extracted_data.items():
             if value and field in self.field_to_bucket:
                 bucket_id = self.field_to_bucket[field]
@@ -650,6 +686,53 @@ class StateConverter:
                 extracted['differentiator'] = perspective_value
                 logger.info("Fixed unique_perspective persistence: saving to both 'unique_perspective' and 'differentiator' fields")
         
+        # 4. Fix LinkedIn URL persistence: ensure it's saved in contact_info structure
+        if 'linkedin_url' in buckets and buckets['linkedin_url']:
+            # Get the value
+            linkedin_value = None
+            entries = buckets['linkedin_url']
+            if entries:
+                latest = entries[-1]
+                if isinstance(latest, dict):
+                    linkedin_value = latest.get('value')
+                elif hasattr(latest, 'value'):
+                    linkedin_value = latest.value
+                else:
+                    linkedin_value = latest
+            
+            if linkedin_value and linkedin_value != "none":
+                # Ensure contact_info structure exists
+                if 'contact_info' not in extracted:
+                    extracted['contact_info'] = {}
+                # Save LinkedIn URL in contact_info for proper restoration
+                extracted['contact_info']['linkedin_url'] = linkedin_value
+                # Also save at top level for backward compatibility
+                if 'linkedin_url' not in extracted:
+                    extracted['linkedin_url'] = linkedin_value
+                logger.debug(f"Ensured LinkedIn URL persistence: {linkedin_value}")
+        
+        # 5. Preserve LinkedIn analysis metadata if present in state
+        # This helps track that LinkedIn analysis was already completed
+        if 'linkedin_analysis_status' in buckets and buckets['linkedin_analysis_status']:
+            entries = buckets['linkedin_analysis_status']
+            if entries:
+                latest = entries[-1]
+                if isinstance(latest, dict):
+                    status_value = latest.get('value')
+                else:
+                    status_value = latest if not hasattr(latest, 'value') else latest.value
+                
+                if status_value:
+                    extracted['linkedin_analysis_status'] = status_value
+                    logger.debug(f"Preserved LinkedIn analysis status: {status_value}")
+        
+        # Also check for fields that indicate LinkedIn analysis was done
+        linkedin_indicator_fields = ['headline', 'summary', 'followers_count', 'has_professional_summary']
+        if any(field in extracted for field in linkedin_indicator_fields):
+            if 'linkedin_analysis_status' not in extracted:
+                extracted['linkedin_analysis_status'] = 'success'
+                logger.debug("Inferred LinkedIn analysis was completed based on presence of LinkedIn-specific fields")
+        
         # Log the final extracted data structure for debugging
         logger.debug(f"Final extracted_data keys after fixes: {list(extracted.keys())}")
         if 'topics' in extracted:
@@ -768,7 +851,8 @@ class StateConverter:
             "podcast_topics": "podcast_topics",
             "unique_perspective": "unique_perspective",
             "target_audience": "target_audience",
-            "key_achievements": "achievements",
+            "achievements": "achievements",  # Direct mapping for achievements
+            "key_achievements": "achievements",  # Alternative name mapping
             "current_role": "current_role",
             "company": "company",
             "key_message": "key_message",

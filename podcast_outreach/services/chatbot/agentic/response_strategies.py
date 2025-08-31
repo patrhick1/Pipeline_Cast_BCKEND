@@ -114,17 +114,30 @@ class ResponseStrategyEngine:
                     reasoning="First interaction - warm welcome"
                 )
             # If we have email but not LinkedIn, ask for LinkedIn
+            # BUT skip if LinkedIn analysis was already completed (check for LinkedIn-derived fields)
             elif 'linkedin_url' not in filled_buckets:
-                return StrategyContext(
-                    strategy=ResponseStrategy.WARM_WELCOME,
-                    priority_buckets=['linkedin_url'],  # Ask for LinkedIn after email
-                    group_questions=False,
-                    show_progress=False,
-                    offer_examples=True,
-                    acknowledge_previous=False,
-                    style_adjustment=style,
-                    reasoning="First interaction - ask for LinkedIn"
-                )
+                # Check if we already have LinkedIn-derived data
+                linkedin_derived_buckets = ['headline', 'followers_count', 'has_professional_summary', 
+                                           'has_expertise', 'has_stories', 'analysis_complete']
+                has_linkedin_data = any(bucket in filled_buckets for bucket in linkedin_derived_buckets)
+                
+                # Also check if many professional buckets are filled (indicates LinkedIn was analyzed)
+                professional_buckets = ['professional_bio', 'years_experience', 'expertise_keywords', 
+                                       'achievements', 'success_stories']
+                professional_filled = sum(1 for b in professional_buckets if b in filled_buckets)
+                
+                # If we don't have LinkedIn data or very few professional buckets, ask for LinkedIn
+                if not has_linkedin_data and professional_filled < 3:
+                    return StrategyContext(
+                        strategy=ResponseStrategy.WARM_WELCOME,
+                        priority_buckets=['linkedin_url'],  # Ask for LinkedIn after email
+                        group_questions=False,
+                        show_progress=False,
+                        offer_examples=True,
+                        acknowledge_previous=False,
+                        style_adjustment=style,
+                        reasoning="First interaction - ask for LinkedIn"
+                    )
         
         # High frustration - rescue mode
         if frustration > 3 or momentum == 'stalled':
