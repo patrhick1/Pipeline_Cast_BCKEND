@@ -198,53 +198,52 @@ class StateConverter:
                 'last_updated': datetime.utcnow().isoformat()
             }
     
-    def agentic_to_legacy_response(
-        self,
-        response: str,
-        new_state: Dict[str, Any],
-        old_conversation_data: Dict[str, Any]
-    ) -> Dict[str, Any]:
-        """
-        Convert agentic response to legacy format
-        
-        Args:
-            response: Response message from agentic system
-            new_state: New agentic state
-            old_conversation_data: Previous legacy conversation data
-            
-        Returns:
-            Legacy format response
-        """
+    def agentic_to_legacy_response(self, response: str, new_state: Dict[str, Any], old_conversation_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Convert agentic response to legacy format, merging state to prevent data loss."""
         try:
-            # Extract bucket data
-            extracted_data = self._convert_buckets_to_extracted_data(
-                new_state.get('buckets', {})
-            )
+            # Build extracted data from only the buckets updated in the current turn
+            new_extracted = self._convert_buckets_to_extracted_data(new_state.get('buckets', {}))
+
+            # Merge with previously saved data to prevent overwriting full state with partial state
+            old_extracted = old_conversation_data.get('extracted_data') or {}
+            if isinstance(old_extracted, str):
+                try:
+                    old_extracted = json.loads(old_extracted)
+                except json.JSONDecodeError:
+                    old_extracted = {}
             
-            # Determine phase from buckets
-            phase = self._determine_phase_from_buckets(
-                new_state.get('buckets', {}),
-                old_conversation_data.get('phase', 'introduction')
-            )
-            
-            # Calculate progress
+            merged_extracted = self._merge_extracted_data(old_extracted, new_extracted)
+
+            # Determine phase and progress from the most complete state available
+            phase = self._determine_phase_from_buckets(new_state.get('buckets', {}), old_conversation_data.get('phase', 'introduction'))
             progress = self._calculate_progress(new_state.get('buckets', {}))
-            
-            # Get keywords and topics
-            keywords, topics, keyword_count = self._extract_keywords_topics(
-                extracted_data
-            )
+
+            # Extract keywords and topics from the merged data
+            keywords, topics, keyword_count = self._extract_keywords_topics(merged_extracted)
             
             # Get quick replies from the new state
             quick_replies = new_state.get('quick_replies') or []
+
+            # Make the buckets_filled counter monotonic to prevent shrinkage
+            prev_filled = 0
+            meta = old_conversation_data.get('conversation_metadata') or {}
+            if isinstance(meta, str):
+                try:
+                    meta = json.loads(meta) if meta else {}
+                except json.JSONDecodeError:
+                    meta = {}
+            prev_filled = int(meta.get('buckets_filled', 0) or 0)
             
-            # Debug logging for response
-            logger.info(f"State converter - response has {response.count(chr(10))} newlines")
-            logger.info(f"State converter - first 200 chars: {repr(response[:200])}")
-            
+            # The new count is the max of the previous count and the current count from merged data
+            # This is a rough proxy but ensures the number never regresses.
+            merged_bucket_count = max(
+                prev_filled,
+                len([k for k, v in merged_extracted.items() if v])
+            )
+
             return {
                 'bot_message': response,
-                'extracted_data': extracted_data,
+                'extracted_data': merged_extracted,
                 'progress': progress,
                 'phase': phase,
                 'keywords_found': keyword_count,
@@ -255,7 +254,7 @@ class StateConverter:
                 'awaiting_confirmation': new_state.get('awaiting_confirmation'),
                 'metadata': {
                     'is_agentic': True,
-                    'buckets_filled': len([b for b in new_state.get('buckets', {}).values() if b]),
+                    'buckets_filled': merged_bucket_count,
                     'completion_confirmed': new_state.get('completion_confirmed', False),
                     'is_reviewing': new_state.get('is_reviewing', False),
                     'awaiting_confirmation': new_state.get('awaiting_confirmation'),
@@ -264,15 +263,67 @@ class StateConverter:
             }
             
         except Exception as e:
-            logger.error(f"Error converting agentic to legacy response: {e}")
+            logger.error(f"Error converting agentic to legacy response: {e}", exc_info=True)
             return {
                 'bot_message': response,
-                'extracted_data': {},
-                'progress': 0,
+                'extracted_data': old_conversation_data.get('extracted_data', {}),
+                'progress': old_conversation_data.get('progress', 0),
                 'phase': 'error',
                 'keywords_found': 0,
                 'quick_replies': []
             }
+
+    def _merge_extracted_data(self, old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
+        """Deep-merge extracted_data so we don't lose previously saved fields."""
+        if not old:
+            return new or {}
+        if not new:
+            return old
+
+        merged = dict(old)
+
+        for k, v in new.items():
+            if k == 'topics' and isinstance(v, dict):
+                ov = merged.get('topics', {})
+                if isinstance(ov, dict):
+                    tmp = dict(ov)
+                    for tk, tv in v.items():
+                        if isinstance(tv, list) and isinstance(tmp.get(tk), list):
+                            seen = set()
+                            combined = []
+                            for item in (tmp[tk] + tv):
+                                key = json.dumps(item, sort_keys=True) if isinstance(item, (dict, list)) else str(item)
+                                if key not in seen:
+                                    seen.add(key)
+                                    combined.append(item)
+                            tmp[tk] = combined
+                        else:
+                            tmp[tk] = tv
+                    merged['topics'] = tmp
+                else:
+                    merged['topics'] = v
+            elif k == 'social_media' and isinstance(v, list) and isinstance(merged.get('social_media'), list):
+                existing = merged['social_media']
+                seen = set(json.dumps(x, sort_keys=True) if isinstance(x, (dict, list)) else str(x) for x in existing)
+                for item in v:
+                    key = json.dumps(item, sort_keys=True) if isinstance(item, (dict, list)) else str(item)
+                    if key not in seen:
+                        existing.append(item)
+                        seen.add(key)
+                merged['social_media'] = existing
+            elif isinstance(v, list) and isinstance(merged.get(k), list):
+                existing = merged[k]
+                seen = set(json.dumps(x, sort_keys=True) if isinstance(x, (dict, list)) else str(x) for x in existing)
+                for item in v:
+                    key = json.dumps(item, sort_keys=True) if isinstance(item, (dict, list)) else str(item)
+                    if key not in seen:
+                        existing.append(item)
+                        seen.add(key)
+                merged[k] = existing
+            else:
+                merged[k] = v
+
+        return merged
     
     def agentic_summary_to_legacy(self, summary: Dict[str, Any]) -> Dict[str, Any]:
         """

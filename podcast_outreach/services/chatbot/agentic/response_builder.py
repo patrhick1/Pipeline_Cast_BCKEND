@@ -468,7 +468,7 @@ class ResponseBuilder:
                     else:
                         parts.append("Is there anything else you'd like to add?")
         
-        final_response = ' '.join(parts)
+        final_response = "\n\n".join(p.strip() for p in parts if p and p.strip())
         logger.info(f"Final progress response ({len(parts)} parts): {final_response[:100]}...")
         return final_response
     
@@ -502,7 +502,7 @@ class ResponseBuilder:
         else:
             parts.append(question)
         
-        return ' '.join(parts)
+        return "\n\n".join(p.strip() for p in parts if p and p.strip())
     
     def _build_clarification_response(
         self,
@@ -645,51 +645,53 @@ class ResponseBuilder:
         return question_text
     
     def ensure_response_quality(self, response: str) -> str:
-        """
-        Ensure response meets quality standards
-        
-        - Not too long
-        - Proper punctuation
-        - No repeated words
-        - Natural flow
-        """
-        # Log input for debugging
-        logger.debug(f"ensure_response_quality input has {response.count(chr(10))} newlines")
-        
-        # Remove extra spaces while preserving newlines
-        # Split by lines first, then clean each line
-        lines = response.split('\n')
-        cleaned_lines = []
-        for line in lines:
-            # Remove extra spaces within each line
-            cleaned_line = ' '.join(line.split())
-            cleaned_lines.append(cleaned_line)
-        response = '\n'.join(cleaned_lines)
-        
-        # Log output for debugging
-        logger.info(f"ensure_response_quality output has {response.count(chr(10))} newlines")
-        logger.info(f"ensure_response_quality first 200 chars: {repr(response[:200])}")
-        
-        # Ensure ends with punctuation
-        if response and response[-1] not in '.!?':
-            response += '.'
-        
-        
-        
-        # Remove repeated words while preserving newlines
-        # Process each line separately to maintain formatting
+        import re
+
+        # ---- diagnostics (optional but super helpful)
+        logger.info(
+            "ensure_response_quality: pre  real_n=%d, escaped_n=%d",
+            response.count("\n"), response.count("\\n")
+        )
+
+        if not isinstance(response, str):
+            response = str(response)
+
+        # Normalize newline types
+        response = response.replace("\r\n", "\n").replace("\r", "\n")
+
+        # Turn *escaped* newlines into real ones (avoid inside code fences)
+        if "```" not in response:
+            response = response.replace("\\n", "\n")
+
+        # Collapse 3+ consecutive newlines to 2 to keep things tidy
+        response = re.sub(r"\n{3,}", "\n\n", response)
+
+        # Per-line whitespace cleanup (preserve line structure)
+        lines = response.split("\n")
+        cleaned_lines = [" ".join(ln.split()).strip() for ln in lines]
+        response = "\n".join(cleaned_lines).strip()
+
+        # Ensure the message ends cleanly (avoid adding punctuation after a blank line)
+        if response and response[-1] not in ".!?\n":
+            response += "."
+
+        # De-dupe immediate repeated words per line (case-insensitive)
         final_lines = []
-        for line in response.split('\n'):
-            if line.strip():  # Only process non-empty lines
-                words = line.split()
-                cleaned_words = []
-                for i, word in enumerate(words):
-                    if i == 0 or word.lower() != words[i-1].lower():
-                        cleaned_words.append(word)
-                final_lines.append(' '.join(cleaned_words))
-            else:
-                final_lines.append('')  # Preserve empty lines
-        
-        response = '\n'.join(final_lines)
-        
+        for ln in response.split("\n"):
+            if not ln.strip():
+                final_lines.append("")
+                continue
+            tokens = ln.split()
+            dedup = [tokens[0]]
+            for i in range(1, len(tokens)):
+                if tokens[i].lower() != tokens[i - 1].lower():
+                    dedup.append(tokens[i])
+            final_lines.append(" ".join(dedup))
+        response = "\n".join(final_lines)
+
+        logger.info(
+            "ensure_response_quality: post real_n=%d, escaped_n=%d",
+            response.count("\n"), response.count("\\n")
+        )
+
         return response
