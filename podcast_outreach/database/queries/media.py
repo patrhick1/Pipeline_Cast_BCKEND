@@ -963,7 +963,7 @@ async def get_comprehensive_media_details(media_id: int, pool: Optional[asyncpg.
             COALESCE(m.youtube_subscribers, 0)
         ) as calculated_total_reach,
         -- User-relevant episode statistics
-        (SELECT COUNT(*) FROM episodes WHERE media_id = m.media_id) as total_episodes,
+        m.total_episodes,  -- Use the total_episodes field from media table (actual podcast total)
         (SELECT MAX(publish_date) FROM episodes WHERE media_id = m.media_id) as latest_episode_date,
         (SELECT MIN(publish_date) FROM episodes WHERE media_id = m.media_id) as first_episode_date,
         -- Average episode duration in minutes
