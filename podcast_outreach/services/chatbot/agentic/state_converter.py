@@ -1,7 +1,7 @@
 # podcast_outreach/services/chatbot/agentic/state_converter.py
 
 from typing import Dict, List, Any, Optional, Tuple
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import logging
 
@@ -372,8 +372,12 @@ class StateConverter:
                 logger.info(f"Loaded {len(buckets['podcast_topics'])} podcast topics from 'topics.suggested' field")
             # Handle both key_messages and key_message
             if topics.get('key_messages'):
-                buckets['key_message'] = [create_entry(topics['key_messages'])]
-            if topics.get('key_message'):
+                km = topics['key_messages']
+                if isinstance(km, list):
+                    buckets['key_message'] = [create_entry(x) for x in km if x]
+                else:
+                    buckets['key_message'] = [create_entry(km)]
+            elif topics.get('key_message'):
                 buckets['key_message'] = [create_entry(topics['key_message'])]
         
         # 3b. FALLBACK: Also check for direct podcast_topics field (in case of old data)
@@ -521,9 +525,8 @@ class StateConverter:
                 
                 # Special handling for social_media - preserve structure
                 if bucket_id == 'social_media':
-                    # Don't use the bucket_to_field mapping for social_media
-                    # It needs to stay as 'social_media' for the data merger
-                    extracted['social_media'] = values if 'values' in locals() else value
+                    seq = [value] if 'values' not in locals() else values
+                    extracted['social_media'] = seq
         
         # CRITICAL FIX: Handle field name mismatches to prevent data loss
         # These buckets load from different field names than they save to
@@ -657,25 +660,22 @@ class StateConverter:
     ) -> Tuple[List[str], List[str], int]:
         """Extract keywords and topics from data"""
         
-        keywords = []
-        topics = []
-        
-        # Extract from expertise
+        keywords, topics = [], []
+
+        # expertise
         if 'expertise_keywords' in extracted_data:
-            expertise = extracted_data['expertise_keywords']
-            if isinstance(expertise, list):
-                keywords.extend(expertise)
-            else:
-                keywords.append(str(expertise))
-        
-        # Extract from topics
+            ek = extracted_data['expertise_keywords']
+            keywords.extend(ek if isinstance(ek, list) else [str(ek)])
+
+        # topics: check both legacy and structured
         if 'podcast_topics' in extracted_data:
-            podcast_topics = extracted_data['podcast_topics']
-            if isinstance(podcast_topics, list):
-                topics.extend(podcast_topics)
-            else:
-                topics.append(str(podcast_topics))
-        
+            pt = extracted_data['podcast_topics']
+            topics.extend(pt if isinstance(pt, list) else [str(pt)])
+        else:
+            tstruct = extracted_data.get('topics')
+            if isinstance(tstruct, dict) and isinstance(tstruct.get('suggested'), list):
+                topics.extend(tstruct['suggested'])
+
         return keywords, topics, len(keywords)
     
     def _generate_context_summary(self, legacy_data: Dict[str, Any]) -> str:
@@ -685,3 +685,67 @@ class StateConverter:
         progress = legacy_data.get('progress', 0)
         
         return f"Conversation in {phase} phase with {progress}% completion. Migrated from legacy system."
+
+    def convert_legacy_to_buckets(self, chatbot_state_dict: dict) -> dict:
+        """
+        Returns {bucket_id: [ {value, confidence, timestamp, ...}, ... ] }
+        Uses db_extracted_data and common legacy top-level fields.
+        """
+        now = datetime.utcnow().replace(tzinfo=timezone.utc).isoformat()
+        def wrap(v, conf=0.9):
+            if v is None or v == "":
+                return []
+            if isinstance(v, list):
+                return [{"value": x, "confidence": conf, "timestamp": now} for x in v if x is not None]
+            return [{"value": v, "confidence": conf, "timestamp": now}]
+
+        legacy = chatbot_state_dict or {}
+        db = (legacy.get("db_extracted_data") or
+              legacy.get("extracted_data") or {})  # tolerate both
+
+        out = {}
+
+        # Map legacy DB keys -> bucket ids (extend as needed)
+        mapping = {
+            "full_name": "full_name",
+            "email": "email",
+            "linkedin_url": "linkedin_url",
+            "professional_bio": "professional_bio",
+            "expertise_keywords": "expertise_keywords",
+            "years_experience": "years_experience",
+            "success_stories": "success_stories",
+            "podcast_topics": "podcast_topics",
+            "unique_perspective": "unique_perspective",
+            "target_audience": "target_audience",
+            "key_achievements": "achievements",
+            "current_role": "current_role",
+            "company": "company",
+            "key_message": "key_message",
+        }
+
+        # 1) from db_extracted_data
+        for src, bucket in mapping.items():
+            if src in db:
+                out[bucket] = wrap(db[src])
+
+        # 2) common top-level fallbacks
+        top_level_fallbacks = {
+            "full_name": "full_name",
+            "email": "email",
+            "campaign_bio": "professional_bio",
+            "campaign_keywords": "expertise_keywords",
+        }
+        for src, bucket in top_level_fallbacks.items():
+            if src in legacy and not out.get(bucket):
+                out[bucket] = wrap(legacy[src])
+
+        # 3) special fields sometimes stored nested
+        topics = (legacy.get("topics", {}) or {}).get("suggested")
+        if topics and not out.get("podcast_topics"):
+            out["podcast_topics"] = wrap(topics)
+
+        differentiator = legacy.get("differentiator")
+        if differentiator and not out.get("unique_perspective"):
+            out["unique_perspective"] = wrap(differentiator)
+
+        return {k: v for k, v in out.items() if v}

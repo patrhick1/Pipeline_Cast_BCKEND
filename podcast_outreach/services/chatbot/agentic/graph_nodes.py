@@ -71,10 +71,15 @@ def _create_state_manager_from_graph_state(state: GraphState) -> StateManager:
     conversation_id = chatbot_state_dict.get('conversation_id') or chatbot_state_dict.get('session_id') or 'default'
     campaign_id = chatbot_state_dict.get('campaign_id') or chatbot_state_dict.get('company_id') or 'default'
 
+    person_id = chatbot_state_dict.get('person_id')
+    if person_id is None:
+        logger.warning("person_id missing in chatbot_state; defaulting to 0")
+        person_id = 0
+
     state_manager = StateManager(
         conversation_id=conversation_id,
         campaign_id=campaign_id,
-        person_id=chatbot_state_dict['person_id']
+        person_id=person_id
     )
 
     all_bucket_ids = INFORMATION_BUCKETS.keys()
@@ -98,6 +103,27 @@ def _create_state_manager_from_graph_state(state: GraphState) -> StateManager:
                     logger.info(f"Merging bucket '{bucket_id}' from db_extracted_data.")
                     state_manager.state['buckets'][bucket_id] = _coerce_entries(db_entries)
 
+    # Shrinkage Guard
+    expected_buckets = (chatbot_state_dict.get('conversation_metadata') or {}).get('buckets_filled', 0)
+    actual_buckets = sum(1 for v in state_manager.state['buckets'].values() if v)
+
+    if expected_buckets and actual_buckets < expected_buckets:
+        missing = [k for k,v in state_manager.state['buckets'].items() if not v]
+        logger.warning(f"Bucket shrinkage detected: actual={actual_buckets} expected={expected_buckets}; "
+                       f"first_missing={missing[:5]}")
+        try:
+            from .state_converter import StateConverter
+            sc = StateConverter()
+            # This public method needs to be created on StateConverter
+            more_buckets = sc.convert_legacy_to_buckets(chatbot_state_dict)
+            for k, v in (more_buckets or {}).items():
+                if v and not state_manager.state['buckets'].get(k):
+                    state_manager.state['buckets'][k] = _coerce_entries(v)
+            actual_buckets = sum(1 for v in state_manager.state['buckets'].values() if v)
+            logger.info(f"Rehydration complete. Buckets now: {actual_buckets}")
+        except Exception as e:
+            logger.exception(f"Rehydration failed: {e}")
+
     filled_buckets = {k: v for k, v in state_manager.state['buckets'].items() if v}
     logger.info(f"Successfully restored {len(filled_buckets)} buckets: {list(filled_buckets.keys())}")
 
@@ -105,7 +131,7 @@ def _create_state_manager_from_graph_state(state: GraphState) -> StateManager:
         'user_corrections', 'completion_signals', 'context_summary',
         'last_updated', 'communication_style', 'is_reviewing', 
         'awaiting_confirmation', 'completion_confirmed', 'skipped_optional_buckets',
-        'db_extracted_data'
+        'db_extracted_data', 'conversation_metadata'
     ]
     for key in keys_to_restore:
         if key in chatbot_state_dict:
@@ -140,6 +166,11 @@ async def classification_node(state: GraphState) -> GraphState:
     4. Determines the next action
     """
     try:
+        if not state.get('current_message'):
+            logger.warning("No current_message in state; skipping classification")
+            state['next_action'] = 'generate_response'
+            return state
+
         # Initialize classifier
         classifier = MessageClassifier()
         state_manager = _create_state_manager_from_graph_state(state)
@@ -184,6 +215,7 @@ async def bucket_update_node(state: GraphState) -> GraphState:
     5. Analyzes LinkedIn profile if provided
     """
     try:
+        state.setdefault('successful_extractions', 0)
         if not state['classification_result']:
             state['next_action'] = 'generate_response'
             return state
@@ -280,7 +312,7 @@ async def bucket_update_node(state: GraphState) -> GraphState:
                         state_manager.state['linkedin_analysis_status'] = 'success'
                         
                         # Update successful extractions count
-                        state['successful_extractions'] += len(linkedin_updates)
+                        state['successful_extractions'] = state.get('successful_extractions', 0) + len(linkedin_updates)
                     else:
                         logger.warning("LinkedIn analysis returned no results - will retry in background")
                         linkedin_retry_scheduled = True
@@ -297,8 +329,8 @@ async def bucket_update_node(state: GraphState) -> GraphState:
                     
                     # Schedule background retry task
                     import asyncio
-                    conversation_id = state['chatbot_state'].get('session_id', 
-                                     state['chatbot_state'].get('conversation_id'))
+                    conversation_id = (state['chatbot_state'].get('conversation_id')
+                                     or state['chatbot_state'].get('session_id'))
                     
                     # Import the retry function
                     from .linkedin_retry import retry_linkedin_analysis
@@ -470,11 +502,11 @@ async def completion_check_node(state: GraphState) -> GraphState:
             if 'current_role' in filled_buckets:
                 summary_parts.append(f"Role: {filled_buckets['current_role']}")
             
-            summary = "\\n".join(summary_parts[:5])  # Show top 5 items
+            summary = "\n".join(summary_parts[:5])  # Show top 5 items
             
             response = (
-                f"Great! I have all the required information. Here's a quick summary:\\n\\n"
-                f"{summary}\\n\\n"
+                f"Great! I have all the required information. Here's a quick summary:\n\n"
+                f"{summary}\n\n"
                 f"Is everything correct? Type 'yes' to submit or let me know if you need to change anything."
             )
             
@@ -645,8 +677,8 @@ async def _generate_response(
             bucket_name = INFORMATION_BUCKETS[bucket_id].name
             summary_parts.append(f"• {bucket_name}: {value}")
         
-        summary = "\\n".join(summary_parts)
-        return f"Here's what I have so far:\\n\\n{summary}\\n\\nWhat would you like to add or change?"
+        summary = "\n".join(summary_parts)
+        return f"Here's what I have so far:\n\n{summary}\n\nWhat would you like to add or change?"
     
     # Default
     return "What other information would you like to share about yourself?"
