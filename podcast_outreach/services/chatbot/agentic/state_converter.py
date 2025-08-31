@@ -220,7 +220,16 @@ class StateConverter:
             # Calculate progress but ensure it never decreases (monotonic)
             new_progress = self._calculate_progress(new_state.get('buckets', {}))
             old_progress = float(old_conversation_data.get('progress', 0))
-            progress = max(old_progress, new_progress)  # Never allow progress to decrease
+            
+            # Also compute progress from the merged extracted_data perspective
+            merged_buckets = self._convert_extracted_data_to_buckets(
+                merged_extracted,
+                old_conversation_data.get('phase', 'introduction')
+            )
+            merged_progress = self._calculate_progress(merged_buckets)
+            
+            # Use the maximum of all three to ensure monotonic progress
+            progress = max(old_progress, new_progress, merged_progress)  # Never allow progress to decrease
 
             # Extract keywords and topics from the merged data
             keywords, topics, keyword_count = self._extract_keywords_topics(merged_extracted)
@@ -848,6 +857,7 @@ class StateConverter:
             "expertise_keywords": "expertise_keywords",
             "years_experience": "years_experience",
             "success_stories": "success_stories",
+            "stories": "success_stories",  # Support the canonical saved field
             "podcast_topics": "podcast_topics",
             "unique_perspective": "unique_perspective",
             "target_audience": "target_audience",

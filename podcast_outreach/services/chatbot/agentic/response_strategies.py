@@ -99,8 +99,23 @@ class ResponseStrategyEngine:
         momentum = state.get('conversation_momentum', 'starting')
         frustration = state.get('frustration_indicators', 0)
         
-        # First message - warm welcome - Ask for email first
-        if total_messages <= 2:
+        # Helper: did we already do LinkedIn analysis?
+        meta = state_manager.state.get('conversation_metadata') or {}
+        db = state_manager.state.get('db_extracted_data') or {}
+        linkedin_done = bool(
+            meta.get('linkedin_analysis_complete')
+            or any(k in db for k in [
+                'headline','summary','followers_count',
+                'has_professional_summary','has_expertise','has_stories','analysis_complete'
+            ])
+        )
+        
+        # Get current progress from state manager
+        progress = float(state_manager.state.get('progress', 0))
+        
+        # First message - warm welcome - Ask for email first (but don't re-ask LinkedIn if done)
+        # Use progress and filled buckets to detect if this is truly early stage
+        if total_messages <= 2 and progress < 20 and len(filled_buckets) < 3:
             # If we don't have email yet, ask for it
             if 'email' not in filled_buckets:
                 return StrategyContext(
@@ -114,20 +129,8 @@ class ResponseStrategyEngine:
                     reasoning="First interaction - warm welcome"
                 )
             # If we have email but not LinkedIn, ask for LinkedIn
-            # BUT skip if LinkedIn analysis was already completed (check for LinkedIn-derived fields)
-            elif 'linkedin_url' not in filled_buckets:
-                # Check if we already have LinkedIn-derived data
-                linkedin_derived_buckets = ['headline', 'followers_count', 'has_professional_summary', 
-                                           'has_expertise', 'has_stories', 'analysis_complete']
-                has_linkedin_data = any(bucket in filled_buckets for bucket in linkedin_derived_buckets)
-                
-                # Also check if many professional buckets are filled (indicates LinkedIn was analyzed)
-                professional_buckets = ['professional_bio', 'years_experience', 'expertise_keywords', 
-                                       'achievements', 'success_stories']
-                professional_filled = sum(1 for b in professional_buckets if b in filled_buckets)
-                
-                # If we don't have LinkedIn data or very few professional buckets, ask for LinkedIn
-                if not has_linkedin_data and professional_filled < 3:
+            # BUT skip if LinkedIn analysis was already completed
+            elif 'linkedin_url' not in filled_buckets and not linkedin_done:
                     return StrategyContext(
                         strategy=ResponseStrategy.WARM_WELCOME,
                         priority_buckets=['linkedin_url'],  # Ask for LinkedIn after email
@@ -192,8 +195,8 @@ class ResponseStrategyEngine:
         
         # Good progress - acknowledge and continue
         if len(filled_buckets) > 0 and momentum == 'flowing':
-            # CRITICAL: Always prioritize LinkedIn after email
-            if 'email' in filled_buckets and 'linkedin_url' not in filled_buckets:
+            # CRITICAL: Only prioritize LinkedIn if analysis isn't already done
+            if 'email' in filled_buckets and 'linkedin_url' not in filled_buckets and not linkedin_done:
                 next_buckets = ['linkedin_url']
             else:
                 next_buckets = self._get_next_logical_buckets(
