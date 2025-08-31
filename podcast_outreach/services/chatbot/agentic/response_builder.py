@@ -277,7 +277,24 @@ class ResponseBuilder:
                 response_message = await self._build_progress_response(state, state_manager, strategy_context)
             elif strategy_context.strategy == ResponseStrategy.GATHER_REQUIRED:
                 response_message = await self._build_gather_response(state_manager, strategy_context, required=True)
-            else: # Fallback to optional or other strategies
+            elif strategy_context.strategy == ResponseStrategy.GATHER_OPTIONAL:
+                response_message = await self._build_gather_response(state_manager, strategy_context, required=False)
+            elif strategy_context.strategy == ResponseStrategy.CLARIFY_AMBIGUOUS:
+                response_message = self._build_clarification_response(state, strategy_context)
+            elif strategy_context.strategy == ResponseStrategy.COMPLETION_READY:
+                # All buckets are filled - show the summary for review
+                filled = state_manager.get_filled_buckets()
+                logger.info(f"COMPLETION_READY - showing summary for {len(filled)} buckets")
+                
+                if filled:
+                    summary = self._build_complete_summary(filled)
+                    state_manager.state['awaiting_confirmation'] = 'profile_review'
+                    state_manager.state['is_reviewing'] = True
+                    state['chatbot_state'] = state_manager.state
+                    response_message = f"Great! I've collected all the information I need. Here's your complete profile:\n\n{summary}\n\nPlease review everything carefully. If you'd like to make any changes or additions, just let me know! Otherwise, confirm to finalize your media kit."
+                else:
+                    response_message = "Is there anything else you'd like to add?"
+            else: # Fallback to other strategies
                 response_message = await self._build_gather_response(state_manager, strategy_context, required=False)
 
         # After determining the response_message, generate dynamic quick replies
