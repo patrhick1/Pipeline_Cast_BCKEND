@@ -11,96 +11,121 @@ from .bucket_manager import BucketManager
 from .bucket_definitions import INFORMATION_BUCKETS
 from .response_builder import ResponseBuilder
 
+from datetime import datetime, timezone
+
 logger = logging.getLogger(__name__)
 
-# Helper function to robustly create and populate a StateManager
+# --- State Restoration Helper Functions ---
+
+def _parse_ts(ts: Any) -> datetime:
+    """Safely parse a timestamp from various formats into a naive UTC datetime."""
+    if isinstance(ts, datetime):
+        dt = ts
+    elif isinstance(ts, str):
+        s = ts.replace('Z', '+00:00')
+        try:
+            dt = datetime.fromisoformat(s)
+        except (ValueError, TypeError):
+            dt = datetime.utcnow().replace(tzinfo=timezone.utc)
+    else:
+        dt = datetime.utcnow().replace(tzinfo=timezone.utc)
+    
+    # Normalize to UTC-naive
+    if dt.tzinfo:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+def _coerce_entries(raw: Any) -> List[BucketEntry]:
+    """Accepts scalar | dict | BucketEntry | list of the above and returns a flat List[BucketEntry]."""
+    if raw is None:
+        return []
+    items = raw if isinstance(raw, list) else [raw]
+    out: List[BucketEntry] = []
+    for item in items:
+        if isinstance(item, BucketEntry):
+            out.append(item)
+        elif isinstance(item, dict):
+            out.append(BucketEntry(
+                value=item.get('value'),
+                confidence=item.get('confidence', 0.9),
+                timestamp=_parse_ts(item.get('timestamp')),
+                source_message_index=item.get('source_message_index', 0),
+                is_corrected=item.get('is_corrected', False),
+                previous_value=item.get('previous_value'),
+            ))
+        elif isinstance(item, list):
+            out.extend(_coerce_entries(item))  # Flatten nested lists
+        else:
+            out.append(BucketEntry(
+                value=item,
+                confidence=0.8,
+                timestamp=_parse_ts(None),
+                source_message_index=0,
+            ))
+    return out
+
 def _create_state_manager_from_graph_state(state: GraphState) -> StateManager:
-    """Creates and populates a StateManager from the graph's chatbot_state."""
+    """Creates and populates a StateManager from the graph's chatbot_state, ensuring no data is lost."""
     chatbot_state_dict = state['chatbot_state']
+    
+    conversation_id = chatbot_state_dict.get('conversation_id') or chatbot_state_dict.get('session_id') or 'default'
+    campaign_id = chatbot_state_dict.get('campaign_id') or chatbot_state_dict.get('company_id') or 'default'
+
     state_manager = StateManager(
-        conversation_id=chatbot_state_dict.get('session_id', 'default'),
-        campaign_id=chatbot_state_dict.get('company_id', 'default'),
+        conversation_id=conversation_id,
+        campaign_id=campaign_id,
         person_id=chatbot_state_dict['person_id']
     )
 
+    all_bucket_ids = INFORMATION_BUCKETS.keys()
+    for bucket_id in all_bucket_ids:
+        state_manager.state['buckets'][bucket_id] = []
+
     if 'buckets' in chatbot_state_dict and chatbot_state_dict['buckets']:
-        try:
-            restored_buckets = {}
-            all_bucket_ids = INFORMATION_BUCKETS.keys()
-            
-            for bucket_id in all_bucket_ids:
-                restored_buckets[bucket_id] = []
+        for bucket_id, entries in chatbot_state_dict['buckets'].items():
+            if bucket_id in all_bucket_ids and entries:
+                state_manager.state['buckets'][bucket_id] = _coerce_entries(entries)
 
-            logger.info(f"Attempting to restore {len(chatbot_state_dict.get('buckets', {}))} buckets from chatbot_state.")
-            for bucket_id, entries in chatbot_state_dict['buckets'].items():
-                if bucket_id not in all_bucket_ids:
-                    logger.warning(f"Ignoring unknown bucket '{bucket_id}' from state.")
-                    continue
-                
-                if not entries:
-                    continue
+    db_data = chatbot_state_dict.get('db_extracted_data') or {}
+    if db_data:
+        from .state_converter import StateConverter
+        converter = StateConverter()
+        db_buckets = converter._convert_extracted_data_to_buckets(db_data, '')
+        
+        for bucket_id, db_entries in db_buckets.items():
+            if bucket_id in all_bucket_ids and db_entries:
+                if not state_manager.state['buckets'].get(bucket_id):
+                    logger.info(f"Merging bucket '{bucket_id}' from db_extracted_data.")
+                    state_manager.state['buckets'][bucket_id] = _coerce_entries(db_entries)
 
-                logger.info(f"Processing bucket: '{bucket_id}' with {len(entries)} entries of type {type(entries)}.")
+    filled_buckets = {k: v for k, v in state_manager.state['buckets'].items() if v}
+    logger.info(f"Successfully restored {len(filled_buckets)} buckets: {list(filled_buckets.keys())}")
 
-                converted_entries = []
-                for i, entry in enumerate(entries):
-                    try:
-                        if isinstance(entry, dict):
-                            ts_str = entry.get('timestamp', datetime.utcnow().isoformat())
-                            if not isinstance(ts_str, str):
-                                ts_str = datetime.utcnow().isoformat()
-                            
-                            converted_entries.append(BucketEntry(
-                                value=entry.get('value'),
-                                confidence=entry.get('confidence', 1.0),
-                                timestamp=datetime.fromisoformat(ts_str),
-                                source_message_index=entry.get('source_message_index', 0),
-                                is_corrected=entry.get('is_corrected', False),
-                                previous_value=entry.get('previous_value')
-                            ))
-                        elif isinstance(entry, BucketEntry):
-                            converted_entries.append(entry)
-                        else:
-                            logger.warning(f"Skipping unknown entry type in bucket '{bucket_id}': {type(entry)}")
-                    except Exception as e:
-                        logger.error(f"Error converting entry #{i} in bucket '{bucket_id}': {e}", exc_info=True)
-
-                restored_buckets[bucket_id] = converted_entries
-                if not converted_entries and entries:
-                     logger.warning(f"Bucket '{bucket_id}' had entries but resulted in zero converted entries.")
-            
-            state_manager.state['buckets'] = restored_buckets
-            filled_count = len([b for b, e in restored_buckets.items() if e])
-            logger.info(f"Successfully restored {filled_count} buckets into StateManager.")
-
-        except Exception as e:
-            logger.error(f"Error restoring buckets into StateManager: {e}", exc_info=True)
-            for bucket_id in INFORMATION_BUCKETS:
-                state_manager.state['buckets'][bucket_id] = []
-
-    for key in ['user_corrections', 'completion_signals', 'context_summary',
-                'last_updated', 'communication_style', 'is_reviewing', 
-                'awaiting_confirmation', 'completion_confirmed', 'skipped_optional_buckets']:
+    keys_to_restore = [
+        'user_corrections', 'completion_signals', 'context_summary',
+        'last_updated', 'communication_style', 'is_reviewing', 
+        'awaiting_confirmation', 'completion_confirmed', 'skipped_optional_buckets',
+        'db_extracted_data'
+    ]
+    for key in keys_to_restore:
         if key in chatbot_state_dict:
             state_manager.state[key] = chatbot_state_dict[key]
 
     if 'messages' in chatbot_state_dict:
-        converted_messages = []
-        for msg in chatbot_state_dict['messages']:
-            if isinstance(msg, dict):
-                converted_messages.append(Message(
-                    role=msg.get('role', 'user'),
-                    content=msg.get('content', ''),
-                    timestamp=datetime.fromisoformat(msg.get('timestamp', datetime.utcnow().isoformat())),
-                    metadata=msg.get('metadata', {})
+        msgs = []
+        for m in chatbot_state_dict['messages']:
+            if isinstance(m, Message):
+                msgs.append(m)
+            elif isinstance(m, dict):
+                msgs.append(Message(
+                    role=m.get('role', 'user'),
+                    content=m.get('content', ''),
+                    timestamp=_parse_ts(m.get('timestamp')),
+                    metadata=m.get('metadata', {}),
                 ))
-            elif isinstance(msg, Message):
-                converted_messages.append(msg)
-        state_manager.state['messages'] = converted_messages
+        state_manager.state['messages'] = msgs
 
     return state_manager
-
-logger = logging.getLogger(__name__)
 
 # Node functions for LangGraph
 

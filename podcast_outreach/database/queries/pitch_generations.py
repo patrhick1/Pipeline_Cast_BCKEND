@@ -20,9 +20,10 @@ async def create_pitch_generation_in_db(pitch_gen_data: Dict[str, Any]) -> Optio
         campaign_id, media_id, match_id, pitch_type, sequence_number, 
         parent_pitch_gen_id, template_id, draft_text, ai_model_used,
         pitch_topic, temperature, reviewer_id, reviewed_at,
-        final_text, send_ready_bool, generation_status
+        final_text, send_ready_bool, generation_status,
+        follow_up_delay_days
     ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
     ) RETURNING *;
     """
     pool = await get_db_pool()
@@ -45,7 +46,8 @@ async def create_pitch_generation_in_db(pitch_gen_data: Dict[str, Any]) -> Optio
                 pitch_gen_data.get('reviewed_at'),
                 pitch_gen_data.get('final_text'),
                 pitch_gen_data.get('send_ready_bool', False),
-                pitch_gen_data.get('generation_status', 'draft')
+                pitch_gen_data.get('generation_status', 'draft'),
+                pitch_gen_data.get('follow_up_delay_days')
             )
             if row:
                 logger.info(f"Pitch generation record created: {row['pitch_gen_id']}")
@@ -219,4 +221,20 @@ async def get_next_sequence_number(match_id: int) -> int:
             return row['next_seq'] if row else 1
         except Exception as e:
             logger.exception(f"Error getting next sequence number for match {match_id}: {e}")
+            raise
+
+async def get_pitch_generation_by_match_and_sequence(match_id: int, sequence_number: int) -> Optional[Dict[str, Any]]:
+    """Get a specific pitch generation by match and sequence number."""
+    query = """
+    SELECT * FROM pitch_generations 
+    WHERE match_id = $1 AND sequence_number = $2
+    LIMIT 1;
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            row = await conn.fetchrow(query, match_id, sequence_number)
+            return dict(row) if row else None
+        except Exception as e:
+            logger.exception(f"Error fetching pitch generation for match {match_id} and sequence {sequence_number}: {e}")
             raise

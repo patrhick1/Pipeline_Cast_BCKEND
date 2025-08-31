@@ -9,6 +9,8 @@ from enum import Enum
 
 from podcast_outreach.services.tasks.manager import TaskManager
 from podcast_outreach.services.database_service import DatabaseService
+from podcast_outreach.services.scheduler.follow_up_sender import send_scheduled_follow_ups
+from podcast_outreach.services.scheduler.smart_sender import run_smart_send_for_campaigns
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +162,22 @@ class TaskScheduler:
             task_function=self._run_match_notifications,
             schedule_type=ScheduleType.DAILY,
             time_of_day="15:00"  # 3 PM UTC
+        ))
+
+        # Pitch follow-up sender - every 5 minutes
+        self.register_task(ScheduledTask(
+            name="send_scheduled_follow_ups",
+            task_function=self._run_send_scheduled_follow_ups,
+            schedule_type=ScheduleType.INTERVAL,
+            interval_seconds=5 * 60  # 5 minutes
+        ))
+
+        # Smart Send pitch sender - every 15 minutes
+        self.register_task(ScheduledTask(
+            name="smart_send_campaigns",
+            task_function=self._run_smart_send_for_campaigns,
+            schedule_type=ScheduleType.INTERVAL,
+            interval_seconds=15 * 60  # 15 minutes
         ))
         
         logger.info(f"Registered {len(self.scheduled_tasks)} default background tasks")
@@ -368,6 +386,22 @@ class TaskScheduler:
             logger.info("Match notification check completed successfully")
         except Exception as e:
             logger.error(f"Error running match notifications: {e}", exc_info=True)
+
+    async def _run_send_scheduled_follow_ups(self):
+        """Run the scheduled follow-up sender task."""
+        try:
+            await send_scheduled_follow_ups()
+            logger.info("Scheduled follow-up task completed successfully.")
+        except Exception as e:
+            logger.error(f"Error running scheduled follow-up task: {e}", exc_info=True)
+
+    async def _run_smart_send_for_campaigns(self):
+        """Run the smart send for campaigns task."""
+        try:
+            await run_smart_send_for_campaigns()
+            logger.info("Smart send task completed successfully.")
+        except Exception as e:
+            logger.error(f"Error running smart send task: {e}", exc_info=True)
     
     def get_task_status(self) -> Dict[str, Any]:
         """Get status of all scheduled tasks"""

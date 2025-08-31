@@ -338,7 +338,8 @@ class PitchGeneratorService:
         match_id: int, 
         pitch_template_id: str = "generic_pitch_v1",
         pitch_type: str = "initial",
-        parent_pitch_gen_id: Optional[int] = None
+        parent_pitch_gen_id: Optional[int] = None,
+        follow_up_delay_days: Optional[int] = None
     ) -> Dict[str, Any]:
         """
         Orchestrates the pitch generation process for an approved match suggestion.
@@ -436,7 +437,8 @@ class PitchGeneratorService:
                 "pitch_topic": best_episode_data.get('title'),
                 "temperature": 0.4,
                 "generation_status": "draft",
-                "send_ready_bool": False
+                "send_ready_bool": False,
+                "follow_up_delay_days": follow_up_delay_days
             }
             created_pitch_gen = await pitch_gen_queries.create_pitch_generation_in_db(pitch_gen_data)
             if not created_pitch_gen:

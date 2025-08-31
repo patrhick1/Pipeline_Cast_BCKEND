@@ -606,6 +606,159 @@ async def get_episode_by_title_and_date(media_id: int, title: str, publish_date:
             logger.exception(f"Error fetching episode by title '{title}' and date {publish_date} for media_id {media_id}: {e}")
             return None
 
+async def get_comprehensive_episode_details(episode_id: int, pool: Optional[asyncpg.Pool] = None) -> Optional[Dict[str, Any]]:
+    """
+    Fetches comprehensive episode details including all available information except full transcript.
+    Includes audio URL for playback, summaries, themes, keywords, and guest information.
+    """
+    query = """
+    SELECT 
+        e.*,
+        -- Exclude transcript from main select, but indicate if it exists
+        CASE WHEN e.transcript IS NOT NULL AND e.transcript != '' THEN true ELSE false END as has_transcript,
+        LENGTH(e.transcript) as transcript_length,
+        -- Get media information
+        m.name as podcast_name,
+        m.image_url as podcast_image,
+        m.website as podcast_website,
+        m.host_names as podcast_hosts
+    FROM episodes e
+    JOIN media m ON e.media_id = m.media_id
+    WHERE e.episode_id = $1;
+    """
+    
+    if pool is None:
+        pool = await get_db_pool()
+    
+    async with pool.acquire() as conn:
+        try:
+            row = await conn.fetchrow(query, episode_id)
+            if not row:
+                logger.debug(f"Episode not found: {episode_id}")
+                return None
+            
+            episode_data = dict(row)
+            
+            # Remove transcript from response but keep the indicator
+            if 'transcript' in episode_data:
+                del episode_data['transcript']
+            
+            # Format duration for display
+            if episode_data.get('duration_sec'):
+                duration = episode_data['duration_sec']
+                episode_data['duration_formatted'] = f"{duration // 60}:{duration % 60:02d}"
+            
+            # Add playback information
+            episode_data['playback_available'] = bool(
+                episode_data.get('direct_audio_url') or 
+                episode_data.get('episode_url')
+            )
+            
+            # Clean up host names if they're stored as array
+            if episode_data.get('host_names') and isinstance(episode_data['host_names'], list):
+                episode_data['host_names_display'] = ', '.join(episode_data['host_names'])
+            
+            logger.info(f"Retrieved comprehensive details for episode {episode_id}")
+            return episode_data
+            
+        except Exception as e:
+            logger.exception(f"Error fetching comprehensive episode details for {episode_id}: {e}")
+            return None
+
+async def get_episodes_detailed_for_media(
+    media_id: int, 
+    offset: int = 0, 
+    limit: int = 50,
+    include_summaries: bool = True,
+    pool: Optional[asyncpg.Pool] = None
+) -> List[Dict[str, Any]]:
+    """
+    Fetches detailed episode information for a media, excluding transcripts.
+    Perfect for displaying episode lists with rich information.
+    """
+    if include_summaries:
+        query = """
+        SELECT 
+            episode_id,
+            title,
+            publish_date,
+            duration_sec,
+            CASE 
+                WHEN duration_sec IS NOT NULL 
+                THEN CONCAT(duration_sec / 60, ':', LPAD((duration_sec % 60)::text, 2, '0'))
+                ELSE NULL 
+            END as duration_formatted,
+            episode_summary,
+            ai_episode_summary,
+            episode_url,
+            direct_audio_url,
+            guest_names,
+            host_names,
+            episode_themes,
+            episode_keywords,
+            ai_analysis_done,
+            CASE WHEN transcript IS NOT NULL AND transcript != '' THEN true ELSE false END as has_transcript,
+            CASE 
+                WHEN direct_audio_url IS NOT NULL OR episode_url IS NOT NULL 
+                THEN true 
+                ELSE false 
+            END as playback_available,
+            created_at,
+            updated_at
+        FROM episodes
+        WHERE media_id = $1
+        ORDER BY publish_date DESC, episode_id DESC
+        LIMIT $2 OFFSET $3;
+        """
+    else:
+        # Lighter query without summaries for faster loading
+        query = """
+        SELECT 
+            episode_id,
+            title,
+            publish_date,
+            duration_sec,
+            CASE 
+                WHEN duration_sec IS NOT NULL 
+                THEN CONCAT(duration_sec / 60, ':', LPAD((duration_sec % 60)::text, 2, '0'))
+                ELSE NULL 
+            END as duration_formatted,
+            episode_url,
+            direct_audio_url,
+            guest_names,
+            episode_themes,
+            CASE 
+                WHEN direct_audio_url IS NOT NULL OR episode_url IS NOT NULL 
+                THEN true 
+                ELSE false 
+            END as playback_available
+        FROM episodes
+        WHERE media_id = $1
+        ORDER BY publish_date DESC, episode_id DESC
+        LIMIT $2 OFFSET $3;
+        """
+    
+    if pool is None:
+        pool = await get_db_pool()
+    
+    async with pool.acquire() as conn:
+        try:
+            rows = await conn.fetch(query, media_id, limit, offset)
+            episodes = []
+            for row in rows:
+                episode = dict(row)
+                # Clean up host_names display if it's an array
+                if episode.get('host_names') and isinstance(episode['host_names'], list):
+                    episode['host_names_display'] = ', '.join(episode['host_names'])
+                episodes.append(episode)
+            
+            logger.info(f"Retrieved {len(episodes)} detailed episodes for media {media_id}")
+            return episodes
+            
+        except Exception as e:
+            logger.exception(f"Error fetching detailed episodes for media {media_id}: {e}")
+            return []
+
 async def update_episode_api_identifiers(episode_id: int, source_api: str, api_episode_id: str) -> Optional[Dict[str, Any]]:
     """
     Updates the source_api and api_episode_id for an episode.

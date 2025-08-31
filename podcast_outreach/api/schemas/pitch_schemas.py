@@ -24,6 +24,7 @@ class PitchGenerationRequest(BaseModel):
     pitch_template_id: str = Field(..., description="ID of the pitch template to use (e.g., 'friendly_intro_template').")
     pitch_type: str = Field("initial", description="Type of pitch: initial, follow_up_1, follow_up_2, follow_up_3, or custom")
     parent_pitch_gen_id: Optional[int] = Field(None, description="ID of parent pitch for follow-ups")
+    follow_up_delay_days: Optional[int] = Field(None, description="Number of days to wait before sending this follow-up.")
 
 class ManualPitchCreateRequest(BaseModel):
     """Request model for creating a manual pitch without AI generation"""
@@ -33,6 +34,7 @@ class ManualPitchCreateRequest(BaseModel):
     recipient_email: Optional[str] = Field(None, description="Override recipient email (defaults to media contact_email)")
     pitch_type: str = Field("initial", description="Type of pitch: initial, follow_up_1, follow_up_2, follow_up_3, or custom")
     parent_pitch_gen_id: Optional[int] = Field(None, description="ID of parent pitch for follow-ups")
+    follow_up_delay_days: Optional[int] = Field(None, description="Number of days to wait before sending this follow-up.")
 
 class PitchGenerationResponse(BaseModel):
     pitch_gen_id: int

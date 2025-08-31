@@ -361,3 +361,23 @@ async def get_pitch_by_id_enriched(pitch_id: int) -> Optional[Dict[str, Any]]:
         except Exception as e:
             logger.exception(f"Error fetching enriched pitch {pitch_id}: {e}")
             return None # Or raise
+
+async def update_sequence_status_by_match_id(match_id: int, new_status: str) -> None:
+    """
+    Updates the sequence_status for all pitches related to a specific match_id.
+    """
+    query = """
+    UPDATE pitches p
+    SET sequence_status = $1
+    FROM pitch_generations pg
+    WHERE p.pitch_gen_id = pg.pitch_gen_id
+      AND pg.match_id = $2;
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            result = await conn.execute(query, new_status, match_id)
+            logger.info(f"Updated sequence_status to '{new_status}' for pitches related to match_id {match_id}. Result: {result}")
+        except Exception as e:
+            logger.exception(f"Error updating sequence_status for match_id {match_id}: {e}")
+            raise

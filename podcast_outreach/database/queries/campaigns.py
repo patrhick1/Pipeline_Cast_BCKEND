@@ -497,3 +497,33 @@ async def update_campaign_keywords(campaign_id: str, keywords: List[str]) -> boo
         except Exception as e:
             logger.exception(f"Error updating campaign keywords: {e}")
             raise
+
+async def update_campaign_smart_send_settings(campaign_id: uuid.UUID, settings: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Updates the smart send settings for a specific campaign."""
+    query = """
+    UPDATE campaigns
+    SET smart_send_enabled = $1,
+        smart_send_days = $2,
+        smart_send_start_time = $3,
+        smart_send_end_time = $4
+    WHERE campaign_id = $5
+    RETURNING *;
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            row = await conn.fetchrow(
+                query,
+                settings['enabled'],
+                settings['days'],
+                settings['start_time'],
+                settings['end_time'],
+                campaign_id
+            )
+            if row:
+                logger.info(f"Updated Smart Send settings for campaign {campaign_id}")
+                return _process_campaign_row(row, campaign_id)
+            return None
+        except Exception as e:
+            logger.exception(f"Error updating Smart Send settings for campaign {campaign_id}: {e}")
+            raise

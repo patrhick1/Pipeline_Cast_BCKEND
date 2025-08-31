@@ -907,3 +907,239 @@ async def search_media_by_keywords(keywords: List[str], limit: int = 20) -> List
         except Exception as e:
             logger.exception(f"Error searching media by keywords: {e}")
             return []
+
+async def get_comprehensive_media_details(media_id: int, pool: Optional[asyncpg.Pool] = None) -> Optional[Dict[str, Any]]:
+    """
+    Fetches comprehensive media details for user viewing.
+    Returns only information relevant to podcast guests/clients making decisions.
+    """
+    # Main query to get user-relevant media details
+    media_query = """
+    SELECT 
+        m.media_id,
+        m.name,
+        m.title,
+        m.description,
+        m.ai_description,
+        m.website,
+        m.image_url,
+        m.contact_email,
+        m.language,
+        m.category,
+        m.rss_categories,
+        m.host_names,
+        m.audience_size,
+        m.total_reach,
+        -- Social media links
+        m.podcast_twitter_url,
+        m.podcast_linkedin_url,
+        m.podcast_instagram_url,
+        m.podcast_facebook_url,
+        m.podcast_youtube_url,
+        m.podcast_tiktok_url,
+        m.podcast_other_social_url,
+        -- Social follower counts
+        m.twitter_followers,
+        m.linkedin_connections,
+        m.instagram_followers,
+        m.tiktok_followers,
+        m.facebook_likes,
+        m.youtube_subscribers,
+        -- Ratings
+        m.itunes_rating_average,
+        m.itunes_rating_count,
+        m.spotify_rating_average,
+        m.spotify_rating_count,
+        m.listen_score,
+        m.listen_score_global_rank,
+        -- Calculate total reach if not already stored
+        COALESCE(m.total_reach, 
+            COALESCE(m.audience_size, 0) + 
+            COALESCE(m.twitter_followers, 0) + 
+            COALESCE(m.linkedin_connections, 0) + 
+            COALESCE(m.instagram_followers, 0) + 
+            COALESCE(m.tiktok_followers, 0) + 
+            COALESCE(m.facebook_likes, 0) + 
+            COALESCE(m.youtube_subscribers, 0)
+        ) as calculated_total_reach,
+        -- User-relevant episode statistics
+        (SELECT COUNT(*) FROM episodes WHERE media_id = m.media_id) as total_episodes,
+        (SELECT MAX(publish_date) FROM episodes WHERE media_id = m.media_id) as latest_episode_date,
+        (SELECT MIN(publish_date) FROM episodes WHERE media_id = m.media_id) as first_episode_date,
+        -- Average episode duration in minutes
+        (SELECT AVG(duration_sec)/60 FROM episodes WHERE media_id = m.media_id AND duration_sec IS NOT NULL) as avg_episode_duration_minutes,
+        -- Publishing frequency in days
+        m.publishing_frequency_days,
+        -- Recent themes and keywords for user interest
+        (SELECT array_agg(DISTINCT theme ORDER BY theme)
+         FROM (
+             SELECT unnest(episode_themes) as theme
+             FROM episodes 
+             WHERE media_id = m.media_id 
+             AND episode_themes IS NOT NULL
+             AND publish_date > CURRENT_DATE - INTERVAL '90 days'
+             LIMIT 30
+         ) t) as recent_themes,
+        (SELECT array_agg(DISTINCT keyword ORDER BY keyword)
+         FROM (
+             SELECT unnest(episode_keywords) as keyword
+             FROM episodes 
+             WHERE media_id = m.media_id 
+             AND episode_keywords IS NOT NULL
+             AND publish_date > CURRENT_DATE - INTERVAL '90 days'
+             LIMIT 30
+         ) t) as recent_topics,
+        -- Notable guests
+        (SELECT array_agg(DISTINCT guest_names ORDER BY guest_names) 
+         FROM episodes 
+         WHERE media_id = m.media_id 
+         AND guest_names IS NOT NULL 
+         AND guest_names != ''
+         AND publish_date > CURRENT_DATE - INTERVAL '180 days'
+         LIMIT 20) as notable_guests,
+        -- Is the podcast currently active?
+        CASE 
+            WHEN (SELECT MAX(publish_date) FROM episodes WHERE media_id = m.media_id) > CURRENT_DATE - INTERVAL '90 days'
+            THEN true 
+            ELSE false 
+        END as is_active
+    FROM media m
+    WHERE m.media_id = $1;
+    """
+    
+    # Query for recent episodes - user-friendly info only
+    recent_episodes_query = """
+    SELECT 
+        episode_id,
+        title,
+        publish_date,
+        duration_sec,
+        CASE 
+            WHEN duration_sec IS NOT NULL 
+            THEN CONCAT(duration_sec / 60, ':', LPAD((duration_sec % 60)::text, 2, '0'))
+            ELSE NULL 
+        END as duration_formatted,
+        COALESCE(ai_episode_summary, episode_summary) as summary,
+        episode_url,
+        direct_audio_url,
+        guest_names,
+        episode_themes,
+        episode_keywords
+    FROM episodes
+    WHERE media_id = $1
+    ORDER BY publish_date DESC
+    LIMIT 10;
+    """
+    
+    if pool is None:
+        pool = await get_db_pool()
+    
+    async with pool.acquire() as conn:
+        try:
+            # Fetch main media data
+            media_row = await conn.fetchrow(media_query, media_id)
+            if not media_row:
+                logger.debug(f"Media not found: {media_id}")
+                return None
+            
+            media_data = dict(media_row)
+            
+            # Clean up internal fields that might have leaked through
+            fields_to_remove = [
+                'embedding', 'fetched_episodes', 'source_api', 'api_id', 
+                'last_enriched_timestamp', 'last_fetched_at', 'company_id',
+                'social_stats_last_fetched_at', 'last_manual_update_ts',
+                'website_source', 'website_confidence', 'contact_email_source',
+                'contact_email_confidence', 'host_names_source', 'host_names_confidence',
+                'host_names_discovery_sources', 'host_names_discovery_confidence',
+                'host_names_last_verified', 'quality_score_recency', 'quality_score_frequency',
+                'quality_score_audience', 'quality_score_social', 'quality_score_last_calculated',
+                'episode_summaries_compiled', 'created_at', 'updated_at',
+                'rss_owner_name', 'rss_owner_email', 'rss_explicit', 'rss_url', 'rss_feed_url'
+            ]
+            
+            for field in fields_to_remove:
+                media_data.pop(field, None)
+            
+            # Fetch recent episodes
+            episodes_rows = await conn.fetch(recent_episodes_query, media_id)
+            media_data['recent_episodes'] = [dict(row) for row in episodes_rows]
+            
+            # Add user-friendly social media presence summary
+            social_presence = {
+                'total_followers': media_data.get('calculated_total_reach', 0),
+                'platforms': []
+            }
+            
+            if media_data.get('podcast_twitter_url'):
+                social_presence['platforms'].append({
+                    'name': 'Twitter',
+                    'url': media_data['podcast_twitter_url'],
+                    'followers': media_data.get('twitter_followers')
+                })
+            if media_data.get('podcast_linkedin_url'):
+                social_presence['platforms'].append({
+                    'name': 'LinkedIn', 
+                    'url': media_data['podcast_linkedin_url'],
+                    'followers': media_data.get('linkedin_connections')
+                })
+            if media_data.get('podcast_instagram_url'):
+                social_presence['platforms'].append({
+                    'name': 'Instagram',
+                    'url': media_data['podcast_instagram_url'],
+                    'followers': media_data.get('instagram_followers')
+                })
+            if media_data.get('podcast_youtube_url'):
+                social_presence['platforms'].append({
+                    'name': 'YouTube',
+                    'url': media_data['podcast_youtube_url'],
+                    'subscribers': media_data.get('youtube_subscribers')
+                })
+            if media_data.get('podcast_facebook_url'):
+                social_presence['platforms'].append({
+                    'name': 'Facebook',
+                    'url': media_data['podcast_facebook_url'],
+                    'followers': media_data.get('facebook_likes')
+                })
+            if media_data.get('podcast_tiktok_url'):
+                social_presence['platforms'].append({
+                    'name': 'TikTok',
+                    'url': media_data['podcast_tiktok_url'],
+                    'followers': media_data.get('tiktok_followers')
+                })
+                
+            media_data['social_presence'] = social_presence
+            
+            # Format publishing frequency for display
+            if media_data.get('publishing_frequency_days'):
+                freq = media_data['publishing_frequency_days']
+                if freq <= 1:
+                    media_data['publishing_schedule'] = 'Daily'
+                elif freq <= 3:
+                    media_data['publishing_schedule'] = 'Multiple times per week'
+                elif freq <= 7:
+                    media_data['publishing_schedule'] = 'Weekly'
+                elif freq <= 14:
+                    media_data['publishing_schedule'] = 'Bi-weekly'
+                elif freq <= 30:
+                    media_data['publishing_schedule'] = 'Monthly'
+                else:
+                    media_data['publishing_schedule'] = f'Every {int(freq)} days'
+            
+            logger.info(f"Retrieved user-friendly comprehensive details for media {media_id}")
+            return media_data
+            
+        except Exception as e:
+            logger.exception(f"Error fetching comprehensive media details for {media_id}: {e}")
+            raise
+
+def calculate_data_completeness(media_data: Dict[str, Any]) -> float:
+    """Calculate how complete the media data is as a percentage."""
+    important_fields = [
+        'name', 'description', 'website', 'contact_email', 'image_url',
+        'host_names', 'total_episodes', 'audience_size',
+        'podcast_twitter_url', 'podcast_linkedin_url', 'podcast_instagram_url'
+    ]
+    
+    filled_fields = sum(1 for field in important_fields if media_data.get(field))
+    return round((filled_fields / len(important_fields)) * 100, 2)

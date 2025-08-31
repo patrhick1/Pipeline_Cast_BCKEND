@@ -354,7 +354,8 @@ async def generate_pitch_for_match_api(
             match_id=request_data.match_id,
             pitch_template_id=request_data.pitch_template_id,
             pitch_type=request_data.pitch_type,
-            parent_pitch_gen_id=request_data.parent_pitch_gen_id
+            parent_pitch_gen_id=request_data.parent_pitch_gen_id,
+            follow_up_delay_days=request_data.follow_up_delay_days
         )
         
         if result.get("status") == "failed":
@@ -425,7 +426,8 @@ async def create_manual_pitch(
             "pitch_topic": "Manual Pitch",
             "temperature": 0.0,  # No AI temperature for manual
             "generation_status": "manual",
-            "send_ready_bool": True  # Manual pitches are immediately ready
+            "send_ready_bool": True,  # Manual pitches are immediately ready
+            "follow_up_delay_days": request_data.follow_up_delay_days
         }
         
         created_pitch_gen = await pitch_gen_queries.create_pitch_generation_in_db(pitch_gen_data)

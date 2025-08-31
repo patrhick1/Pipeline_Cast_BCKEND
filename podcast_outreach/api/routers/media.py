@@ -1,7 +1,7 @@
 # podcast_outreach/api/routers/media.py
 
 import uuid
-from fastapi import APIRouter, HTTPException, Depends, status, BackgroundTasks
+from fastapi import APIRouter, HTTPException, Depends, status, BackgroundTasks, Query
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timezone
 
@@ -13,6 +13,9 @@ from podcast_outreach.database.queries import media as media_queries
 
 # Import dependencies for authentication
 from ..dependencies import get_current_user, get_admin_user
+
+# Import episode queries for the episodes endpoint
+from podcast_outreach.database.queries import episodes as episode_queries
 
 # Import the fetcher
 from podcast_outreach.services.media.podcast_fetcher import MediaFetcher
@@ -167,3 +170,55 @@ async def admin_discover_podcasts_api(
     finally:
         # Ensure ThreadPoolExecutor in MediaFetcher is cleaned up
         media_fetcher.cleanup()
+
+@router.get("/{media_id}/comprehensive", summary="Get Comprehensive Media Details")
+async def get_comprehensive_media_api(media_id: int, user: dict = Depends(get_current_user)):
+    """
+    Retrieves comprehensive media details including all metrics, social stats, episode statistics,
+    and recent episodes. This provides everything needed for decision-making about a podcast.
+    """
+    try:
+        media_details = await media_queries.get_comprehensive_media_details(media_id)
+        if not media_details:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Media with ID {media_id} not found.")
+        
+        return media_details
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error in get_comprehensive_media_api for ID {media_id}: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+@router.get("/{media_id}/episodes", summary="Get Episodes for Media")
+async def get_media_episodes_api(
+    media_id: int,
+    skip: int = Query(0, ge=0, description="Number of records to skip for pagination."),
+    limit: int = Query(50, ge=1, le=200, description="Maximum number of records to return."),
+    include_summaries: bool = Query(True, description="Include episode summaries in response."),
+    user: dict = Depends(get_current_user)
+):
+    """
+    Retrieves detailed episodes for a specific media/podcast.
+    This is separate from the comprehensive media endpoint to allow for pagination and filtering.
+    Use this when you need to display all episodes with their details.
+    """
+    try:
+        episodes = await episode_queries.get_episodes_detailed_for_media(
+            media_id=media_id,
+            offset=skip,
+            limit=limit,
+            include_summaries=include_summaries
+        )
+        
+        return {
+            "media_id": media_id,
+            "episodes": episodes,
+            "count": len(episodes),
+            "has_more": len(episodes) == limit
+        }
+    except Exception as e:
+        logger.error(f"Error fetching episodes for media_id {media_id}: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch episodes for media ID {media_id}"
+        )

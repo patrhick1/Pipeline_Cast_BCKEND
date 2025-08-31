@@ -293,6 +293,17 @@ async def nylas_webhook_events(
                                 }
                             )
                             logger.info(f"Updated pitch {pitch_in_thread['pitch_id']} to 'replied' state")
+
+                            # --- NEW: Kill Switch Logic for Scheduled Follow-ups ---
+                            pitch_gen_id = pitch_in_thread.get('pitch_gen_id')
+                            if pitch_gen_id:
+                                from podcast_outreach.database.queries import pitch_generations as pitch_gen_queries
+                                pitch_gen_record = await pitch_gen_queries.get_pitch_generation_by_id(pitch_gen_id)
+                                if pitch_gen_record and pitch_gen_record.get('match_id'):
+                                    match_id = pitch_gen_record.get('match_id')
+                                    logger.info(f"Reply detected for match_id {match_id}. Updating sequence_status for all related pitches.")
+                                    await pitch_queries.update_sequence_status_by_match_id(match_id, 'replied')
+                            # --- END NEW ---
                             
                             # Store the email content in the database
                             await store_email_message(

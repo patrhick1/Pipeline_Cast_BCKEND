@@ -40,4 +40,31 @@ async def list_episodes_for_media(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to fetch episodes for media ID {media_id}"
+        )
+
+
+@router.get("/{episode_id}/comprehensive")
+async def get_comprehensive_episode(episode_id: int):
+    """
+    Retrieve comprehensive details for a specific episode.
+    Includes all information except the full transcript (but indicates if transcript exists).
+    Perfect for displaying a single episode with all its metadata and playback options.
+    """
+    try:
+        episode = await episode_queries.get_comprehensive_episode_details(episode_id)
+        
+        if not episode:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Episode with ID {episode_id} not found"
+            )
+        
+        return episode
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error fetching comprehensive details for episode_id {episode_id}: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch comprehensive details for episode ID {episode_id}"
         ) 

@@ -344,7 +344,12 @@ def create_campaigns_table(conn):
         -- Nylas fields
         nylas_grant_id VARCHAR(255),
         email_account VARCHAR(255),
-        email_provider VARCHAR(50) DEFAULT 'instantly'
+        email_provider VARCHAR(50) DEFAULT 'instantly',
+        -- Smart Send fields
+        smart_send_enabled BOOLEAN DEFAULT FALSE,
+        smart_send_days INTEGER[],
+        smart_send_start_time TIME,
+        smart_send_end_time TIME
     );
     CREATE INDEX IF NOT EXISTS idx_campaigns_person_id ON CAMPAIGNS (person_id);
     CREATE INDEX IF NOT EXISTS idx_campaigns_embedding_hnsw ON CAMPAIGNS USING hnsw (embedding vector_cosine_ops);
@@ -361,6 +366,9 @@ def create_campaigns_table(conn):
     CREATE INDEX IF NOT EXISTS idx_campaigns_auto_discovery_status_heartbeat 
         ON campaigns(auto_discovery_status, auto_discovery_last_heartbeat) 
         WHERE auto_discovery_status = 'running';
+    -- SMART SEND INDEX
+    CREATE INDEX IF NOT EXISTS idx_campaigns_smart_send_enabled
+        ON public.campaigns (smart_send_enabled) WHERE smart_send_enabled = TRUE;
     """
     execute_sql(conn, sql_statement)
     print("Table CAMPAIGNS created/ensured.")
@@ -651,11 +659,13 @@ def create_pitch_generations_table(conn):
         reviewed_at TIMESTAMPTZ,
         final_text TEXT,
         send_ready_bool BOOLEAN,
-        generation_status VARCHAR(100)
+        generation_status VARCHAR(100),
+        follow_up_delay_days INTEGER DEFAULT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_pitch_generations_campaign_id ON pitch_generations (campaign_id);
     CREATE INDEX IF NOT EXISTS idx_pitch_generations_media_id ON pitch_generations (media_id);
     CREATE INDEX IF NOT EXISTS idx_pitch_generations_template_id ON pitch_generations (template_id);
+    COMMENT ON COLUMN public.pitch_generations.follow_up_delay_days IS 'The number of days to wait after the previous pitch is sent before this follow-up should be scheduled.';
     """
     execute_sql(conn, sql_statement)
     print("Table PITCH_GENERATIONS created/ensured.")
@@ -729,7 +739,8 @@ def create_pitches_table(conn):
         open_count INTEGER DEFAULT 0,
         click_count INTEGER DEFAULT 0,
         scheduled_send_at TIMESTAMPTZ,
-        send_status VARCHAR(50) DEFAULT 'pending' -- pending, scheduled, sent, failed
+        send_status VARCHAR(50) DEFAULT 'pending',
+        sequence_status VARCHAR(50) DEFAULT 'active'
     );
     CREATE INDEX IF NOT EXISTS idx_pitches_campaign_id ON pitches (campaign_id);
     CREATE INDEX IF NOT EXISTS idx_pitches_media_id ON pitches (media_id);
@@ -740,6 +751,10 @@ def create_pitches_table(conn):
     CREATE INDEX IF NOT EXISTS idx_pitches_nylas_message_id ON pitches(nylas_message_id) WHERE nylas_message_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_pitches_nylas_thread_id ON pitches(nylas_thread_id) WHERE nylas_thread_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_pitches_email_provider ON pitches(email_provider);
+    -- Scheduler indexes
+    CREATE INDEX IF NOT EXISTS idx_pitches_sequence_status ON public.pitches (sequence_status);
+    CREATE INDEX IF NOT EXISTS idx_pitches_scheduled_sends ON public.pitches (pitch_state, scheduled_send_at) WHERE pitch_state = 'scheduled';
+    COMMENT ON COLUMN public.pitches.sequence_status IS 'The status of the entire pitch sequence (thread). Values: active, replied, completed.';
     """
     execute_sql(conn, sql_statement)
     print("Table PITCHES created/ensured.")

@@ -21,6 +21,7 @@ from podcast_outreach.database.queries import pitches as pitch_queries
 from podcast_outreach.database.queries import pitch_generations as pitch_gen_queries
 from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.database.queries import media as media_queries
+from podcast_outreach.services.scheduler.scheduling_utils import schedule_next_pitch_in_sequence
 
 logger = get_logger(__name__)
 
@@ -206,6 +207,16 @@ class PitchSenderServiceV2:
                 "recipient_email": primary_email  # Store the actual email used
             }
             await pitch_queries.update_pitch_in_db(pitch_record['pitch_id'], update_data)
+
+            # --- NEW: Schedule next follow-up if this was the initial pitch ---
+            if pitch_gen.get('pitch_type') == 'initial':
+                logger.info(f"Initial pitch {pitch_record['pitch_id']} sent. Attempting to schedule next follow-up.")
+                await schedule_next_pitch_in_sequence(
+                    match_id=pitch_gen['match_id'],
+                    current_sequence_number=pitch_gen['sequence_number'],
+                    last_send_time=update_data['send_ts']
+                )
+            # --- END NEW ---
             
             result["success"] = True
             result["message"] = f"Pitch sent successfully via Nylas to {primary_email}"
@@ -267,6 +278,16 @@ class PitchSenderServiceV2:
                         "recipient_email": primary_email  # Store the actual email used
                     }
                 )
+
+                # --- NEW: Schedule next follow-up if this was the initial pitch ---
+                if pitch_gen.get('pitch_type') == 'initial':
+                    logger.info(f"Initial pitch {pitch_record['pitch_id']} sent. Attempting to schedule next follow-up.")
+                    await schedule_next_pitch_in_sequence(
+                        match_id=pitch_gen['match_id'],
+                        current_sequence_number=pitch_gen['sequence_number'],
+                        last_send_time=datetime.now(timezone.utc)
+                    )
+                # --- END NEW ---
                 
                 result["success"] = True
                 result["message"] = f"Pitch sent successfully via Instantly. Lead ID: {lead_id}"

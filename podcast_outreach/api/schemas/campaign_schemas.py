@@ -82,3 +82,9 @@ class AnglesBioTriggerResponse(BaseModel):
 
 class QuestionnaireSubmitData(BaseModel):
     questionnaire_data: Dict[str, Any] # This will hold the structured JSON from the frontend
+
+class SmartSendSettings(BaseModel):
+    enabled: bool
+    days: List[int] = Field(..., ge=0, le=6)
+    start_time: str  # e.g., "09:00"
+    end_time: str    # e.g., "17:00"

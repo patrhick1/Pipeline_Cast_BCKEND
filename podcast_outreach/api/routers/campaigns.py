@@ -9,7 +9,7 @@ import logging
 # Import schemas
 from ..schemas.campaign_schemas import (
     CampaignCreate, CampaignUpdate, CampaignInDB, AnglesBioTriggerResponse,
-    QuestionnaireSubmitData, QuestionnaireDraftData # <<< NEW IMPORT
+    QuestionnaireSubmitData, QuestionnaireDraftData, SmartSendSettings # <<< NEW IMPORT
 )
 
 # Import modular queries
@@ -246,6 +246,48 @@ async def update_my_campaign_api(
     except Exception as e:
         logger.exception(f"Error in update_my_campaign_api for ID {campaign_id}: {e}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+@router.patch("/{campaign_id}/smart-send", response_model=CampaignInDB, summary="Configure Smart Send Settings")
+async def configure_smart_send_api(
+    campaign_id: uuid.UUID,
+    settings: SmartSendSettings,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Configures the Smart Send settings for a campaign.
+    This feature is only available to paid users.
+    """
+    # 1. Validate ownership
+    campaign = await campaign_queries.get_campaign_by_id(campaign_id)
+    if not campaign:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Campaign not found")
+
+    if user.get("role") == "client" and campaign.get("person_id") != user.get("person_id"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only configure your own campaigns.")
+
+    # 2. Validate plan type (paid users only)
+    if user.get("role") == "client":
+        from podcast_outreach.database.queries import client_profiles as client_profile_queries
+        client_profile = await client_profile_queries.get_client_profile_by_person_id(user.get("person_id"))
+        if not client_profile or client_profile.get("plan_type") != "paid":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Smart Send is a premium feature. Please upgrade your plan.")
+
+    # 3. Update database
+    try:
+        update_data = {
+            "smart_send_enabled": settings.enabled,
+            "smart_send_days": settings.days,
+            "smart_send_start_time": settings.start_time,
+            "smart_send_end_time": settings.end_time
+        }
+        updated_campaign = await campaign_queries.update_campaign(campaign_id, update_data)
+        if not updated_campaign:
+            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update Smart Send settings.")
+        
+        return CampaignInDB(**updated_campaign)
+    except Exception as e:
+        logger.exception(f"Error configuring Smart Send for campaign {campaign_id}: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to save settings.")
 
 @router.delete("/{campaign_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete Campaign")
 async def delete_campaign_api(campaign_id: uuid.UUID, user: dict = Depends(get_admin_user)):
