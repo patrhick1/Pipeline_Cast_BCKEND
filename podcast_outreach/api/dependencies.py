@@ -46,6 +46,35 @@ async def authenticate_user_details(email: str, password: str) -> Optional[Dict[
         logger.debug(f"Authentication failed: Invalid password for user with email '{email}'.")
         return None
 
+    # Check email verification status for client users
+    if person_record.get("role") == "client":
+        email_verified = person_record.get("email_verified", False)
+        if not email_verified:
+            # Grace period for existing users (registered before Sept 1, 2025)
+            from datetime import datetime, timezone
+            created_at = person_record.get("created_at")
+            grace_period_cutoff = datetime(2025, 9, 1, 0, 0, 0, tzinfo=timezone.utc)
+            
+            if created_at and created_at < grace_period_cutoff:
+                # Allow login but with warning flag for existing users
+                logger.info(f"Existing user '{email}' logging in without email verification (grace period)")
+                return {
+                    "username": person_record["email"],
+                    "role": person_record.get("role"),
+                    "person_id": person_record["person_id"],
+                    "full_name": person_record.get("full_name"),
+                    "email_verification_warning": True,
+                    "grace_period_user": True
+                }
+            else:
+                # New users must verify email
+                logger.warning(f"Authentication blocked: User with email '{email}' has not verified their email.")
+                return {
+                    "error": "email_not_verified",
+                    "username": person_record["email"],
+                    "person_id": person_record["person_id"]
+                }
+    
     logger.info(f"User with email '{email}' authenticated successfully.")
     return {
         "username": person_record["email"], # Using email as the session's username identifier

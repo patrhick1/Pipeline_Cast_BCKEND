@@ -239,18 +239,34 @@ async def login_for_access_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
     
+    # Check if email verification is required
+    if user_details.get("error") == "email_not_verified":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Email verification required. Please check your email and verify your account before logging in.",
+            headers={"X-Verification-Required": "true", "X-Person-Id": str(user_details.get("person_id"))}
+        )
+    
     session_data = prepare_session_data(user_details)
     request.session.update(session_data)
 
     logger.info(f"User with email '{user_details['username']}' authenticated via /token.")
     
-    return {
+    response_data = {
         "message": "Login successful. Session initiated.",
         "role": user_details["role"],
         "person_id": user_details.get("person_id"),
         "full_name": user_details.get("full_name"),
         "email": user_details["username"]
     }
+    
+    # Add warning if user is in grace period
+    if user_details.get("email_verification_warning"):
+        response_data["email_verification_warning"] = True
+        response_data["warning_message"] = "Please verify your email address to continue using all features. Check your inbox for a verification link."
+        response_data["grace_period"] = True
+    
+    return response_data
 
 @router.post("/request-password-reset", status_code=status.HTTP_202_ACCEPTED, summary="Request Password Reset (Forgot Password)")
 async def request_password_reset(request: Request, email: EmailStr = Form(...)):
@@ -592,6 +608,37 @@ async def read_users_me(current_user: Dict[str, Any] = Depends(get_current_user)
     # Get onboarding status
     onboarding_status = await onboarding_queries.get_onboarding_status(person_id)
     
+    # Check if user has campaign with necessary data
+    campaigns = await campaign_queries.get_all_campaigns_from_db(person_id=person_id)
+    needs_onboarding = True
+    has_campaign_data = False
+    
+    if campaigns:
+        # Check if any campaign has keywords and ideal podcast description
+        for campaign in campaigns:
+            if (campaign.get('campaign_keywords') and 
+                len(campaign['campaign_keywords']) > 0 and 
+                campaign.get('ideal_podcast_description')):
+                has_campaign_data = True
+                needs_onboarding = False
+                break
+    
+    # Calculate grace period end date for email verification
+    grace_period_end_date = None
+    if not verification_status.get("email_verified") and person.get("created_at"):
+        from datetime import datetime, timezone, timedelta
+        created_at = person.get("created_at")
+        grace_cutoff = datetime(2025, 9, 1, 0, 0, 0, tzinfo=timezone.utc)
+        
+        # If user was created before Sept 1, 2025, they have grace period
+        if created_at < grace_cutoff:
+            # Grace period ends Sept 30, 2025
+            grace_period_end_date = "2025-09-30"
+    
+    # Check if user has an active onboarding token
+    active_onboarding_token = await onboarding_queries.get_active_onboarding_token(person_id)
+    has_onboarding_token = active_onboarding_token is not None
+    
     # Combine session data with profile data
     user_info = {
         **current_user,  # Include session data (username, role, person_id, full_name)
@@ -607,10 +654,104 @@ async def read_users_me(current_user: Dict[str, Any] = Depends(get_current_user)
         "tiktok_profile_url": person.get("tiktok_profile_url"),
         "notification_settings": person.get("notification_settings"),
         "privacy_settings": person.get("privacy_settings"),
+        
+        # Email verification status
         "email_verified": verification_status.get("email_verified"),
         "email_verified_at": verification_status.get("email_verified_at"),
+        "email_verification_required": not verification_status.get("email_verified"),
+        "grace_period_end_date": grace_period_end_date,
+        
+        # Onboarding status
         "onboarding_completed": onboarding_status.get("onboarding_completed"),
-        "onboarding_completed_at": onboarding_status.get("onboarding_completed_at")
+        "onboarding_completed_at": onboarding_status.get("onboarding_completed_at"),
+        "needs_onboarding": needs_onboarding,
+        "has_campaign_data": has_campaign_data,
+        "has_onboarding_token": has_onboarding_token,
+        
+        # Combined status flags for frontend
+        "show_verification_banner": not verification_status.get("email_verified"),
+        "show_onboarding_button": needs_onboarding and not has_campaign_data
     }
     
     return user_info
+
+@router.post("/request-onboarding", summary="Request Onboarding Link")
+async def request_onboarding(
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Request an onboarding link for the current user.
+    Creates a new token if none exists or if the existing one is expired.
+    """
+    try:
+        person_id = current_user.get("person_id")
+        if not person_id:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="User not authenticated"
+            )
+        
+        # Get user's first campaign
+        campaigns = await campaign_queries.get_all_campaigns_from_db(person_id=person_id)
+        if not campaigns:
+            # Create a default campaign if none exists
+            import uuid
+            campaign_data = {
+                "campaign_id": uuid.uuid4(),
+                "person_id": person_id,
+                "campaign_name": f"{current_user.get('full_name', 'User')}'s Campaign",
+                "campaign_type": "targetted media campaign"
+            }
+            created_campaign = await campaign_queries.create_campaign_in_db(campaign_data)
+            if not created_campaign:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Failed to create campaign"
+                )
+            campaign_id = created_campaign['campaign_id']
+        else:
+            campaign_id = campaigns[0]['campaign_id']
+        
+        # Check for existing active token
+        active_token = await onboarding_queries.get_active_onboarding_token(person_id)
+        
+        if active_token:
+            token = active_token['token']
+            logger.info(f"Using existing onboarding token for person_id: {person_id}")
+        else:
+            # Invalidate any old tokens
+            await onboarding_queries.invalidate_all_onboarding_tokens(person_id)
+            
+            # Create new token
+            token = await onboarding_queries.create_onboarding_token(
+                person_id=person_id,
+                campaign_id=campaign_id,
+                created_by='user_request'
+            )
+            
+            if not token:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Failed to create onboarding token"
+                )
+            
+            logger.info(f"Created new onboarding token for person_id: {person_id}")
+        
+        # Build onboarding URL
+        onboarding_url = f"{FRONTEND_ORIGIN}/onboarding?token={token}"
+        
+        return {
+            "onboarding_url": onboarding_url,
+            "token": token,
+            "campaign_id": str(campaign_id),
+            "message": "Onboarding link generated successfully"
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error requesting onboarding: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="An error occurred while creating onboarding link"
+        )
