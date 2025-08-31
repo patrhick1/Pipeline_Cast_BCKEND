@@ -99,7 +99,9 @@ def _create_state_manager_from_graph_state(state: GraphState) -> StateManager:
         
         for bucket_id, db_entries in db_buckets.items():
             if bucket_id in all_bucket_ids and db_entries:
-                if not state_manager.state['buckets'].get(bucket_id):
+                # Fix: Check if bucket is empty (not just if it exists)
+                existing_bucket = state_manager.state['buckets'].get(bucket_id, [])
+                if not existing_bucket:  # Empty list evaluates to False
                     logger.info(f"Merging bucket '{bucket_id}' from db_extracted_data.")
                     state_manager.state['buckets'][bucket_id] = _coerce_entries(db_entries)
 

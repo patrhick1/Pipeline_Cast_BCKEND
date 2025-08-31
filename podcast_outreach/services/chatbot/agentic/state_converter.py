@@ -446,7 +446,15 @@ class StateConverter:
         if 'topics' in extracted_data and isinstance(extracted_data['topics'], dict):
             topics = extracted_data['topics']
             if topics.get('suggested') and isinstance(topics['suggested'], list):
-                buckets['podcast_topics'] = [create_entry(topic) for topic in topics['suggested']]
+                # Handle nested array structure [[topics]] that comes from DB
+                suggested_topics = topics['suggested']
+                if suggested_topics and isinstance(suggested_topics[0], list):
+                    # Flatten nested array
+                    flat_topics = suggested_topics[0] if suggested_topics else []
+                else:
+                    flat_topics = suggested_topics
+                
+                buckets['podcast_topics'] = [create_entry(topic) for topic in flat_topics if topic]
                 logger.info(f"Loaded {len(buckets['podcast_topics'])} podcast topics from 'topics.suggested' field")
             # Handle both key_messages and key_message
             if topics.get('key_messages'):
@@ -458,13 +466,19 @@ class StateConverter:
             elif topics.get('key_message'):
                 buckets['key_message'] = [create_entry(topics['key_message'])]
         
+        # 3b. Also check for direct key_message field (DB stores it at top level too)
+        if 'key_message' not in buckets and 'key_message' in extracted_data:
+            if extracted_data['key_message']:
+                buckets['key_message'] = [create_entry(extracted_data['key_message'])]
+                logger.info("Loaded key_message from top-level field")
+        
         # 3b. FALLBACK: Also check for direct podcast_topics field (in case of old data)
         if 'podcast_topics' not in buckets and 'podcast_topics' in extracted_data:
             if isinstance(extracted_data['podcast_topics'], list):
                 buckets['podcast_topics'] = [create_entry(topic) for topic in extracted_data['podcast_topics'] if topic]
                 logger.info(f"Loaded {len(buckets['podcast_topics'])} podcast topics from FALLBACK 'podcast_topics' field")
         
-        # 4. Handle stories array
+        # 4. Handle stories array (DB stores as 'stories', not 'success_stories')
         if 'stories' in extracted_data and isinstance(extracted_data['stories'], list):
             buckets['success_stories'] = []
             for story in extracted_data['stories']:
@@ -478,7 +492,8 @@ class StateConverter:
                         buckets['success_stories'].append(create_entry(story_text))
                 elif isinstance(story, str) and story:
                     buckets['success_stories'].append(create_entry(story))
-            logger.info(f"Loaded {len(buckets['success_stories'])} success stories from 'stories' field")
+            if buckets['success_stories']:
+                logger.info(f"Loaded {len(buckets['success_stories'])} success stories from 'stories' field")
         
         # 4b. FALLBACK: Also check for success_stories field (in case of old data)
         if 'success_stories' not in buckets and 'success_stories' in extracted_data:
