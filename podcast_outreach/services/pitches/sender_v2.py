@@ -126,8 +126,8 @@ class PitchSenderServiceV2:
                              pitch_record: Dict[str, Any],
                              campaign_data: Dict[str, Any],
                              media_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Send pitch using Nylas."""
-        result = {"success": False, "message": "", "provider": "nylas"}
+        """Send pitch using Nylas to all available emails."""
+        result = {"success": False, "message": "", "provider": "nylas", "sent_to": [], "failed": []}
         
         # Get Nylas grant ID
         grant_id = campaign_data.get('nylas_grant_id')
@@ -147,7 +147,9 @@ class PitchSenderServiceV2:
             result["message"] = f"No valid email addresses found for media {media_data.get('media_id')}"
             return result
         
-        primary_email = email_list[0]
+        # Log if we have multiple emails
+        if len(email_list) > 1:
+            logger.info(f"Found {len(email_list)} emails for media {media_data.get('media_id')}: {email_list}")
         
         # Prepare email content
         subject = pitch_record.get('subject_line')
@@ -178,33 +180,47 @@ class PitchSenderServiceV2:
         elif '<html>' not in body.lower():
             body = f"<html><body>{body}</body></html>"
         
-        try:
-            # Use v3 send method directly (no draft creation)
-            send_result = nylas_client.send_email_v3(
-                to_emails=[primary_email],
-                subject=subject,
-                body=body,
-                tracking=True,  # Enable full tracking for campaigns
-                track_opens=True,
-                track_links=True
-            )
-            success = True
-        except Exception as e:
-            logger.error(f"Failed to send via Nylas v3: {e}")
-            success = False
-            send_result = {"error": str(e)}
+        # Send to ALL emails in the list
+        message_ids = []
+        any_success = False
         
-        if success:
-            # Update pitch record with tracking info and actual email used
+        for email in email_list:
+            try:
+                # Use v3 send method directly (no draft creation)
+                send_result = nylas_client.send_email_v3(
+                    to_emails=[email],
+                    subject=subject,
+                    body=body,
+                    tracking=True,  # Enable full tracking for campaigns
+                    track_opens=True,
+                    track_links=True
+                )
+                
+                message_id = send_result.get("id") or send_result.get("message_id")
+                message_ids.append(message_id)
+                result["sent_to"].append(email)
+                any_success = True
+                
+                logger.info(f"Successfully sent to {email}. Message ID: {message_id}")
+                
+            except Exception as e:
+                logger.error(f"Failed to send to {email} via Nylas v3: {e}")
+                result["failed"].append({"email": email, "error": str(e)})
+        
+        if any_success:
+            # Update pitch record with tracking info and all emails used
+            # Store all emails that were successfully sent to
+            successful_emails = ', '.join(result["sent_to"])
+            
             update_data = {
                 "send_ts": datetime.now(timezone.utc),
                 "pitch_state": "sent",
-                "nylas_message_id": send_result.get("id") or send_result.get("message_id"),  # Handle both v3 formats
-                "nylas_thread_id": send_result.get("thread_id"),
-                "nylas_draft_id": send_result.get("draft_id"),
+                "nylas_message_id": message_ids[0] if message_ids else None,  # Store first message ID
+                "nylas_thread_id": None,  # Will be populated from webhook
+                "nylas_draft_id": None,
                 "tracking_label": tracking_label,
                 "send_status": "sent",
-                "recipient_email": primary_email  # Store the actual email used
+                "recipient_email": successful_emails  # Store all successful emails
             }
             await pitch_queries.update_pitch_in_db(pitch_record['pitch_id'], update_data)
 
@@ -219,12 +235,14 @@ class PitchSenderServiceV2:
             # --- END NEW ---
             
             result["success"] = True
-            result["message"] = f"Pitch sent successfully via Nylas to {primary_email}"
-            result["nylas_message_id"] = send_result.get("id") or send_result.get("message_id")
+            result["message"] = f"Pitch sent via Nylas to {len(result['sent_to'])} email(s)"
+            if result["failed"]:
+                result["message"] += f", failed for {len(result['failed'])} email(s)"
+            result["nylas_message_ids"] = message_ids
             
-            logger.info(f"Pitch {pitch_record['pitch_id']} sent via Nylas. Message ID: {send_result.get('id') or send_result.get('message_id')}")
+            logger.info(f"Pitch {pitch_record['pitch_id']} sent via Nylas to {len(result['sent_to'])} recipients")
         else:
-            result["message"] = f"Nylas send failed: {send_result.get('error', 'Unknown error')}"
+            result["message"] = f"Failed to send to all {len(email_list)} email(s)"
             logger.error(result["message"])
         
         return result
@@ -234,8 +252,8 @@ class PitchSenderServiceV2:
                                 pitch_record: Dict[str, Any],
                                 campaign_data: Dict[str, Any],
                                 media_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Send pitch using Instantly (original implementation)."""
-        result = {"success": False, "message": "", "provider": "instantly"}
+        """Send pitch using Instantly to all available emails."""
+        result = {"success": False, "message": "", "provider": "instantly", "sent_to": [], "failed": []}
         
         instantly_campaign_id = campaign_data.get('instantly_campaign_id')
         if not instantly_campaign_id:
@@ -253,53 +271,73 @@ class PitchSenderServiceV2:
             result["message"] = f"No valid email addresses found for media {media_data.get('media_id')}"
             return result
         
-        primary_email = email_list[0]
+        # Log if we have multiple emails
+        if len(email_list) > 1:
+            logger.info(f"Found {len(email_list)} emails for media {media_data.get('media_id')}: {email_list}")
         
-        # Prepare Instantly API data
-        api_data = await self._prepare_instantly_api_data(
-            campaign_data, media_data, pitch_gen, pitch_record, primary_email
-        )
+        # Send to ALL emails in the list
+        lead_ids = []
+        any_success = False
         
-        logger.info(f"Sending pitch {pitch_gen.get('pitch_gen_id')} to Instantly for {primary_email}...")
-        
-        try:
-            response_data = await asyncio.to_thread(self.instantly_client.add_lead_v2, api_data)
+        for email in email_list:
+            # Prepare Instantly API data for this specific email
+            api_data = await self._prepare_instantly_api_data(
+                campaign_data, media_data, pitch_gen, pitch_record, email
+            )
             
-            if response_data and response_data.get('id'):
-                lead_id = response_data['id']
+            logger.info(f"Sending pitch {pitch_gen.get('pitch_gen_id')} to Instantly for {email}...")
+            
+            try:
+                response_data = await asyncio.to_thread(self.instantly_client.add_lead_v2, api_data)
                 
-                # Update pitch record with actual email used
-                await pitch_queries.update_pitch_in_db(
-                    pitch_record['pitch_id'],
-                    {
-                        "send_ts": datetime.now(timezone.utc),
-                        "pitch_state": "sent",
-                        "instantly_lead_id": lead_id,
-                        "recipient_email": primary_email  # Store the actual email used
-                    }
-                )
+                if response_data and response_data.get('id'):
+                    lead_id = response_data['id']
+                    lead_ids.append(lead_id)
+                    result["sent_to"].append(email)
+                    any_success = True
+                    
+                    logger.info(f"Successfully sent to {email}. Lead ID: {lead_id}")
+                else:
+                    error_msg = f"Instantly API did not return a lead ID for {email}"
+                    logger.error(error_msg)
+                    result["failed"].append({"email": email, "error": error_msg})
+                    
+            except Exception as e:
+                error_msg = f"Instantly API error for {email}: {str(e)}"
+                logger.error(error_msg)
+                result["failed"].append({"email": email, "error": str(e)})
+        
+        if any_success:
+            # Update pitch record with all successful emails
+            successful_emails = ', '.join(result["sent_to"])
+            
+            update_data = {
+                "send_ts": datetime.now(timezone.utc),
+                "pitch_state": "sent",
+                "instantly_lead_id": lead_ids[0] if lead_ids else None,  # Store first lead ID
+                "recipient_email": successful_emails  # Store all successful emails
+            }
+            await pitch_queries.update_pitch_in_db(pitch_record['pitch_id'], update_data)
 
-                # --- NEW: Schedule next follow-up if this was the initial pitch ---
-                if pitch_gen.get('pitch_type') == 'initial':
-                    logger.info(f"Initial pitch {pitch_record['pitch_id']} sent. Attempting to schedule next follow-up.")
-                    await schedule_next_pitch_in_sequence(
-                        match_id=pitch_gen['match_id'],
-                        current_sequence_number=pitch_gen['sequence_number'],
-                        last_send_time=datetime.now(timezone.utc)
-                    )
-                # --- END NEW ---
-                
-                result["success"] = True
-                result["message"] = f"Pitch sent successfully via Instantly. Lead ID: {lead_id}"
-                result["instantly_lead_id"] = lead_id
-                
-                logger.info(f"Pitch {pitch_record['pitch_id']} sent via Instantly. Lead ID: {lead_id}")
-            else:
-                result["message"] = f"Instantly API did not return a lead ID for pitch {pitch_gen.get('pitch_gen_id')}"
-                logger.error(result["message"])
-                
-        except Exception as e:
-            result["message"] = f"Instantly API error: {str(e)}"
+            # --- NEW: Schedule next follow-up if this was the initial pitch ---
+            if pitch_gen.get('pitch_type') == 'initial':
+                logger.info(f"Initial pitch {pitch_record['pitch_id']} sent. Attempting to schedule next follow-up.")
+                await schedule_next_pitch_in_sequence(
+                    match_id=pitch_gen['match_id'],
+                    current_sequence_number=pitch_gen['sequence_number'],
+                    last_send_time=datetime.now(timezone.utc)
+                )
+            # --- END NEW ---
+            
+            result["success"] = True
+            result["message"] = f"Pitch sent via Instantly to {len(result['sent_to'])} email(s)"
+            if result["failed"]:
+                result["message"] += f", failed for {len(result['failed'])} email(s)"
+            result["instantly_lead_ids"] = lead_ids
+            
+            logger.info(f"Pitch {pitch_record['pitch_id']} sent via Instantly to {len(result['sent_to'])} recipients")
+        else:
+            result["message"] = f"Failed to send to all {len(email_list)} email(s)"
             logger.error(result["message"])
         
         return result
