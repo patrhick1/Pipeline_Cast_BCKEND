@@ -6,6 +6,7 @@ This uses the questionnaire data to create a description of what kind of podcast
 
 import asyncio
 import logging
+import json
 from typing import Dict, Any
 
 from podcast_outreach.database.connection import get_db_pool
@@ -188,8 +189,19 @@ async def update_campaign_descriptions():
         
         logger.info(f"Processing campaign: {campaign_name} ({campaign_id})")
         
+        campaign_dict = dict(campaign)
+        
+        # Ensure questionnaire_responses is a dict
+        q_responses = campaign_dict.get('questionnaire_responses')
+        if isinstance(q_responses, str):
+            try:
+                campaign_dict['questionnaire_responses'] = json.loads(q_responses)
+            except json.JSONDecodeError:
+                logger.warning(f"⚠️ Could not decode questionnaire JSON for campaign {campaign_id}, skipping.")
+                continue
+        
         # Generate description
-        description = await generate_ideal_description(dict(campaign), openai_service)
+        description = await generate_ideal_description(campaign_dict, openai_service)
         
         if description:
             # Update the campaign
