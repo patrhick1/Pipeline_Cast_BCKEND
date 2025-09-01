@@ -36,6 +36,7 @@ class ReviewTaskResponse(ReviewTaskBase):
     media_id: Optional[int] = None
     
     # AI Context Fields (for match_suggestion tasks)
+    match_id: Optional[int] = Field(None, description="Match suggestion ID (for match_suggestion tasks)")
     ai_reasoning: Optional[str] = Field(None, description="AI reasoning for the match")
     vetting_score: Optional[int] = Field(None, description="AI vetting score (0-100)")
     vetting_reasoning: Optional[str] = Field(None, description="AI detailed vetting analysis")

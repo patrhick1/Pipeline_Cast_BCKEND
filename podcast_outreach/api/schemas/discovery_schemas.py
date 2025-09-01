@@ -94,6 +94,7 @@ class EnhancedReviewTaskResponse(BaseModel):
     vetting_criteria_met: Optional[Dict[str, Any]] = Field(None, description="Specific criteria analysis")
     
     # Match information
+    match_id: Optional[int] = Field(None, description="Match suggestion ID (for match_suggestion tasks)")
     match_score: Optional[float] = Field(None, description="Basic similarity match score")
     matched_keywords: Optional[List[str]] = Field(None, description="Keywords that matched")
     best_matching_episode_id: Optional[int] = Field(None, description="Episode that best matches campaign")

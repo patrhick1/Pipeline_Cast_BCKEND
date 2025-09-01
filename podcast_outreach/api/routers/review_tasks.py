@@ -650,6 +650,7 @@ async def _build_enhanced_review_task_optimized(
         vetting_criteria_met=vetting_criteria,
         
         # Match information
+        match_id=(match_data.get("match_id") if match_data else None),
         match_score=task.get("match_score") or (match_data.get("match_score") if match_data else None),
         matched_keywords=(match_data.get("matched_keywords") if match_data else None),
         best_matching_episode_id=(match_data.get("best_matching_episode_id") if match_data else None),
@@ -807,6 +808,7 @@ async def _build_enhanced_review_task(task: dict) -> EnhancedReviewTaskResponse:
         vetting_criteria_met=task.get("vetting_criteria_met") or (match_data.get("vetting_criteria_met") if match_data else None),
         
         # Match information (from match_data)
+        match_id=(match_data.get("match_id") if match_data else None),
         match_score=task.get("match_score") or (match_data.get("match_score") if match_data else None),
         matched_keywords=(match_data.get("matched_keywords") if match_data else None),
         best_matching_episode_id=(match_data.get("best_matching_episode_id") if match_data else None),

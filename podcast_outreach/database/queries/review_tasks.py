@@ -149,13 +149,16 @@ async def get_all_review_tasks_paginated(
         "pg.draft_text",
         "pch.subject_line", 
         "pg.media_id AS pitch_media_id",
-        # Match suggestion AI fields
+        # Match suggestion AI fields (for match_suggestion tasks)
+        "ms.match_id",
         "ms.ai_reasoning",
         "ms.vetting_score",
         "ms.vetting_reasoning",
         "ms.vetting_checklist",
         "ms.match_score",
-        "ms.media_id AS match_media_id"
+        "ms.media_id AS match_media_id",
+        # Match ID for pitch_review tasks (find the related match through campaign and media)
+        "ms_pitch.match_id AS pitch_match_id"
     ]
     
     joins = [
@@ -165,6 +168,8 @@ async def get_all_review_tasks_paginated(
         "LEFT JOIN pitch_generations pg ON rt.task_type = 'pitch_review' AND rt.related_id = pg.pitch_gen_id",
         "LEFT JOIN pitches pch ON pg.pitch_gen_id = pch.pitch_gen_id",
         "LEFT JOIN media m_pitch ON pg.media_id = m_pitch.media_id",
+        # For pitch_review tasks, also find the related match suggestion
+        "LEFT JOIN match_suggestions ms_pitch ON rt.task_type = 'pitch_review' AND pg.campaign_id = ms_pitch.campaign_id AND pg.media_id = ms_pitch.media_id",
         # Conditional joins for match_suggestion related data
         "LEFT JOIN match_suggestions ms ON rt.task_type = 'match_suggestion' AND rt.related_id = ms.match_id",
         "LEFT JOIN media m_match ON ms.media_id = m_match.media_id"
@@ -231,9 +236,11 @@ async def get_all_review_tasks_paginated(
                 if r.get('task_type') == 'pitch_review':
                     r['pitch_gen_id'] = r.get('related_id')
                     r['media_id'] = r.get('pitch_media_id')
+                    # For pitch_review, get the match_id from the joined match_suggestions table
+                    r['match_id'] = r.get('pitch_match_id')
                 elif r.get('task_type') == 'match_suggestion':
                     r['media_id'] = r.get('match_media_id')
-                    # The AI fields are already included from the SELECT clause
+                    # The match_id and AI fields are already included from the SELECT clause
                 results.append(r)
             return results, total
         except Exception as e:
