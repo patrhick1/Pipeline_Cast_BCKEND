@@ -20,7 +20,8 @@ from langchain.text_splitter import RecursiveCharacterTextSplitter
 # Project-specific services (UPDATED IMPORTS)
 from podcast_outreach.database.queries import campaigns as campaign_queries # Use modular query
 from podcast_outreach.services.campaigns.questionnaire_social_processor import QuestionnaireSocialProcessor
-from podcast_outreach.integrations.google_docs import GoogleDocsService # Use new integration path
+# Google Docs integration no longer needed - content stored directly in database
+# from podcast_outreach.integrations.google_docs import GoogleDocsService
 from podcast_outreach.services.ai.openai_client import OpenAIService # Use new AI service path
 from podcast_outreach.services.ai.tracker import tracker as ai_tracker # Use new AI tracker path
 from podcast_outreach.utils.data_processor import extract_document_id # Use new utils path
@@ -41,7 +42,8 @@ class AnglesProcessorPG:
     
     def __init__(self):
         # Initialize services
-        self.google_docs_service = GoogleDocsService()
+        # Google Docs service no longer needed - content stored directly in database
+        # self.google_docs_service = GoogleDocsService()
         self.openai_service = OpenAIService() # Used for structuring Gemini's output
         
         self.gemini_model = ChatGoogleGenerativeAI(
@@ -175,7 +177,8 @@ class AnglesProcessorPG:
         try:
             logger.info(f"Fetching content from Google Doc: {doc_title_for_log} (ID: {doc_id})")
             await asyncio.sleep(random.uniform(0.5, 1.5)) # Small random delay
-            content = await self._run_in_executor(self.google_docs_service.get_document_content, doc_id)
+            # Google Docs fetching no longer needed
+            content = None  # Content should be provided directly
             logger.info(f"Successfully fetched content for {doc_title_for_log} (Length: {len(content)}).")
             return content if content else ""
         except Exception as e:
@@ -451,13 +454,12 @@ Generate the angles now:"""
             social_posts_input = campaign_pg.get("compiled_social_posts", "")
             social_posts_content = ""
             if social_posts_input:
-                if social_posts_input.startswith("https://docs.google.com/document/d/"):
-                        social_posts_content = await self._get_gdoc_content_async(social_posts_input, f"{campaign_name} - Social Posts")
-                else: # Assume direct text
-                    social_posts_content = social_posts_input
+                # All content is now stored directly as text in the database
+                social_posts_content = social_posts_input
             
-            podcast_transcripts_content = await self._get_gdoc_content_async(campaign_pg.get("podcast_transcript_link"), f"{campaign_name} - Podcast Transcripts")
-            articles_content = await self._get_gdoc_content_async(campaign_pg.get("compiled_articles_link"), f"{campaign_name} - Articles")
+            # Content is now stored directly in the database
+            podcast_transcripts_content = campaign_pg.get("podcast_transcript_content", "")
+            articles_content = campaign_pg.get("compiled_articles_content", "")
 
             # Summarize supplementary content if necessary
             summarized_social = await self._summarize_content_if_needed(social_posts_content, f"{campaign_name} - Social Posts", max_length=30000)
@@ -588,10 +590,10 @@ Please respond with exactly 20 keywords separated by commas, no numbering or add
                 except Exception as e:
                     logger.warning(f"Failed to generate ideal podcast description for campaign {campaign_id}: {e}")
 
-            # 6. Update PostgreSQL
+            # 6. Update PostgreSQL with content stored directly
             update_payload = {
-                "campaign_bio": bio_gdoc_link if bio_gdoc_link else "Bio GDoc creation failed",
-                "campaign_angles": angles_gdoc_link if angles_gdoc_link else "Angles GDoc creation failed",
+                "campaign_bio": bio_content_stored if 'bio_content_stored' in locals() else formatted_bio_content,
+                "campaign_angles": angles_content_stored if 'angles_content_stored' in locals() else formatted_angles_content,
                 "gdoc_keywords": keywords_list # Save to gdoc_keywords
             }
             
@@ -624,8 +626,8 @@ Please respond with exactly 20 keywords separated by commas, no numbering or add
             return {
                 "status": "success", 
                 "campaign_id": campaign_id,
-                "bio_doc_link": bio_gdoc_link,
-                "angles_doc_link": angles_gdoc_link,
+                "bio_content": bio_content_stored if 'bio_content_stored' in locals() else formatted_bio_content,
+                "angles_content": angles_content_stored if 'angles_content_stored' in locals() else formatted_angles_content,
                 "keywords": keywords_list
             }
 

@@ -7,7 +7,8 @@ from typing import Dict, Any, Optional, List, Set
 from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.database.queries import people as people_queries
 from podcast_outreach.database.queries import media as media_queries
-from podcast_outreach.integrations.google_docs import GoogleDocsService
+# Google Docs integration no longer needed - content stored directly in database
+# from podcast_outreach.integrations.google_docs import GoogleDocsService
 from podcast_outreach.services.ai.openai_client import OpenAIService
 from podcast_outreach.utils.data_processor import extract_document_id
 from podcast_outreach.services.matches.match_creation import MatchCreationService
@@ -30,7 +31,8 @@ class ClientContentProcessor:
     """Enhanced client content processor that handles questionnaire data, podcast transcription, and triggers media kit generation."""
 
     def __init__(self):
-        self.google_docs_service = GoogleDocsService()
+        # Google Docs service no longer needed - content stored directly in database
+        # self.google_docs_service = GoogleDocsService()
         self.openai_service = OpenAIService()
         self.match_creation_service = MatchCreationService()
         self.podcast_transcriber = PodcastTranscriberService() if PODCAST_TRANSCRIBER_AVAILABLE else None
@@ -58,7 +60,8 @@ class ClientContentProcessor:
             # or it needs to be wrapped like in AnglesProcessorPG if it's sync.
             # Let's assume it's a synchronous method for now, consistent with AnglesProcessorPG
             loop = asyncio.get_running_loop()
-            content = await loop.run_in_executor(None, self.google_docs_service.get_document_content, doc_id)
+            # Google Docs fetching no longer needed - content should be provided directly
+            content = None  # Content should be in database
             logger.info(f"Successfully fetched content for {doc_title_for_log} (Length: {len(content if content else '')}).")
             return content if content else ""
         except Exception as e:
@@ -311,19 +314,16 @@ class ClientContentProcessor:
                 if transcription_insights:
                     text_segments.append(f"Podcast Speaking Insights:\n" + "\n\n".join(transcription_insights) + "\n")
         
-        # Other GDoc Links
-        other_docs_map = {
-            "compiled_social_posts": "Compiled Social Posts GDoc",
-            "podcast_transcript_link": "Podcast Transcript GDoc", # Assuming this is a single transcript for the client
-            "compiled_articles_link": "Compiled Articles GDoc"
+        # Content fields (now stored directly in DB instead of as GDoc links)
+        content_fields_map = {
+            "compiled_social_posts": "Compiled Social Posts",
+            "podcast_transcript_content": "Podcast Transcript",  # Changed from podcast_transcript_link
+            "compiled_articles_content": "Compiled Articles"  # Changed from compiled_articles_link
         }
-        for field, title_template in other_docs_map.items():
-            source = campaign_data.get(field)
-            if self._is_gdoc_link(source):
-                content = await self._get_gdoc_content_async(source, f"{campaign_name_for_logs} - {title_template}")
-                if content: text_segments.append(f"{title_template.replace(' GDoc', '')}:\n{content}\n")
-            elif source: # Direct text
-                 text_segments.append(f"{title_template.replace(' GDoc', '')} (direct):\n{source}\n")
+        for field, title in content_fields_map.items():
+            content = campaign_data.get(field)
+            if content:  # Content is now stored directly as text
+                text_segments.append(f"{title}:\n{content}\n")
 
         aggregated_text = "\n\n---\n\n".join(filter(None, text_segments)).strip()
 

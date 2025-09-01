@@ -31,7 +31,8 @@ from podcast_outreach.database.queries import pitch_generations as pitch_gen_que
 from podcast_outreach.database.queries import pitches as pitch_queries
 from podcast_outreach.database.queries import review_tasks as review_task_queries
 from podcast_outreach.database.queries import pitch_templates as pitch_template_queries
-from podcast_outreach.integrations import google_docs as google_docs_integration
+# Google Docs integration no longer needed - content now stored directly in database
+# from podcast_outreach.integrations import google_docs as google_docs_integration
 from podcast_outreach.services.ai.tracker import tracker as ai_tracker
 from podcast_outreach.api.schemas.pitch_schemas import PitchEmail, SubjectLine
  
@@ -46,7 +47,8 @@ class PitchGeneratorService:
  
     def __init__(self):
         """Initialize services and configurations needed for pitch writing."""
-        self.google_docs_service = google_docs_integration.GoogleDocsService()
+        # Google Docs service no longer needed - content now stored directly in database
+        # self.google_docs_service = google_docs_integration.GoogleDocsService()
  
         self.model_name = "claude-3-5-sonnet-20241022" # Default model
         self.llm = self._get_llm_client(self.model_name)
@@ -82,14 +84,15 @@ class PitchGeneratorService:
         else:
             raise ValueError(f"Unsupported LLM model: {model_name}")
  
-    def _extract_google_doc_id(self, url: str) -> Optional[str]:
-        """Extracts Google Document ID from a URL."""
-        if not url:
-            return None
-        match = re.search(r'/document/d/([a-zA-Z0-9-_]+)', url)
-        if match:
-            return match.group(1)
-        return None
+    # Google Doc ID extraction no longer needed - content stored directly in database
+    # def _extract_google_doc_id(self, url: str) -> Optional[str]:
+    #     """Extracts Google Document ID from a URL."""
+    #     if not url:
+    #         return None
+    #     match = re.search(r'/document/d/([a-zA-Z0-9-_]+)', url)
+    #     if match:
+    #         return match.group(1)
+    #     return None
  
     def _count_tokens(self, text: str) -> int:
         """
@@ -217,7 +220,7 @@ class PitchGeneratorService:
             
             # Pitch Details
             "specific_pitch_angle": campaign_data.get('campaign_angles', ''),
-            "link_to_client_media_kit": campaign_data.get('media_kit_url', ''),
+            "link_to_client_media_kit": "Media kit content included below",  # No longer a URL
             "media_kit_highlights": media_kit_content if media_kit_content else "No content available",
             
             # Context Awareness
@@ -390,19 +393,12 @@ class PitchGeneratorService:
             
             logger.info(f"Selected episode {best_episode_data.get('episode_id')} ('{best_episode_data.get('title')}') for pitching.")
  
-            media_kit_content = None
-            media_kit_url = campaign_data.get('media_kit_url')
-            if media_kit_url:
-                doc_id = self._extract_google_doc_id(media_kit_url)
-                if doc_id:
-                    try:
-                        media_kit_content = await asyncio.to_thread(self.google_docs_service.get_document_content, doc_id)
-                        logger.info(f"Fetched media kit content (length: {len(media_kit_content) if media_kit_content else 0} chars).")
-                    except Exception as e:
-                        logger.warning(f"Failed to fetch media kit content from {media_kit_url}: {e}")
-                        media_kit_content = "Error fetching media kit content."
-                else:
-                    logger.warning(f"Could not extract Google Doc ID from media kit URL: {media_kit_url}")
+            # Media kit content is now stored directly in the database
+            media_kit_content = campaign_data.get('media_kit_content')
+            if media_kit_content:
+                logger.info(f"Using media kit content from database (length: {len(media_kit_content)} chars).")
+            else:
+                logger.info("No media kit content available for this campaign.")
  
             email_body, subject_line, token_usage, exec_time = await self.generate_pitch_from_template(
                 campaign_data, media_data, best_episode_data, pitch_template_id, media_kit_content

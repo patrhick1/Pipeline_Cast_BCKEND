@@ -10,7 +10,8 @@ from datetime import datetime, timezone
 from podcast_outreach.database.queries import media_kits as media_kit_queries
 from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.database.queries import people as people_queries
-from podcast_outreach.integrations.google_docs import GoogleDocsService
+# Google Docs integration no longer needed - content stored directly in database
+# from podcast_outreach.integrations.google_docs import GoogleDocsService
 from podcast_outreach.logging_config import get_logger
 from podcast_outreach.utils.data_processor import extract_document_id
 
@@ -34,7 +35,8 @@ class MediaKitService:
     def __init__(self):
         self.gemini_service = GeminiService()  # Using enhanced Gemini 2.0-flash
         self.social_discovery_service = SocialDiscoveryService()
-        self.google_docs_service = GoogleDocsService()
+        # Google Docs service no longer needed - content stored directly in database
+        # self.google_docs_service = GoogleDocsService()
 
     def _is_gdoc_link(self, text: Optional[str]) -> bool:
         """Checks if the provided text is a Google Doc link."""
@@ -867,22 +869,14 @@ Provide *only* the final, professional social proof section content below, with 
         gdoc_bio_content_str = None
         gdoc_angles_content_str = None
 
-        # Attempt to fetch GDoc Bio content
-        campaign_bio_gdoc_link = campaign.get("campaign_bio")
-        if self.google_docs_service and self._is_gdoc_link(campaign_bio_gdoc_link):
-            logger.info(f"Fetching GDoc bio from: {campaign_bio_gdoc_link}")
-            doc_id = extract_document_id(campaign_bio_gdoc_link)
-            if doc_id:
-                try:
-                    # Assuming get_document_content is synchronous and needs to be run in executor
-                    loop = asyncio.get_running_loop()
-                    gdoc_bio_content_str = await loop.run_in_executor(None, self.google_docs_service.get_document_content, doc_id)
-                    if gdoc_bio_content_str:
-                        logger.info(f"Successfully fetched GDoc bio content (length: {len(gdoc_bio_content_str)}).")
-                    else:
-                        logger.warning(f"GDoc bio content was empty for {campaign_bio_gdoc_link}.")
-                except Exception as e_gdoc_bio:
-                    logger.error(f"Error fetching GDoc bio content from {campaign_bio_gdoc_link}: {e_gdoc_bio}")
+        # Bio content is now stored directly in the database
+        campaign_bio_content = campaign.get("campaign_bio", "")
+        if campaign_bio_content:
+            logger.info(f"Using bio content from database (length: {len(campaign_bio_content)})")
+            gdoc_bio_content_str = campaign_bio_content
+        else:
+            logger.info("No bio content available in database")
+            gdoc_bio_content_str = None
         
         # Generate all sections using LLM or GDoc content
         try:

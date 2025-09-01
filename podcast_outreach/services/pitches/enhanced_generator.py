@@ -33,7 +33,8 @@ from podcast_outreach.database.queries import pitch_generations as pitch_gen_que
 from podcast_outreach.database.queries import pitches as pitch_queries
 from podcast_outreach.database.queries import review_tasks as review_task_queries
 from podcast_outreach.database.queries import pitch_templates as pitch_template_queries
-from podcast_outreach.integrations import google_docs as google_docs_integration
+# Google Docs integration no longer needed - content now stored directly in database
+# from podcast_outreach.integrations import google_docs as google_docs_integration
 from podcast_outreach.services.ai.tracker import tracker as ai_tracker
 
 logger = get_logger(__name__)
@@ -46,7 +47,8 @@ class EnhancedPitchGeneratorService:
 
     def __init__(self):
         """Initialize services and configurations needed for pitch writing."""
-        self.google_docs_service = google_docs_integration.GoogleDocsService()
+        # Google Docs service no longer needed - content now stored directly in database
+        # self.google_docs_service = google_docs_integration.GoogleDocsService()
         
         self.model_name = "claude-3-5-sonnet-20241022"
         self.llm = self._get_llm_client(self.model_name)
@@ -80,14 +82,15 @@ class EnhancedPitchGeneratorService:
         else:
             raise ValueError(f"Unsupported LLM model: {model_name}")
 
-    def _extract_google_doc_id(self, url: str) -> Optional[str]:
-        """Extracts Google Document ID from a URL."""
-        if not url:
-            return None
-        match = re.search(r'/document/d/([a-zA-Z0-9-_]+)', url)
-        if match:
-            return match.group(1)
-        return None
+    # Google Doc ID extraction no longer needed - content stored directly in database
+    # def _extract_google_doc_id(self, url: str) -> Optional[str]:
+    #     """Extracts Google Document ID from a URL."""
+    #     if not url:
+    #         return None
+    #     match = re.search(r'/document/d/([a-zA-Z0-9-_]+)', url)
+    #     if match:
+    #         return match.group(1)
+    #     return None
 
     def _count_tokens(self, text: str) -> int:
         """Count tokens accurately using the appropriate tokenizer for the LLM."""
@@ -309,24 +312,10 @@ class EnhancedPitchGeneratorService:
         campaign_angles = ""
         if campaign_data.get('campaign_angles'):
             angles_data = campaign_data.get('campaign_angles')
+            # Angles content is now stored directly in the database
             if angles_data and isinstance(angles_data, str):
-                if angles_data.startswith('https://docs.google.com'):
-                    # It's a Google Doc URL - fetch content
-                    doc_id = self._extract_google_doc_id(angles_data)
-                    if doc_id:
-                        try:
-                            logger.info(f"Fetching angles content from Google Doc: {doc_id}")
-                            campaign_angles = await asyncio.to_thread(self.google_docs_service.get_document_content, doc_id)
-                            logger.info(f"Successfully fetched angles content (length: {len(campaign_angles)})")
-                        except Exception as e:
-                            logger.warning(f"Failed to fetch angles from Google Doc {doc_id}: {e}")
-                            campaign_angles = ""
-                    else:
-                        logger.warning(f"Could not extract doc ID from angles URL: {angles_data}")
-                else:
-                    # It's already text content (not a URL)
-                    campaign_angles = angles_data
-                    logger.info(f"Using angles content directly (length: {len(campaign_angles)})")
+                campaign_angles = angles_data
+                logger.info(f"Using angles content from database (length: {len(campaign_angles)})")
         
         talking_points = self._extract_talking_points_from_angles(campaign_angles)
         
@@ -335,20 +324,8 @@ class EnhancedPitchGeneratorService:
         if campaign_data.get('campaign_bio'):
             bio_data = campaign_data.get('campaign_bio')
             if bio_data and isinstance(bio_data, str):
-                if bio_data.startswith('https://docs.google.com'):
-                    # It's a Google Doc URL - fetch content
-                    doc_id = self._extract_google_doc_id(bio_data)
-                    if doc_id:
-                        try:
-                            logger.info(f"Fetching bio content from Google Doc: {doc_id}")
-                            campaign_bio_content = await asyncio.to_thread(self.google_docs_service.get_document_content, doc_id)
-                            logger.info(f"Successfully fetched bio content (length: {len(campaign_bio_content)})")
-                        except Exception as e:
-                            logger.warning(f"Failed to fetch bio from Google Doc {doc_id}: {e}")
-                            campaign_bio_content = ""
-                    else:
-                        logger.warning(f"Could not extract doc ID from bio URL: {bio_data}")
-                else:
+                # Bio content is now stored directly in the database
+                if bio_data:
                     # It's already text content (not a URL)
                     campaign_bio_content = bio_data
                     logger.info(f"Using bio content directly (length: {len(campaign_bio_content)})")
@@ -381,7 +358,7 @@ class EnhancedPitchGeneratorService:
             
             # Pitch Details
             "specific_pitch_angle": matched_angle,
-            "link_to_client_media_kit": campaign_data.get('media_kit_url', ''),
+            "link_to_client_media_kit": "Media kit content included below",  # No longer a URL
             "media_kit_highlights": media_kit_content or "Available upon request",
             
             # Context Awareness
@@ -552,17 +529,12 @@ class EnhancedPitchGeneratorService:
             
             logger.info(f"Selected episode {best_episode_data.get('episode_id')} ('{best_episode_data.get('title')}') for pitching.")
 
-            # Fetch media kit content if available
-            media_kit_content = None
-            media_kit_url = campaign_data.get('media_kit_url')
-            if media_kit_url:
-                doc_id = self._extract_google_doc_id(media_kit_url)
-                if doc_id:
-                    try:
-                        media_kit_content = await asyncio.to_thread(self.google_docs_service.get_document_content, doc_id)
-                        logger.info(f"Fetched media kit content (length: {len(media_kit_content) if media_kit_content else 0} chars).")
-                    except Exception as e:
-                        logger.warning(f"Failed to fetch media kit content from {media_kit_url}: {e}")
+            # Media kit content is now stored directly in the database
+            media_kit_content = campaign_data.get('media_kit_content')
+            if media_kit_content:
+                logger.info(f"Using media kit content from database (length: {len(media_kit_content)} chars).")
+            else:
+                logger.info("No media kit content available for this campaign.")
 
             # Generate pitch
             email_body, subject_line, token_usage, exec_time = await self.generate_pitch_from_template(

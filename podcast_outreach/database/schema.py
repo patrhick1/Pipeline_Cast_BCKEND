@@ -321,14 +321,14 @@ def create_campaigns_table(conn):
         questionnaire_keywords TEXT[] NULL,
         gdoc_keywords TEXT[] NULL,
         compiled_social_posts TEXT,
-        podcast_transcript_link TEXT,
-        compiled_articles_link TEXT,
+        podcast_transcript_content TEXT,  -- Changed from podcast_transcript_link to store full content
+        compiled_articles_content TEXT,   -- Changed from compiled_articles_link to store full content
         mock_interview_transcript TEXT,
         embedding VECTOR(1536),
         start_date DATE,
         end_date DATE,
         goal_note TEXT,
-        media_kit_url TEXT,
+        media_kit_content TEXT,  -- Changed from media_kit_url to store full content
         created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
         instantly_campaign_id TEXT,
         questionnaire_responses JSONB,
@@ -632,6 +632,7 @@ def create_pitch_templates_table(conn):
     CREATE TABLE pitch_templates (
         template_id TEXT PRIMARY KEY,
         media_type VARCHAR(100),
+        template_type VARCHAR(50) DEFAULT 'initial',
         target_media_type VARCHAR(100),
         language_code VARCHAR(10),
         tone VARCHAR(100),
@@ -639,6 +640,7 @@ def create_pitch_templates_table(conn):
         created_by TEXT,
         created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
+    COMMENT ON COLUMN pitch_templates.template_type IS 'Defines the purpose of the template (e.g., initial pitch, follow-up, closing, etc.)';
     """
     execute_sql(conn, sql_statement)
     print("Table PITCH_TEMPLATES created/ensured.")

@@ -13,7 +13,8 @@ import uuid
 
 # Environment and service imports (UPDATED IMPORTS)
 from dotenv import load_dotenv
-from podcast_outreach.integrations.google_docs import GoogleDocsService # Use new integration path
+# Google Docs integration no longer needed - content stored directly in database
+# from podcast_outreach.integrations.google_docs import GoogleDocsService
 from podcast_outreach.services.ai.tracker import tracker as ai_tracker # Use new AI tracker path
 
 # LangChain components
@@ -73,7 +74,8 @@ class DetermineFitProcessor:
         try:
             # Initialize services
             # self.airtable_service = PodcastService() # REMOVED: Airtable service
-            self.google_docs_client = GoogleDocsService()
+            # Google Docs client no longer needed - content stored directly in database
+            self.google_docs_client = None  # GoogleDocsService()
             self.parser = PydanticOutputParser(pydantic_object=FitAssessment)
             
             # LLM Configuration
@@ -359,20 +361,9 @@ class DetermineFitProcessor:
                     else:
                         episode_content_snippet = f"Best Matching Episode (ID: {best_episode_id}, Title: {best_episode_record.get('title', 'N/A')}): Content not summarized."
             
-            # Prepare inputs for the LLM prompt
-            client_bio_text = ""
-            campaign_bio_source = campaign_record.get('campaign_bio', '')
-            if self.google_docs_client.is_google_doc_link(campaign_bio_source): # Assuming is_google_doc_link method exists
-                client_bio_text = await asyncio.to_thread(self.google_docs_client.get_document_content_from_url, campaign_bio_source)
-            elif campaign_bio_source: # Direct text
-                client_bio_text = campaign_bio_source
-
-            client_angles_text = ""
-            campaign_angles_source = campaign_record.get('campaign_angles', '')
-            if self.google_docs_client.is_google_doc_link(campaign_angles_source):
-                client_angles_text = await asyncio.to_thread(self.google_docs_client.get_document_content_from_url, campaign_angles_source)
-            elif campaign_angles_source: # Direct text
-                client_angles_text = campaign_angles_source
+            # Prepare inputs for the LLM prompt - content now stored directly in database
+            client_bio_text = campaign_record.get('campaign_bio', '')
+            client_angles_text = campaign_record.get('campaign_angles', '')
             
             if not client_bio_text and campaign_record.get('questionnaire_responses'): # Fallback to person bio from questionnaire if GDoc is empty
                 q_res = campaign_record.get('questionnaire_responses')
