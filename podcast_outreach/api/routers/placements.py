@@ -444,6 +444,263 @@ async def patch_placement_api(placement_id: int, placement_update_data: Placemen
     # Use the same logic as PUT endpoint
     return await update_placement_api(placement_id, placement_update_data, user)
 
+@router.get("/analytics/status-history", summary="Get Placement Status History Analytics")
+async def get_placement_status_analytics(
+    campaign_id: Optional[uuid.UUID] = Query(None, description="Filter by specific campaign"),
+    period: str = Query("week", enum=["day", "week", "month", "quarter", "year"], description="Time period for grouping"),
+    start_date: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
+    end_date: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
+    user: dict = Depends(get_current_user)
+):
+    """
+    Get placement status history analytics for campaigns.
+    
+    Returns:
+    - Status distribution over time periods
+    - Transition patterns (how placements move between statuses)
+    - Average time in each status
+    - Current status summary
+    """
+    from datetime import datetime, date, timedelta
+    from podcast_outreach.database.connection import get_db_pool
+    
+    try:
+        person_id = user.get("person_id")
+        if not person_id:
+            raise HTTPException(status_code=400, detail="User not properly authenticated")
+        
+        pool = await get_db_pool()
+        
+        # Parse dates or use defaults
+        if end_date:
+            end_dt = datetime.strptime(end_date, "%Y-%m-%d").date()
+        else:
+            end_dt = date.today()
+        
+        if start_date:
+            start_dt = datetime.strptime(start_date, "%Y-%m-%d").date()
+        else:
+            # Default to last 3 months
+            start_dt = end_dt - timedelta(days=90)
+        
+        # Map period to PostgreSQL date_trunc parameter
+        period_map = {
+            "day": "day",
+            "week": "week", 
+            "month": "month",
+            "quarter": "quarter",
+            "year": "year"
+        }
+        pg_period = period_map[period]
+        
+        async with pool.acquire() as conn:
+            # Build base conditions
+            base_conditions = ["c.person_id = $1"]
+            params = [person_id]
+            
+            if campaign_id:
+                base_conditions.append(f"p.campaign_id = ${len(params) + 1}")
+                params.append(campaign_id)
+            
+            # 1. Get current status distribution
+            current_status_query = f"""
+            SELECT 
+                p.current_status as status,
+                COUNT(*) as count,
+                COUNT(*) * 100.0 / SUM(COUNT(*)) OVER() as percentage
+            FROM placements p
+            JOIN campaigns c ON p.campaign_id = c.campaign_id
+            WHERE {' AND '.join(base_conditions)}
+            GROUP BY p.current_status
+            ORDER BY count DESC
+            """
+            
+            current_status_result = await conn.fetch(current_status_query, *params)
+            
+            # 2. Get status changes over time periods
+            status_history_query = f"""
+            WITH period_data AS (
+                SELECT 
+                    date_trunc('{pg_period}', sh.changed_at) as period,
+                    sh.new_status as status,
+                    COUNT(*) as count
+                FROM status_history sh
+                JOIN placements p ON sh.placement_id = p.placement_id
+                JOIN campaigns c ON p.campaign_id = c.campaign_id
+                WHERE {' AND '.join(base_conditions)}
+                AND sh.changed_at BETWEEN ${{len(params) + 1}} AND ${{len(params) + 2}}
+                GROUP BY period, sh.new_status
+            )
+            SELECT 
+                period,
+                status,
+                count,
+                SUM(count) OVER (PARTITION BY period) as period_total
+            FROM period_data
+            ORDER BY period DESC, count DESC
+            """
+            
+            history_params = params + [start_dt, end_dt + timedelta(days=1)]
+            status_history_result = await conn.fetch(status_history_query, *history_params)
+            
+            # 3. Get status transition patterns
+            transitions_query = f"""
+            SELECT 
+                sh.old_status,
+                sh.new_status,
+                COUNT(*) as transition_count,
+                AVG(EXTRACT(EPOCH FROM (next_change.changed_at - sh.changed_at))/86400)::numeric(10,2) as avg_days_in_status
+            FROM status_history sh
+            JOIN placements p ON sh.placement_id = p.placement_id
+            JOIN campaigns c ON p.campaign_id = c.campaign_id
+            LEFT JOIN LATERAL (
+                SELECT changed_at 
+                FROM status_history sh2 
+                WHERE sh2.placement_id = sh.placement_id 
+                AND sh2.changed_at > sh.changed_at 
+                ORDER BY sh2.changed_at 
+                LIMIT 1
+            ) next_change ON true
+            WHERE {' AND '.join(base_conditions)}
+            AND sh.changed_at BETWEEN ${{len(params) + 1}} AND ${{len(params) + 2}}
+            GROUP BY sh.old_status, sh.new_status
+            ORDER BY transition_count DESC
+            """
+            
+            transitions_result = await conn.fetch(transitions_query, *history_params)
+            
+            # 4. Get average time in each status
+            time_in_status_query = f"""
+            WITH status_durations AS (
+                SELECT 
+                    sh.new_status as status,
+                    EXTRACT(EPOCH FROM (
+                        COALESCE(
+                            LEAD(sh.changed_at) OVER (PARTITION BY sh.placement_id ORDER BY sh.changed_at),
+                            NOW()
+                        ) - sh.changed_at
+                    ))/86400 as days_in_status
+                FROM status_history sh
+                JOIN placements p ON sh.placement_id = p.placement_id
+                JOIN campaigns c ON p.campaign_id = c.campaign_id
+                WHERE {' AND '.join(base_conditions)}
+                AND sh.changed_at BETWEEN ${{len(params) + 1}} AND ${{len(params) + 2}}
+            )
+            SELECT 
+                status,
+                COUNT(*) as occurrences,
+                AVG(days_in_status)::numeric(10,2) as avg_days,
+                MIN(days_in_status)::numeric(10,2) as min_days,
+                MAX(days_in_status)::numeric(10,2) as max_days,
+                PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY days_in_status)::numeric(10,2) as median_days
+            FROM status_durations
+            WHERE days_in_status IS NOT NULL
+            GROUP BY status
+            ORDER BY avg_days DESC
+            """
+            
+            time_in_status_result = await conn.fetch(time_in_status_query, *history_params)
+            
+            # 5. Get conversion funnel (typical status progression)
+            funnel_query = f"""
+            SELECT 
+                COUNT(DISTINCT CASE WHEN sh.new_status IN ('initial_contact', 'in_discussion') THEN p.placement_id END) as contacted,
+                COUNT(DISTINCT CASE WHEN sh.new_status IN ('confirmed', 'scheduling') THEN p.placement_id END) as confirmed,
+                COUNT(DISTINCT CASE WHEN sh.new_status IN ('scheduled', 'recording_booked') THEN p.placement_id END) as scheduled,
+                COUNT(DISTINCT CASE WHEN sh.new_status = 'recorded' THEN p.placement_id END) as recorded,
+                COUNT(DISTINCT CASE WHEN sh.new_status IN ('live', 'published') THEN p.placement_id END) as published,
+                COUNT(DISTINCT CASE WHEN sh.new_status = 'paid' THEN p.placement_id END) as paid
+            FROM status_history sh
+            JOIN placements p ON sh.placement_id = p.placement_id
+            JOIN campaigns c ON p.campaign_id = c.campaign_id
+            WHERE {' AND '.join(base_conditions)}
+            AND sh.changed_at BETWEEN ${{len(params) + 1}} AND ${{len(params) + 2}}
+            """
+            
+            funnel_result = await conn.fetchrow(funnel_query, *history_params)
+            
+        # Format results for response
+        # Group status history by period
+        status_by_period = {}
+        for row in status_history_result:
+            period_str = row['period'].strftime('%Y-%m-%d')
+            if period_str not in status_by_period:
+                status_by_period[period_str] = {
+                    'period': period_str,
+                    'total': row['period_total'],
+                    'statuses': {}
+                }
+            status_by_period[period_str]['statuses'][row['status']] = {
+                'count': row['count'],
+                'percentage': round((row['count'] / row['period_total'] * 100) if row['period_total'] > 0 else 0, 2)
+            }
+        
+        # Format transitions
+        transitions = []
+        for row in transitions_result:
+            transitions.append({
+                'from_status': row['old_status'] or 'new',
+                'to_status': row['new_status'],
+                'count': row['transition_count'],
+                'avg_days_in_from_status': float(row['avg_days_in_status']) if row['avg_days_in_status'] else None
+            })
+        
+        # Format time in status
+        status_durations = []
+        for row in time_in_status_result:
+            status_durations.append({
+                'status': row['status'],
+                'metrics': {
+                    'occurrences': row['occurrences'],
+                    'avg_days': float(row['avg_days']),
+                    'min_days': float(row['min_days']),
+                    'max_days': float(row['max_days']),
+                    'median_days': float(row['median_days'])
+                }
+            })
+        
+        # Format funnel
+        funnel = {
+            'contacted': funnel_result['contacted'] if funnel_result else 0,
+            'confirmed': funnel_result['confirmed'] if funnel_result else 0,
+            'scheduled': funnel_result['scheduled'] if funnel_result else 0,
+            'recorded': funnel_result['recorded'] if funnel_result else 0,
+            'published': funnel_result['published'] if funnel_result else 0,
+            'paid': funnel_result['paid'] if funnel_result else 0
+        }
+        
+        # Calculate conversion rates
+        if funnel['contacted'] > 0:
+            funnel['confirmation_rate'] = round((funnel['confirmed'] / funnel['contacted']) * 100, 2)
+            funnel['recording_rate'] = round((funnel['recorded'] / funnel['contacted']) * 100, 2)
+            funnel['publish_rate'] = round((funnel['published'] / funnel['contacted']) * 100, 2)
+        
+        return {
+            'period': period,
+            'date_range': {
+                'start': start_dt.isoformat(),
+                'end': end_dt.isoformat()
+            },
+            'current_status_distribution': [
+                {
+                    'status': row['status'],
+                    'count': row['count'],
+                    'percentage': float(row['percentage'])
+                }
+                for row in current_status_result
+            ],
+            'status_history_by_period': list(status_by_period.values()),
+            'status_transitions': transitions,
+            'time_in_status': status_durations,
+            'conversion_funnel': funnel
+        }
+        
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid date format: {str(e)}")
+    except Exception as e:
+        logger.exception(f"Error in get_placement_status_analytics: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @router.delete("/{placement_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete Placement")
 async def delete_placement_api(placement_id: int, user: dict = Depends(get_admin_user)): # Only Admin can delete
     """
