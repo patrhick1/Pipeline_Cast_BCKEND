@@ -392,6 +392,7 @@ async def get_inbox_threads(
     unread_only: bool = Query(False),
     starred_only: bool = Query(False),
     search_query: Optional[str] = Query(None),
+    pitch_id: Optional[int] = Query(None, description="Filter threads by pitch ID"),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
     current_user: dict = Depends(get_current_user)
@@ -461,6 +462,13 @@ async def get_inbox_threads(
                 (SELECT starred FROM email_messages 
                  WHERE thread_id = et.thread_id 
                  ORDER BY message_date DESC LIMIT 1) as starred,
+                -- Get body content from latest message
+                (SELECT body_text FROM email_messages 
+                 WHERE thread_id = et.thread_id 
+                 ORDER BY message_date DESC LIMIT 1) as body_text,
+                (SELECT body_html FROM email_messages 
+                 WHERE thread_id = et.thread_id 
+                 ORDER BY message_date DESC LIMIT 1) as body_html,
                 -- has_attachments field doesn't exist in email_threads, set false as default
                 false as has_attachments,
                 et.message_count,
@@ -507,6 +515,11 @@ async def get_inbox_threads(
         # Apply starred filter
         if starred_only:
             query += f" AND EXISTS (SELECT 1 FROM email_messages em WHERE em.thread_id = et.thread_id AND em.starred = true)"
+        
+        # Apply pitch_id filter
+        if pitch_id:
+            query += f" AND et.pitch_id = ${len(params) + 1}"
+            params.append(pitch_id)
             
         if search_query:
             query += f" AND (et.subject ILIKE ${len(params) + 1})"
@@ -541,6 +554,10 @@ async def get_inbox_threads(
         
         if starred_only:
             count_query += " AND EXISTS (SELECT 1 FROM email_messages em WHERE em.thread_id = et.thread_id AND em.starred = true)"
+        
+        if pitch_id:
+            count_query += f" AND et.pitch_id = ${len(count_params) + 1}"
+            count_params.append(pitch_id)
         
         if search_query:
             count_query += f" AND et.subject ILIKE ${len(count_params) + 1}"
