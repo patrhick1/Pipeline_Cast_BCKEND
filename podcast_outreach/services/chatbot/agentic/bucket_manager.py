@@ -178,9 +178,10 @@ class BucketManager:
                 logger.warning(f"Validation failed for {bucket_id}: {value}")
                 
                 # Check if this is a negative response for an optional field
-                if not bucket_def.required and classification.user_intent == 'provide_info':
+                # Remove the intent restriction - check for negative indicators regardless of intent
+                if not bucket_def.required:
                     # Check if user is saying they don't have this
-                    negative_indicators = ["don't have", "dont have", "do not have", "no ", "none", "not applicable", "n/a"]
+                    negative_indicators = ["don't have", "dont have", "do not have", "no ", "none", "not applicable", "n/a", "na", "no website", "i don't", "i dont"]
                     message_lower = user_message.lower()
                     if any(indicator in message_lower for indicator in negative_indicators):
                         logger.info(f"User indicated they don't have {bucket_id} - marking as skipped")

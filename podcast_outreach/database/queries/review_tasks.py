@@ -143,10 +143,10 @@ async def get_all_review_tasks_paginated(
         "rt.*",
         "c.campaign_name",
         "p.full_name AS client_name",
-        # Media name - from either pitch or match suggestion
         "COALESCE(m_pitch.name, m_match.name) AS media_name",
         # Pitch review fields
         "pg.draft_text",
+        "pg.parent_pitch_gen_id AS parent_pitch_gen_id",
         "pch.subject_line", 
         "pg.media_id AS pitch_media_id",
         # Match suggestion AI fields (for match_suggestion tasks)
@@ -164,23 +164,14 @@ async def get_all_review_tasks_paginated(
     joins = [
         "LEFT JOIN campaigns c ON rt.campaign_id = c.campaign_id",
         "LEFT JOIN people p ON c.person_id = p.person_id",
-        # Conditional joins for pitch_review related data
         "LEFT JOIN pitch_generations pg ON rt.task_type = 'pitch_review' AND rt.related_id = pg.pitch_gen_id",
         "LEFT JOIN pitches pch ON pg.pitch_gen_id = pch.pitch_gen_id",
         "LEFT JOIN media m_pitch ON pg.media_id = m_pitch.media_id",
-        # For pitch_review tasks, also find the related match suggestion
         "LEFT JOIN match_suggestions ms_pitch ON rt.task_type = 'pitch_review' AND pg.campaign_id = ms_pitch.campaign_id AND pg.media_id = ms_pitch.media_id",
-        # Conditional joins for match_suggestion related data
         "LEFT JOIN match_suggestions ms ON rt.task_type = 'match_suggestion' AND rt.related_id = ms.match_id",
         "LEFT JOIN media m_match ON ms.media_id = m_match.media_id"
     ]
     
-    # Note: If task_type is 'match_suggestion', media_name would come from a different join:
-    # LEFT JOIN match_suggestions ms ON rt.task_type = 'match_suggestion' AND rt.related_id = ms.match_id
-    # LEFT JOIN media m_match ON ms.media_id = m_match.media_id (and select m_match.name)
-    # For simplicity, this query prioritizes enrichment for 'pitch_review'. 
-    # A more complex query or separate functions might be needed for fully polymorphic enrichment.
-
     conditions = []
     params = []
     param_idx = 1
@@ -198,7 +189,7 @@ async def get_all_review_tasks_paginated(
         params.append(assigned_to_id)
         param_idx += 1
     if campaign_id:
-        conditions.append(f"rt.campaign_id = ${param_idx}") # campaign_id on review_tasks table
+        conditions.append(f"rt.campaign_id = ${param_idx}")
         params.append(campaign_id)
         param_idx += 1
 
@@ -217,10 +208,10 @@ async def get_all_review_tasks_paginated(
     count_query_string = f"""
     SELECT COUNT(rt.*) AS total
     FROM review_tasks rt
-    {' '.join(joins)}  -- Apply same joins for accurate count if filters span joined tables, though less critical for base count
+    {' '.join(joins)}
     WHERE {where_clause};
     """
-    params_for_count = params # Count query doesn't need limit/offset params
+    params_for_count = params
 
     pool = await get_db_pool()
     async with pool.acquire() as conn:
@@ -229,18 +220,16 @@ async def get_all_review_tasks_paginated(
             total_record = await conn.fetchrow(count_query_string, *params_for_count)
             total = total_record['total'] if total_record else 0
             
-            # Adapt the returned dictionary to include appropriate IDs and media_id for different task types
             results = []
             for row in rows:
                 r = dict(row)
                 if r.get('task_type') == 'pitch_review':
                     r['pitch_gen_id'] = r.get('related_id')
                     r['media_id'] = r.get('pitch_media_id')
-                    # For pitch_review, get the match_id from the joined match_suggestions table
                     r['match_id'] = r.get('pitch_match_id')
+                    r['parent_pitch_gen_id'] = r.get('parent_pitch_gen_id')
                 elif r.get('task_type') == 'match_suggestion':
                     r['media_id'] = r.get('match_media_id')
-                    # The match_id and AI fields are already included from the SELECT clause
                 results.append(r)
             return results, total
         except Exception as e:

@@ -33,6 +33,7 @@ from podcast_outreach.database.queries import pitch_generations as pitch_gen_que
 from podcast_outreach.database.queries import pitches as pitch_queries
 from podcast_outreach.database.queries import review_tasks as review_task_queries
 from podcast_outreach.database.queries import pitch_templates as pitch_template_queries
+from podcast_outreach.database.queries import media_kits as media_kit_queries
 # Google Docs integration no longer needed - content now stored directly in database
 # from podcast_outreach.integrations import google_docs as google_docs_integration
 from podcast_outreach.services.ai.tracker import tracker as ai_tracker
@@ -246,10 +247,10 @@ class EnhancedPitchGeneratorService:
         if campaign_keywords:
             for episode in episodes:
                 episode_content = " ".join([
-                    episode.get('ai_episode_summary', ''),
-                    episode.get('episode_summary', ''),
-                    episode.get('transcript', ''),
-                    episode.get('title', '')
+                    episode.get('ai_episode_summary') or '',
+                    episode.get('episode_summary') or '',
+                    episode.get('transcript') or '',
+                    episode.get('title') or ''
                 ]).lower()
                 
                 if episode_content:
@@ -287,7 +288,8 @@ class EnhancedPitchGeneratorService:
         media_data: Dict[str, Any],
         episode_data: Dict[str, Any],
         pitch_template_id_str: str,
-        media_kit_content: Optional[str] = None
+        media_kit_data: Optional[Dict[str, Any]] = None,
+        match_id: Optional[int] = None  # NEW: To fetch context for follow-ups
     ) -> Tuple[Optional[str], Optional[str], Dict[str, int], float]:
         """
         Generates a pitch email and subject line using an LLM and a specified template.
@@ -337,6 +339,20 @@ class EnhancedPitchGeneratorService:
             episode_data,
             media_data
         )
+
+        # --- NEW: Build Previous Context for follow-ups ---
+        previous_context_str = "No previous contact with this podcast host."
+        if match_id:
+            previous_pitches = await pitch_gen_queries.get_pitch_generations_by_match(match_id)
+            if previous_pitches:
+                context_parts = []
+                for i, pitch in enumerate(previous_pitches):
+                    pitch_text = pitch.get('final_text') or pitch.get('draft_text', '')
+                    summary = ' '.join(pitch_text.split()[:30]) + '...'
+                    context_parts.append(f"Summary of Previous Pitch #{i+1}: {summary}")
+                
+                if context_parts:
+                    previous_context_str = "\n".join(context_parts)
         
         # Prepare comprehensive inputs
         inputs = {
@@ -358,18 +374,19 @@ class EnhancedPitchGeneratorService:
             
             # Pitch Details
             "specific_pitch_angle": matched_angle,
-            "link_to_client_media_kit": "Media kit content included below",  # No longer a URL
-            "media_kit_highlights": media_kit_content or "Available upon request",
+            "link_to_client_media_kit": f'{os.environ.get("FRONTEND_URL", "https://app.podcastguestlaunch.com").rstrip("/")}/media-kit/{media_kit_data.get("slug")}' if media_kit_data and media_kit_data.get("slug") else "Media kit available upon request.",
+            "media_kit_highlights": media_kit_data.get('key_achievements', "Available upon request") if media_kit_data else "Available upon request",
+            "full_bio_content": media_kit_data.get('full_bio_content', "") if media_kit_data else "",
             
             # Context Awareness
-            "previous_context": "No previous contact with this podcast host.",
+            "previous_context": previous_context_str,
             "context_guidelines": "This is the first contact with this podcast host. Use a warm, professional introduction.",
             
             # Legacy compatibility
             "pitch_topics": campaign_angles,
-            "media_kit_content": media_kit_content or "Available upon request",
+            "media_kit_content": media_kit_data.get('full_bio_content', "") if media_kit_data else "",
             "client_bio": campaign_bio_content or '',
-            "ai_summary": episode_data.get('ai_episode_summary') or '',
+            "ai_summary": episode_data.get('ai_summary') or '',
             "guest_name": episode_data.get('guest_names', '')
         }
 
@@ -433,7 +450,7 @@ class EnhancedPitchGeneratorService:
                 "ai_summary_of_best_episode": episode_data.get('ai_episode_summary') or '',
                 "guest_name": episode_data.get('guest_names', ''),
                 "client_name": campaign_data.get('campaign_name', 'a relevant guest'),
-                "ai_summary": episode_data.get('ai_episode_summary') or ''
+                "ai_summary": episode_data.get('ai_summary') or ''
             }
             
             subject_system_message = "Generate a clear, engaging email subject line based on the template. Return ONLY the subject line text, nothing else."
@@ -472,7 +489,7 @@ class EnhancedPitchGeneratorService:
                 logger.error(f"Error generating subject line for {media_data.get('name')}: {e}", exc_info=True)
                 generated_subject_line = f"Guest opportunity for {media_data.get('name', 'your podcast')} - {campaign_data.get('campaign_name', 'Expert Guest')}"
         else:
-            logger.warning("Subject line template not found. Using default subject line.")
+            logger.info("Subject line template not found. Using default subject line.")
             generated_subject_line = f"Guest opportunity for {media_data.get('name', 'your podcast')} - {campaign_data.get('campaign_name', 'Expert Guest')}"
 
         execution_time = time.time() - start_time
@@ -516,6 +533,7 @@ class EnhancedPitchGeneratorService:
             # Fetch campaign and media data
             campaign_data = await campaign_queries.get_campaign_by_id(campaign_id)
             media_data = await media_queries.get_media_by_id_from_db(media_id)
+            media_kit_data = await media_kit_queries.get_media_kit_by_campaign_id_from_db(campaign_id)
 
             if not campaign_data or not media_data:
                 result["message"] = "Campaign or Media data not found for the match."
@@ -538,7 +556,7 @@ class EnhancedPitchGeneratorService:
 
             # Generate pitch
             email_body, subject_line, token_usage, exec_time = await self.generate_pitch_from_template(
-                campaign_data, media_data, best_episode_data, pitch_template_id, media_kit_content
+                campaign_data, media_data, best_episode_data, pitch_template_id, media_kit_data, match_id=match_id
             )
 
             if not email_body or not subject_line:

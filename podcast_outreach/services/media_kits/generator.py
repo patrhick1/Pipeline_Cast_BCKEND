@@ -878,6 +878,15 @@ Provide *only* the final, professional social proof section content below, with 
             logger.info("No bio content available in database")
             gdoc_bio_content_str = None
         
+        # Angles content is now stored directly in the database
+        campaign_angles_content = campaign.get("campaign_angles", "")
+        if campaign_angles_content:
+            logger.info(f"Using angles content from database (length: {len(campaign_angles_content)})")
+            gdoc_angles_content_str = campaign_angles_content
+        else:
+            logger.info("No angles content available in database")
+            gdoc_angles_content_str = None
+        
         # Generate all sections using LLM or GDoc content
         try:
             # Generate keywords (20 from questionnaire)

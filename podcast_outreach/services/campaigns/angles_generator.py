@@ -524,28 +524,10 @@ Additional Context:
 - Key Expertise: {', '.join(extracted_data['expertise_topics']) if isinstance(extracted_data['expertise_topics'], list) else extracted_data['expertise_topics']}
 """
 
-            # 4. Create Google Docs for Bio and Angles
-            logger.info(f"Creating Google Docs for '{campaign_name}'...")
-            await asyncio.sleep(1.0) # Small delay
-            bio_gdoc_title = f"{extracted_data['full_name']} - Professional Bio"
-            bio_gdoc_link = await self._run_in_executor(self.google_docs_service.create_document, bio_gdoc_title, formatted_bio_content)
-            if bio_gdoc_link:
-                    bio_gdoc_id = extract_document_id(bio_gdoc_link)
-                    await self._run_in_executor(self.google_docs_service.share_document, bio_gdoc_id) # Share it
-                    logger.info(f"Bio GDoc created and shared: {bio_gdoc_link}")
-            else:
-                logger.error(f"Failed to create Bio GDoc for {campaign_name}")
-                # Handle GDoc creation failure - perhaps proceed without link or log error
-
-            await asyncio.sleep(1.5) # Small delay
-            angles_gdoc_title = f"{extracted_data['full_name']} - Podcast Angles"
-            angles_gdoc_link = await self._run_in_executor(self.google_docs_service.create_document, angles_gdoc_title, formatted_angles_content)
-            if angles_gdoc_link:
-                angles_gdoc_id = extract_document_id(angles_gdoc_link)
-                await self._run_in_executor(self.google_docs_service.share_document, angles_gdoc_id) # Share it
-                logger.info(f"Angles GDoc created and shared: {angles_gdoc_link}")
-            else:
-                logger.error(f"Failed to create Angles GDoc for {campaign_name}")
+            # 4. Google Docs creation removed - content now stored directly in database
+            logger.info(f"Storing bio and angles content directly in database for '{campaign_name}'...")
+            # The bio_gdoc_link and angles_gdoc_link are no longer needed
+            # Content is stored directly in the database in step 6 below
 
             # 5. Generate Keywords based on actual content
             logger.info(f"Generating keywords for '{campaign_name}'...")

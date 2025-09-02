@@ -632,7 +632,7 @@ def create_pitch_templates_table(conn):
     CREATE TABLE pitch_templates (
         template_id TEXT PRIMARY KEY,
         media_type VARCHAR(100),
-        template_type VARCHAR(50) DEFAULT 'initial',
+        template_type VARCHAR(50),
         target_media_type VARCHAR(100),
         language_code VARCHAR(10),
         tone VARCHAR(100),
@@ -640,7 +640,7 @@ def create_pitch_templates_table(conn):
         created_by TEXT,
         created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
-    COMMENT ON COLUMN pitch_templates.template_type IS 'Defines the purpose of the template (e.g., initial pitch, follow-up, closing, etc.)';
+    COMMENT ON COLUMN pitch_templates.template_type IS 'Defines the purpose of the template (e.g., AI Prompt, Pitch Template)';
     """
     execute_sql(conn, sql_statement)
     print("Table PITCH_TEMPLATES created/ensured.")

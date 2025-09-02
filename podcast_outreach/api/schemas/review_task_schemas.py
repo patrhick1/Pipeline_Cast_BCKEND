@@ -33,6 +33,7 @@ class ReviewTaskResponse(ReviewTaskBase):
     client_name: Optional[str] = None
     # Fields from pitch_generations itself if useful
     pitch_gen_id: Optional[int] = None # This is same as related_id for pitch_review
+    parent_pitch_gen_id: Optional[int] = None # ID of the initial pitch if this is a follow-up
     media_id: Optional[int] = None
     
     # AI Context Fields (for match_suggestion tasks)
