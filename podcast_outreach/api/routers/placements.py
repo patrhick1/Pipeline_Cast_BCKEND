@@ -528,7 +528,7 @@ async def get_placement_status_analytics(
                 JOIN placements p ON sh.placement_id = p.placement_id
                 JOIN campaigns c ON p.campaign_id = c.campaign_id
                 WHERE {' AND '.join(base_conditions)}
-                AND sh.changed_at BETWEEN ${{len(params) + 1}} AND ${{len(params) + 2}}
+                AND sh.changed_at BETWEEN ${len(params) + 1} AND ${len(params) + 2}
                 GROUP BY period, sh.new_status
             )
             SELECT 
@@ -562,7 +562,7 @@ async def get_placement_status_analytics(
                 LIMIT 1
             ) next_change ON true
             WHERE {' AND '.join(base_conditions)}
-            AND sh.changed_at BETWEEN ${{len(params) + 1}} AND ${{len(params) + 2}}
+            AND sh.changed_at BETWEEN ${len(params) + 1} AND ${len(params) + 2}
             GROUP BY sh.old_status, sh.new_status
             ORDER BY transition_count DESC
             """
@@ -584,7 +584,7 @@ async def get_placement_status_analytics(
                 JOIN placements p ON sh.placement_id = p.placement_id
                 JOIN campaigns c ON p.campaign_id = c.campaign_id
                 WHERE {' AND '.join(base_conditions)}
-                AND sh.changed_at BETWEEN ${{len(params) + 1}} AND ${{len(params) + 2}}
+                AND sh.changed_at BETWEEN ${len(params) + 1} AND ${len(params) + 2}
             )
             SELECT 
                 status,
@@ -614,7 +614,7 @@ async def get_placement_status_analytics(
             JOIN placements p ON sh.placement_id = p.placement_id
             JOIN campaigns c ON p.campaign_id = c.campaign_id
             WHERE {' AND '.join(base_conditions)}
-            AND sh.changed_at BETWEEN ${{len(params) + 1}} AND ${{len(params) + 2}}
+            AND sh.changed_at BETWEEN ${len(params) + 1} AND ${len(params) + 2}
             """
             
             funnel_result = await conn.fetchrow(funnel_query, *history_params)
