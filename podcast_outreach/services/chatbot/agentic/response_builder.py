@@ -55,7 +55,7 @@ class ResponseBuilder:
 
             response = await self.gemini_service.create_message(
                 prompt=prompt,
-                model="gemini-2.5-pro",
+                model="gemini-2.0-flash",
                 workflow="chatbot_quick_replies"
             )
 

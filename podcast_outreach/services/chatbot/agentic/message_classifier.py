@@ -28,7 +28,7 @@ class MessageClassifier:
     
     def __init__(self, gemini_service: Optional[GeminiService] = None):
         self.gemini_service = gemini_service or GeminiService()
-        self.model_name = "gemini-2.5-pro"
+        self.model_name = "gemini-2.0-flash"
         
         # Entity extractors for objective patterns (emails, URLs, etc)
         # These are kept because they extract specific formatted data
