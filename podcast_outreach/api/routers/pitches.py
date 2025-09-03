@@ -118,12 +118,12 @@ async def validate_match_ownership(match_id: int, user: dict) -> bool:
     
     return await validate_campaign_ownership(match.get("campaign_id"), user)
 
-@router.get("/email-templates", response_model=List[EmailTemplateInfo], summary="Get Available Email Templates")
+@router.get("/templates", response_model=List[EmailTemplateInfo], summary="Get Available Email Templates")
 async def get_email_templates(
     user: dict = Depends(get_current_user)
 ):
     """
-    Get list of available email templates for manual pitch creation.
+    Get list of available email templates for manual pitch creation.  
     Available to all users (free and paid).
     Returns templates sorted by recommended usage order.
     """
@@ -139,7 +139,7 @@ async def get_email_templates(
             detail=f"Failed to fetch email templates: {str(e)}"
         )
 
-@router.post("/preview-template", response_model=TemplatePreviewResponse, summary="Preview Email Template")
+@router.post("/templates/preview", response_model=TemplatePreviewResponse, summary="Preview Email Template")
 async def preview_email_template(
     request: TemplatePreviewRequest,
     user: dict = Depends(get_current_user)

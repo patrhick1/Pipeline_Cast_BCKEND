@@ -16,6 +16,7 @@ from podcast_outreach.database.queries import media as media_queries
 from podcast_outreach.database.queries import episodes as episode_queries
 from podcast_outreach.database.queries import match_suggestions as match_queries
 from podcast_outreach.database.queries import people as people_queries
+from podcast_outreach.database.queries import media_kits as media_kits_queries
 
 logger = logging.getLogger(__name__)
 
@@ -58,11 +59,42 @@ class MailMergeService:
             # Get campaign data
             campaign = await campaign_queries.get_campaign_by_id(campaign_id)
             if campaign:
-                merge_data['client_name'] = campaign.get('campaign_name', '')
-                merge_data['client_bio'] = campaign.get('campaign_bio', '')
-                merge_data['client_bio_short'] = (campaign.get('campaign_bio', '')[:150] + '...') if len(campaign.get('campaign_bio', '')) > 150 else campaign.get('campaign_bio', '')
-                merge_data['campaign_angles'] = campaign.get('campaign_angles', '')
                 merge_data['goal_note'] = campaign.get('goal_note', '')
+                
+                # Get client's actual name from people table
+                person_id = campaign.get('person_id')
+                if person_id:
+                    person = await people_queries.get_person_by_id_from_db(person_id)
+                    if person:
+                        merge_data['client_name'] = person.get('full_name', campaign.get('campaign_name', ''))
+                else:
+                    merge_data['client_name'] = campaign.get('campaign_name', '')
+                
+                # Get media kit data for better bio and angles
+                media_kit = await media_kits_queries.get_media_kit_by_campaign_id_from_db(campaign_id)
+                if media_kit:
+                    # Use introduction from media kit for client bio
+                    merge_data['client_bio'] = media_kit.get('introduction', campaign.get('campaign_bio', ''))
+                    merge_data['client_bio_short'] = (media_kit.get('introduction', campaign.get('campaign_bio', ''))[:150] + '...') if len(media_kit.get('introduction', campaign.get('campaign_bio', ''))) > 150 else media_kit.get('introduction', campaign.get('campaign_bio', ''))
+                    
+                    # Get talking points for angles
+                    talking_points = media_kit.get('talking_points', [])
+                    if talking_points and isinstance(talking_points, list) and len(talking_points) > 0:
+                        # Format talking points as angles
+                        angles_list = []
+                        for point in talking_points[:3]:  # Get up to 3 talking points
+                            if isinstance(point, dict):
+                                title = point.get('title', '')
+                                if title:
+                                    angles_list.append(title)
+                        merge_data['campaign_angles'] = ' • '.join(angles_list) if angles_list else campaign.get('campaign_angles', '')
+                    else:
+                        merge_data['campaign_angles'] = campaign.get('campaign_angles', '')
+                else:
+                    # Fallback to campaign data if no media kit
+                    merge_data['client_bio'] = campaign.get('campaign_bio', '')
+                    merge_data['client_bio_short'] = (campaign.get('campaign_bio', '')[:150] + '...') if len(campaign.get('campaign_bio', '')) > 150 else campaign.get('campaign_bio', '')
+                    merge_data['campaign_angles'] = campaign.get('campaign_angles', '')
                 
                 # Format keywords as comma-separated
                 keywords = campaign.get('campaign_keywords', [])
@@ -90,11 +122,11 @@ class MailMergeService:
                 if host_names and len(host_names) > 0:
                     merge_data['host_name'] = host_names[0]
                 else:
-                    # Fallback to podcast name or "there"
-                    merge_data['host_name'] = media.get('name', 'there')
+                    # If no host name, use generic greeting
+                    merge_data['host_name'] = 'there'
             
             # Get most recent episode for this media
-            episodes = await episode_queries.get_episodes_for_media(media_id, limit=1)
+            episodes = await episode_queries.get_episodes_for_media_paginated(media_id, offset=0, limit=1)
             if episodes and len(episodes) > 0:
                 episode = episodes[0]
                 merge_data['episode_title'] = episode.get('title', '')
@@ -134,7 +166,7 @@ class MailMergeService:
             
             # Get user (sender) data
             if user.get('person_id'):
-                person = await people_queries.get_person_by_id(user['person_id'])
+                person = await people_queries.get_person_by_id_from_db(user['person_id'])
                 if person:
                     merge_data['client_email'] = person.get('email', '')
             
