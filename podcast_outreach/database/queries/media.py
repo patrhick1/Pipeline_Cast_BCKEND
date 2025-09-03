@@ -64,6 +64,7 @@ async def get_media_by_rss_url_from_db(rss_url: str, pool: Optional[asyncpg.Pool
             raise
 
 async def get_all_media_from_db(skip: int = 0, limit: int = 100) -> List[Dict[str, Any]]:
+    # Always use a limit to prevent performance issues
     query = "SELECT * FROM media ORDER BY created_at DESC OFFSET $1 LIMIT $2;"
     pool = await get_db_pool()
     async with pool.acquire() as conn:
@@ -72,6 +73,58 @@ async def get_all_media_from_db(skip: int = 0, limit: int = 100) -> List[Dict[st
             return [dict(row) for row in rows]
         except Exception as e:
             logger.exception(f"Error fetching all media: {e}")
+            raise
+
+async def search_media_by_name(search_term: str, skip: int = 0, limit: int = 100) -> List[Dict[str, Any]]:
+    """
+    Search media by name or ID using case-insensitive partial matching.
+    Prioritizes exact ID matches first.
+    """
+    pool = await get_db_pool()
+    
+    # Check if search term is a number (potential ID search)
+    if search_term.isdigit():
+        media_id = int(search_term)
+        
+        # First, try to find exact ID match
+        exact_query = "SELECT * FROM media WHERE media_id = $1;"
+        async with pool.acquire() as conn:
+            try:
+                row = await conn.fetchrow(exact_query, media_id)
+                if row:
+                    # If exact match found, return it
+                    return [dict(row)]
+            except Exception:
+                pass  # Continue to fuzzy search if exact match fails
+        
+        # If no exact match, do fuzzy search including the number in name
+        query = """
+            SELECT * FROM media 
+            WHERE media_id = $1 OR LOWER(name) LIKE LOWER($2) OR LOWER(title) LIKE LOWER($2)
+            ORDER BY 
+                CASE WHEN media_id = $1 THEN 0 ELSE 1 END,
+                created_at DESC 
+            OFFSET $3 LIMIT $4;
+        """
+        search_pattern = f"%{search_term}%"
+        params = [media_id, search_pattern, skip, limit]
+    else:
+        # Text search - search in both name and title fields
+        query = """
+            SELECT * FROM media 
+            WHERE LOWER(name) LIKE LOWER($1) OR LOWER(title) LIKE LOWER($1)
+            ORDER BY created_at DESC 
+            OFFSET $2 LIMIT $3;
+        """
+        search_pattern = f"%{search_term}%"
+        params = [search_pattern, skip, limit]
+    
+    async with pool.acquire() as conn:
+        try:
+            rows = await conn.fetch(query, *params)
+            return [dict(row) for row in rows]
+        except Exception as e:
+            logger.exception(f"Error searching media: {e}")
             raise
 
 async def delete_media_from_db(media_id: int) -> bool:
@@ -514,11 +567,11 @@ async def update_media_with_confidence_check(media_id: int, update_fields: Dict[
         logger.warning(f"Media {media_id} not found for confidence-based update")
         return None
     
-    # Fields that have confidence tracking
+    # Fields that have confidence tracking with both source and confidence columns
+    # Note: host_names is handled separately since it doesn't have a source column
     confidence_fields = {
         'website': ('website_source', 'website_confidence'),
         'contact_email': ('contact_email_source', 'contact_email_confidence'),
-        # host_names uses different JSONB columns for tracking
     }
     
     filtered_updates = {}
@@ -546,7 +599,9 @@ async def update_media_with_confidence_check(media_id: int, update_fields: Dict[
             
             if should_update:
                 filtered_updates[field] = value
-                # Update JSONB tracking fields for host_names
+                # Update confidence field and JSONB tracking fields for host_names
+                # Note: There's no host_names_source column, only host_names_confidence
+                confidence_updates['host_names_confidence'] = confidence
                 if value:  # If host_names are provided
                     from datetime import datetime, timezone
                     sources = [source for _ in value]

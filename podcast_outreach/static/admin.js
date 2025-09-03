@@ -76,17 +76,19 @@ async function loadMediaManagement() {
     showLoading();
     
     try {
-        const data = await apiCall('/media?limit=1000');
+        // Load with a reasonable limit for performance (5000 for admins)
+        const data = await apiCall('/media?limit=5000');
         currentData = data;
         currentEditType = 'media';
         
         const content = `
             <div class="data-table-container">
                 <div class="table-header">
-                    <h2 class="table-title">Media Management</h2>
+                    <h2 class="table-title">Media Management (${data.length} records loaded)</h2>
                     <div class="table-controls">
                         <div class="search-box">
-                            <input type="text" placeholder="Search media..." onkeyup="searchTable(this.value)">
+                            <input type="text" id="mediaSearchInput" placeholder="Search by name or ID..." onkeyup="searchTable(this.value)">
+                            <button onclick="serverSearch()" class="btn btn-sm">Server Search</button>
                         </div>
                         <select class="filter-select" onchange="filterByConfidence(this.value)">
                             <option value="">All Confidence Levels</option>
@@ -466,6 +468,58 @@ function searchTable(term) {
     updatePagination(filtered.length);
 }
 
+// Server-side search for media
+async function serverSearch() {
+    const searchInput = document.getElementById('mediaSearchInput');
+    const searchTerm = searchInput.value.trim();
+    
+    if (!searchTerm) {
+        showToast('Please enter a search term (name or ID)', 'warning');
+        return;
+    }
+    
+    showLoading();
+    try {
+        const data = await apiCall(`/media?search=${encodeURIComponent(searchTerm)}&limit=100`);
+        currentData = data;
+        
+        if (data.length === 0) {
+            showToast('No media found matching your search', 'info');
+        } else {
+            // Check if we found exact ID match
+            let message = `Found ${data.length} matching record${data.length !== 1 ? 's' : ''}`;
+            if (searchTerm.match(/^\d+$/) && data.length > 0) {
+                const exactMatch = data.find(m => m.media_id == searchTerm);
+                if (exactMatch) {
+                    message = `Found media ID ${searchTerm}: "${exactMatch.name || exactMatch.title || 'Unnamed'}"`;
+                    // Move exact match to the top of results
+                    const index = data.indexOf(exactMatch);
+                    if (index > 0) {
+                        data.splice(index, 1);
+                        data.unshift(exactMatch);
+                        currentData = data;
+                    }
+                }
+            }
+            showToast(message, 'success');
+        }
+        
+        // Update the table with search results
+        const tbody = document.getElementById('tableBody');
+        tbody.innerHTML = renderMediaRows(data);
+        updatePagination(data.length);
+        
+        // Update the title to show search results
+        const searchInfo = searchTerm.match(/^\d+$/) ? `ID: ${searchTerm}` : `"${searchTerm}"`;
+        document.querySelector('.table-title').textContent = `Media Search Results for ${searchInfo} (${data.length} records)`;
+    } catch (error) {
+        console.error('Server search error:', error);
+        showToast('Error performing search', 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
 // Filter functions
 function filterByConfidence(level) {
     let filtered = currentData;
@@ -550,16 +604,17 @@ async function editMedia(mediaId) {
             <input type="text" id="edit_name" value="${escapeHtml(media.name || '')}">
         </div>
         <div class="form-group">
+            <label>Title</label>
+            <input type="text" id="edit_title" value="${escapeHtml(media.title || '')}">
+        </div>
+        <div class="form-group">
             <label>Description</label>
-            <textarea id="edit_description">${escapeHtml(media.description || '')}</textarea>
+            <textarea id="edit_description" rows="5">${escapeHtml(media.description || '')}</textarea>
         </div>
         <div class="form-group">
             <label>Host Names (comma-separated)</label>
             <input type="text" id="edit_host_names" value="${media.host_names ? media.host_names.join(', ') : ''}">
-        </div>
-        <div class="form-group">
-            <label>Host Names Confidence (0-1)</label>
-            <input type="number" id="edit_host_names_confidence" min="0" max="1" step="0.1" value="${media.host_names_confidence || ''}">
+            <small class="form-text text-muted">Manual edits automatically set confidence to 1.0 (highest)</small>
         </div>
         <div class="form-group">
             <label>Contact Email</label>
@@ -573,17 +628,37 @@ async function editMedia(mediaId) {
             <label>RSS URL</label>
             <input type="url" id="edit_rss_url" value="${escapeHtml(media.rss_url || '')}">
         </div>
+        <div class="form-group">
+            <label>Category</label>
+            <input type="text" id="edit_category" value="${escapeHtml(media.category || '')}">
+        </div>
+        <div class="form-group">
+            <label>Language</label>
+            <input type="text" id="edit_language" value="${escapeHtml(media.language || '')}">
+        </div>
+        <div class="form-group">
+            <label>iTunes ID</label>
+            <input type="text" id="edit_itunes_id" value="${escapeHtml(media.itunes_id || '')}">
+        </div>
+        <div class="form-group">
+            <label>Spotify ID</label>
+            <input type="text" id="edit_podcast_spotify_id" value="${escapeHtml(media.podcast_spotify_id || '')}">
+        </div>
     `;
     
     showModal('Edit Media', fields, async () => {
         const updateData = {
-            name: document.getElementById('edit_name').value,
-            description: document.getElementById('edit_description').value,
+            name: document.getElementById('edit_name').value || null,
+            title: document.getElementById('edit_title').value || null,
+            description: document.getElementById('edit_description').value || null,
             host_names: document.getElementById('edit_host_names').value.split(',').map(s => s.trim()).filter(s => s),
-            host_names_confidence: parseFloat(document.getElementById('edit_host_names_confidence').value) || null,
             contact_email: document.getElementById('edit_contact_email').value || null,
             website: document.getElementById('edit_website').value || null,
-            rss_url: document.getElementById('edit_rss_url').value || null
+            rss_url: document.getElementById('edit_rss_url').value || null,
+            category: document.getElementById('edit_category').value || null,
+            language: document.getElementById('edit_language').value || null,
+            itunes_id: document.getElementById('edit_itunes_id').value || null,
+            podcast_spotify_id: document.getElementById('edit_podcast_spotify_id').value || null
         };
         
         await updateMedia(mediaId, updateData);

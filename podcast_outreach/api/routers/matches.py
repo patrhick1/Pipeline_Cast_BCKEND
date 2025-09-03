@@ -266,7 +266,7 @@ async def list_all_match_suggestions_api(
     status: Optional[str] = Query(None, description="Filter by status (e.g., pending, approved, rejected)"),
     campaign_id: Optional[uuid.UUID] = Query(None, description="Filter by campaign ID"),
     skip: int = Query(0, ge=0),
-    limit: int = Query(100, ge=1, le=200),
+    limit: int = Query(100, ge=1, le=10000),
     user: dict = Depends(get_current_user) # Staff or Admin access
 ):
     """Lists all match suggestions with optional filters and enrichment."""

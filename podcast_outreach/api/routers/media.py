@@ -49,12 +49,33 @@ async def create_media_api(media: MediaCreate, user: dict = Depends(get_admin_us
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 @router.get("/", response_model=List[MediaInDB], summary="List All Media (Podcasts)")
-async def list_media_api(skip: int = 0, limit: int = 100, user: dict = Depends(get_current_user)):
+async def list_media_api(
+    skip: int = 0, 
+    limit: int = None, 
+    search: str = None,
+    user: dict = Depends(get_current_user)
+):
     """
-    Lists all media (podcast) records with pagination. Staff or Admin access required.
+    Lists all media (podcast) records with pagination and optional search.
+    Staff or Admin access required.
+    For admin users, default limit is 5000 to prevent performance issues.
+    Use search parameter for filtering by name.
     """
     try:
-        media_from_db = await media_queries.get_all_media_from_db(skip=skip, limit=limit)
+        # Set reasonable defaults to prevent performance issues
+        if limit is None:
+            # Even for admins, set a reasonable default limit
+            limit = 5000 if user.get("role") == "admin" else 100
+        elif limit > 10000:
+            # Cap the maximum to prevent abuse
+            limit = 10000
+            
+        if search:
+            # If search term provided, use search query
+            media_from_db = await media_queries.search_media_by_name(search_term=search, skip=skip, limit=limit)
+        else:
+            media_from_db = await media_queries.get_all_media_from_db(skip=skip, limit=limit)
+            
         return [MediaInDB(**m) for m in media_from_db]
     except Exception as e:
         logger.exception(f"Error in list_media_api: {e}")
