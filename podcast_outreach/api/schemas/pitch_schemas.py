@@ -29,8 +29,9 @@ class PitchGenerationRequest(BaseModel):
 class ManualPitchCreateRequest(BaseModel):
     """Request model for creating a manual pitch without AI generation"""
     match_id: int = Field(..., description="The ID of the approved match suggestion")
-    subject_line: str = Field(..., min_length=1, max_length=200, description="Email subject line")
-    body_text: str = Field(..., min_length=10, description="Email body content")
+    subject_line: Optional[str] = Field(None, min_length=1, max_length=200, description="Email subject line (required if not using template)")
+    body_text: Optional[str] = Field(None, min_length=10, description="Email body content (required if not using template)")
+    template_id: Optional[str] = Field(None, description="Email template ID to use for mail merge (for free users)")
     recipient_email: Optional[str] = Field(None, description="Override recipient email (defaults to media contact_email)")
     pitch_type: str = Field("initial", description="Type of pitch: initial, follow_up_1, follow_up_2, follow_up_3, or custom")
     parent_pitch_gen_id: Optional[int] = Field(None, description="ID of parent pitch for follow-ups")
@@ -102,6 +103,27 @@ class PitchGenerationInDB(BaseModel):
 
     class Config:
         from_attributes = True
+
+class EmailTemplateInfo(BaseModel):
+    """Information about an available email template"""
+    template_id: str
+    display_name: str
+    description: str
+    use_case: str
+    tone: str
+    preview: str
+    sort_order: int
+
+class TemplatePreviewRequest(BaseModel):
+    """Request to preview a template with actual data"""
+    match_id: int = Field(..., description="Match ID to use for data")
+    template_id: str = Field(..., description="Template ID to preview")
+
+class TemplatePreviewResponse(BaseModel):
+    """Response with merged template preview"""
+    subject: str
+    body: str
+    template_used: str
 
 class FollowUpPitchRequest(BaseModel):
     """Request model for generating a follow-up pitch"""

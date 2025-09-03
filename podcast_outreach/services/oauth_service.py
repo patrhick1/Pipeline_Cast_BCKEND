@@ -226,8 +226,26 @@ class OAuthService:
         if existing_by_email:
             # Email exists but no OAuth link
             if existing_by_email.get("oauth_provider"):
-                # Already linked to different provider
-                raise ValueError(f"This email is already associated with {existing_by_email['oauth_provider']} login")
+                # Check if it's the same provider and provider_id
+                if (existing_by_email.get("oauth_provider") == provider and 
+                    existing_by_email.get("oauth_provider_id") == user_info["provider_id"]):
+                    # Same OAuth account trying to login again - update tokens and continue
+                    await self._update_oauth_login(
+                        person_id=existing_by_email["person_id"],
+                        provider=provider,
+                        access_token=access_token,
+                        refresh_token=refresh_token,
+                        token_expires_at=token_expires_at
+                    )
+                    
+                    return {
+                        "person": existing_by_email,
+                        "is_new_user": False,
+                        "linked_account": False
+                    }
+                else:
+                    # Already linked to different provider
+                    raise ValueError(f"This email is already associated with {existing_by_email['oauth_provider']} login")
             
             # Auto-link OAuth to existing email account
             await self._link_oauth_to_account(

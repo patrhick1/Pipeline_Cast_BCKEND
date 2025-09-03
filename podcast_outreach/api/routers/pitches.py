@@ -13,7 +13,10 @@ from ..schemas.pitch_schemas import (
     PitchGenerationInDB, 
     PitchGenerationContentUpdate,
     ManualPitchCreateRequest,
-    FollowUpPitchRequest
+    FollowUpPitchRequest,
+    EmailTemplateInfo,
+    TemplatePreviewRequest,
+    TemplatePreviewResponse
 )
 
 # Import services
@@ -114,6 +117,64 @@ async def validate_match_ownership(match_id: int, user: dict) -> bool:
         return False
     
     return await validate_campaign_ownership(match.get("campaign_id"), user)
+
+@router.get("/email-templates", response_model=List[EmailTemplateInfo], summary="Get Available Email Templates")
+async def get_email_templates(
+    user: dict = Depends(get_current_user)
+):
+    """
+    Get list of available email templates for manual pitch creation.
+    Available to all users (free and paid).
+    Returns templates sorted by recommended usage order.
+    """
+    from podcast_outreach.services.pitches.mail_merge import mail_merge_service
+    
+    try:
+        templates = await mail_merge_service.get_available_templates(target_media_type='podcast')
+        return templates
+    except Exception as e:
+        logger.error(f"Error fetching email templates: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to fetch email templates: {str(e)}"
+        )
+
+@router.post("/preview-template", response_model=TemplatePreviewResponse, summary="Preview Email Template")
+async def preview_email_template(
+    request: TemplatePreviewRequest,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Preview how an email template will look with actual data from a match.
+    Available to all users for their own matches.
+    """
+    from podcast_outreach.services.pitches.mail_merge import mail_merge_service
+    
+    # Validate match ownership
+    if not await validate_match_ownership(request.match_id, user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have permission to preview templates for this match"
+        )
+    
+    try:
+        preview = await mail_merge_service.preview_template(
+            template_id=request.template_id,
+            match_id=request.match_id,
+            user=user
+        )
+        return TemplatePreviewResponse(**preview)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(e)
+        )
+    except Exception as e:
+        logger.error(f"Error previewing template: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to preview template: {str(e)}"
+        )
 
 @router.get("/capabilities", summary="Check User's Pitch Generation Capabilities")
 async def get_pitch_generation_capabilities(
@@ -377,9 +438,29 @@ async def create_manual_pitch(
     Create a manual pitch without AI generation.
     Available to all users (free and paid) for their own campaigns.
     
-    This endpoint allows users to write their own pitch content manually
-    without using AI generation capabilities.
+    Two modes:
+    1. Template mode: Use template_id for mail merge (recommended for free users)
+    2. Manual mode: Provide subject_line and body_text directly
     """
+    # Import mail merge service
+    from podcast_outreach.services.pitches.mail_merge import mail_merge_service
+    
+    # Validate that either template_id OR (subject_line AND body_text) is provided
+    if request_data.template_id:
+        # Template mode
+        if request_data.subject_line or request_data.body_text:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot provide both template_id and manual content. Choose one method."
+            )
+    else:
+        # Manual mode
+        if not request_data.subject_line or not request_data.body_text:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Must provide either template_id or both subject_line and body_text"
+            )
+    
     # Validate match ownership
     if not await validate_match_ownership(request_data.match_id, user):
         raise HTTPException(
@@ -409,6 +490,30 @@ async def create_manual_pitch(
         media_data = await media_queries.get_media_by_id_from_db(media_id)
         recipient_email = request_data.recipient_email or (media_data.get('contact_email') if media_data else None)
         
+        # Determine subject and body based on mode
+        if request_data.template_id:
+            # Template mode - use mail merge
+            try:
+                merge_result = await mail_merge_service.preview_template(
+                    template_id=request_data.template_id,
+                    match_id=request_data.match_id,
+                    user=user
+                )
+                subject_line = merge_result['subject']
+                body_text = merge_result['body']
+                template_used = request_data.template_id
+            except Exception as e:
+                logger.error(f"Mail merge failed: {e}")
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=f"Failed to merge template: {str(e)}"
+                )
+        else:
+            # Manual mode - use provided content
+            subject_line = request_data.subject_line
+            body_text = request_data.body_text
+            template_used = None
+        
         # Get the next sequence number for this match
         sequence_number = await pitch_gen_queries.get_next_sequence_number(request_data.match_id)
         
@@ -420,8 +525,8 @@ async def create_manual_pitch(
             "pitch_type": request_data.pitch_type,
             "sequence_number": sequence_number,
             "parent_pitch_gen_id": request_data.parent_pitch_gen_id,
-            "template_id": None,  # NULL for manual pitches (no template used)
-            "draft_text": request_data.body_text,
+            "template_id": template_used,  # Will be the template_id if used, None if manual
+            "draft_text": body_text,
             "ai_model_used": "manual",  # Indicates manual creation
             "pitch_topic": "Manual Pitch",
             "temperature": 0.0,  # No AI temperature for manual
@@ -446,8 +551,8 @@ async def create_manual_pitch(
             "matched_keywords": match.get("matched_keywords"),
             "score_evaluated_at": datetime.utcnow(),
             "outreach_type": "cold_email",
-            "subject_line": request_data.subject_line,
-            "body_snippet": request_data.body_text[:250],
+            "subject_line": subject_line,
+            "body_snippet": body_text[:250] if body_text else "",
             "pitch_gen_id": created_pitch_gen['pitch_gen_id'],
             "pitch_state": "ready_to_send",  # Manual pitches are immediately ready to send
             "client_approval_status": "approved",  # Manual pitches are pre-approved by the creator
@@ -469,9 +574,9 @@ async def create_manual_pitch(
             media_id=media_id,
             generated_at=created_pitch_gen.get('generated_at', datetime.utcnow()),
             status="success",
-            message="Manual pitch created successfully",
-            pitch_text_preview=request_data.body_text[:500] + "..." if len(request_data.body_text) > 500 else request_data.body_text,
-            subject_line_preview=request_data.subject_line
+            message="Manual pitch created successfully" + (f" using template {template_used}" if template_used else ""),
+            pitch_text_preview=body_text[:500] + "..." if len(body_text) > 500 else body_text,
+            subject_line_preview=subject_line
         )
         
     except HTTPException:
