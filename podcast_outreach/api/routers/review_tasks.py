@@ -48,19 +48,65 @@ async def create_review_task(
 async def list_review_tasks(
     current_user: dict = Depends(get_current_user),
     task_type: Optional[str] = Query(None, description="Filter by task type (e.g., 'match_suggestion', 'pitch_review')"),
-    task_status: Optional[str] = Query(None, description="Filter by task status (e.g., 'pending', 'approved', 'completed')"),
+    status: Optional[str] = Query(None, description="Filter by task status (e.g., 'pending', 'approved', 'completed')"),
     assigned_to_id: Optional[int] = Query(None, description="Filter by ID of the person assigned"),
     campaign_id: Optional[str] = Query(None, description="Filter by campaign UUID"), # Keep as str for Query
+    client_only: bool = Query(False, description="If true, filter to only show tasks for campaigns owned by the current user (client role only)"),
     page: int = Query(1, ge=1, description="Page number"),
     size: int = Query(20, ge=1, le=100, description="Number of items per page")
 ):
     """List review tasks with filtering and pagination."""
     try:
+        # If client_only is true and user is a client, filter to their campaigns
+        if client_only and current_user.get("role") == "client":
+            # Get all campaigns owned by this client
+            client_campaigns = await campaign_queries.get_campaigns_by_person_id(current_user.get("person_id"))
+            client_campaign_ids = [str(c["campaign_id"]) for c in client_campaigns]
+            
+            # If they specified a campaign_id, verify they own it
+            if campaign_id:
+                if campaign_id not in client_campaign_ids:
+                    # Return empty result if they're trying to access a campaign they don't own
+                    return {"items": [], "total": 0, "page": page, "size": size}
+            else:
+                # If no specific campaign_id, fetch tasks for all client's campaigns
+                all_tasks = []
+                total = 0
+                for camp_id in client_campaign_ids:
+                    camp_tasks, camp_total = await review_task_queries.get_all_review_tasks_paginated(
+                        page=1,  # Get all tasks first, then paginate
+                        size=999999,  # Large size to get all
+                        task_type=task_type,
+                        status=status,
+                        assigned_to_id=assigned_to_id,
+                        campaign_id=camp_id
+                    )
+                    all_tasks.extend(camp_tasks)
+                    total += camp_total
+                
+                # Sort by vetting_score/match_score and apply pagination
+                all_tasks.sort(
+                    key=lambda x: (
+                        x.get('vetting_score', 0) or 0,
+                        x.get('match_score', 0) or 0,
+                        x.get('created_at', '')
+                    ), 
+                    reverse=True
+                )
+                
+                # Apply pagination
+                start_idx = (page - 1) * size
+                end_idx = start_idx + size
+                paginated_tasks = all_tasks[start_idx:end_idx]
+                
+                return {"items": paginated_tasks, "total": total, "page": page, "size": size}
+        
+        # Standard query for non-clients or when client_only is false
         tasks, total_count = await review_task_queries.get_all_review_tasks_paginated(
             page=page,
             size=size,
             task_type=task_type,
-            status=task_status,
+            status=status,
             assigned_to_id=assigned_to_id,
             campaign_id=campaign_id
         )
