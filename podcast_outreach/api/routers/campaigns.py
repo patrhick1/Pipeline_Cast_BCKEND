@@ -682,9 +682,9 @@ async def get_placement_metrics(
             "scheduled": 0,
             "completed": 0,
             "cancelled": 0,
-            "recording_booked": 0,
-            "live": 0,
-            "recorded": 0
+            "published": 0,
+            "recorded": 0,
+            "scheduling": 0
         }
         
         upcoming_placements = []
@@ -693,21 +693,19 @@ async def get_placement_metrics(
             status = placement.get("current_status", "").lower()
             
             # Map various statuses to simplified categories
-            if status in ["scheduled", "recording_booked", "recording_scheduled"]:
+            if status == "scheduling":
+                status_counts["scheduling"] += 1
+            elif status == "scheduled":
                 status_counts["scheduled"] += 1
-            elif status in ["completed", "live", "paid", "recorded"]:
+            elif status in ["published", "paid"]:
                 status_counts["completed"] += 1
-            elif status in ["cancelled", "canceled", "rejected"]:
+            elif status == "recorded":
+                status_counts["recorded"] += 1
+            elif status in ["cancelled", "rejected"]:
                 status_counts["cancelled"] += 1
-            else:
-                # Try to map to closest category
-                if "book" in status or "schedule" in status:
-                    status_counts["scheduled"] += 1
-                elif "live" in status or "complete" in status or "record" in status:
-                    status_counts["completed"] += 1
             
             # Add to upcoming placements if scheduled
-            if status in ["scheduled", "recording_booked", "recording_scheduled"]:
+            if status in ["scheduled", "scheduling"]:
                 # Get media info for the placement
                 from podcast_outreach.database.queries import media as media_queries
                 media = await media_queries.get_media_by_id_from_db(placement.get("media_id"))
@@ -742,7 +740,7 @@ async def get_placement_metrics(
                         upcoming_event["scheduled_date"] = go_live_date.isoformat()
                         upcoming_event["date_type"] = "go_live"
                         upcoming_placements.append(upcoming_event)
-                elif status in ["scheduled", "recording_booked"]:
+                elif status in ["scheduled", "scheduling"]:
                     # Include even without date if status indicates it's upcoming
                     upcoming_event["scheduled_date"] = None
                     upcoming_event["date_type"] = "pending"

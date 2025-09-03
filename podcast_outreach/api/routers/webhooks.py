@@ -144,7 +144,7 @@ async def instantly_reply_received_webhook(request: Request):
                             "campaign_id": campaign_id,
                             "media_id": int(media_id),
                             "pitch_id": pitch_record['pitch_id'],
-                            "current_status": "initial_reply",
+                            "current_status": "responded",
                             "status_ts": datetime.now(timezone.utc),
                             "notes": f"Initial reply received from {data.get('email', 'podcast host')}",
                             "email_thread": email_thread
@@ -175,11 +175,12 @@ async def instantly_reply_received_webhook(request: Request):
                                 logger.info(f"Updated email thread for placement {pitch_record['placement_id']}")
                                 
                                 # Optionally update placement status if needed
-                                if data.get('reply_text_snippet', '').lower().find('yes') != -1:
-                                    # Example: update status based on reply content
+                                reply_text = data.get('reply_text_snippet', '').lower()
+                                if any(word in reply_text for word in ['yes', 'interested', "let's", 'sounds good', "i'm in"]):
+                                    # Update status based on reply content showing interest
                                     await placement_service.update_placement_status(
                                         placement_id=pitch_record['placement_id'],
-                                        new_status="confirmed_interest",
+                                        new_status="interested",
                                         changed_by="InstantlyWebhook"
                                     )
                             else:

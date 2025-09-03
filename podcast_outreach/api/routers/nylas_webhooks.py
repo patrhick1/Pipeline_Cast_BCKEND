@@ -730,8 +730,8 @@ async def handle_booking_confirmation(
         await placement_queries.update_placement_in_db(
             existing_placement['placement_id'],
             {
-                "current_status": "confirmed",
-                "notes": f"Booking confirmed via email classification: {classification_result.get('classification')}"
+                "current_status": "scheduling",
+                "notes": f"Scheduling discussion via email classification: {classification_result.get('classification')}"
             }
         )
         return existing_placement
@@ -745,7 +745,7 @@ async def handle_booking_confirmation(
         "campaign_id": pitch_record['campaign_id'],
         "media_id": pitch_record['media_id'],
         "pitch_id": pitch_record['pitch_id'],
-        "current_status": "confirmed",
+        "current_status": "scheduling",
         "status_ts": datetime.now(timezone.utc),
         "notes": f"Auto-created from email classification: {classification_result.get('classification')}",
         "email_thread": email_thread,
@@ -769,7 +769,7 @@ async def handle_booking_confirmation(
     await placement_service.create_status_history(
         placement_id=placement['placement_id'],
         old_status=None,
-        new_status="confirmed",
+        new_status="scheduling",
         changed_by="BookingAssistant"
     )
     

@@ -117,7 +117,7 @@ class NylasEmailMonitor:
                         "campaign_id": campaign_id,
                         "media_id": media_id,
                         "pitch_id": pitch_record['pitch_id'],
-                        "current_status": "initial_reply",
+                        "current_status": "responded",
                         "status_ts": datetime.now(timezone.utc),
                         "notes": f"Initial reply received from {sender_email}",
                         "email_thread": email_thread
@@ -136,7 +136,7 @@ class NylasEmailMonitor:
                     result["details"] = {
                         "pitch_id": pitch_record['pitch_id'],
                         "placement_id": placement['placement_id'],
-                        "status": "initial_reply"
+                        "status": "responded"
                     }
                 else:
                     result["details"]["error"] = "Missing campaign_id or media_id"
@@ -283,9 +283,9 @@ class NylasEmailMonitor:
         
         # Define keywords for different statuses
         status_keywords = {
-            "confirmed_interest": ["yes", "interested", "let's schedule", "sounds good", "i'm in"],
-            "scheduling": ["calendar", "availability", "schedule", "book", "time slot"],
-            "declined": ["not interested", "no thank you", "decline", "pass"],
+            "interested": ["yes", "interested", "let's schedule", "sounds good", "i'm in", "love to", "would like to"],
+            "scheduling": ["calendar", "availability", "schedule", "book", "time slot", "when works", "what time"],
+            "rejected": ["not interested", "no thank you", "decline", "pass", "not a good fit"],
             "needs_info": ["more information", "questions", "tell me more", "details"]
         }
         

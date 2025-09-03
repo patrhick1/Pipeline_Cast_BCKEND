@@ -7,7 +7,7 @@ from datetime import datetime, date
 class PlacementBase(BaseModel):
     campaign_id: uuid.UUID
     media_id: int
-    current_status: Optional[str] = Field(default="pending", description="e.g., pending, responded, interested, form_submitted, meeting_booked, recording_booked, recorded, live, paid, rejected")
+    current_status: Optional[str] = Field(default="responded", description="Status progression: responded, interested, scheduling, scheduled, recorded, published, paid. Alternative paths: rejected (negative response), cancelled (after scheduling)")
     status_ts: Optional[datetime] = Field(default_factory=datetime.utcnow)
     meeting_date: Optional[date] = None
     call_date: Optional[date] = None # Could be same as meeting_date or separate

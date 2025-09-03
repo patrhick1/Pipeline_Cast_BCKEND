@@ -106,10 +106,9 @@ async def get_placement_metrics(
             metrics_query = f"""
             SELECT
                 COUNT(*) as total_placements,
-                COUNT(CASE WHEN pl.current_status = 'scheduled' THEN 1 END) as scheduled,
-                COUNT(CASE WHEN pl.current_status = 'recording_booked' THEN 1 END) as recording_booked,
+                COUNT(CASE WHEN pl.current_status IN ('scheduling', 'scheduled') THEN 1 END) as scheduled,
                 COUNT(CASE WHEN pl.current_status = 'recorded' THEN 1 END) as recorded,
-                COUNT(CASE WHEN pl.current_status = 'live' THEN 1 END) as live,
+                COUNT(CASE WHEN pl.current_status = 'published' THEN 1 END) as published,
                 COUNT(CASE WHEN pl.current_status = 'paid' THEN 1 END) as paid,
                 COUNT(CASE WHEN pl.current_status IN ('cancelled', 'rejected') THEN 1 END) as cancelled
             FROM placements pl
@@ -159,8 +158,8 @@ async def get_placement_metrics(
 
         # Calculate rates and prepare response
         total_placements = metrics['total_placements'] or 0
-        completed = (metrics['live'] or 0) + (metrics['paid'] or 0) + (metrics['recorded'] or 0)
-        scheduled = (metrics['scheduled'] or 0) + (metrics['recording_booked'] or 0)
+        completed = (metrics['published'] or 0) + (metrics['paid'] or 0) + (metrics['recorded'] or 0)
+        scheduled = metrics['scheduled'] or 0
         cancelled = metrics['cancelled'] or 0
 
         return {
@@ -604,11 +603,11 @@ async def get_placement_status_analytics(
             # 5. Get conversion funnel (typical status progression)
             funnel_query = f"""
             SELECT 
-                COUNT(DISTINCT CASE WHEN sh.new_status IN ('initial_contact', 'in_discussion') THEN p.placement_id END) as contacted,
-                COUNT(DISTINCT CASE WHEN sh.new_status IN ('confirmed', 'scheduling') THEN p.placement_id END) as confirmed,
-                COUNT(DISTINCT CASE WHEN sh.new_status IN ('scheduled', 'recording_booked') THEN p.placement_id END) as scheduled,
+                COUNT(DISTINCT CASE WHEN sh.new_status IN ('responded', 'interested') THEN p.placement_id END) as contacted,
+                COUNT(DISTINCT CASE WHEN sh.new_status = 'scheduling' THEN p.placement_id END) as scheduling,
+                COUNT(DISTINCT CASE WHEN sh.new_status = 'scheduled' THEN p.placement_id END) as scheduled,
                 COUNT(DISTINCT CASE WHEN sh.new_status = 'recorded' THEN p.placement_id END) as recorded,
-                COUNT(DISTINCT CASE WHEN sh.new_status IN ('live', 'published') THEN p.placement_id END) as published,
+                COUNT(DISTINCT CASE WHEN sh.new_status = 'published' THEN p.placement_id END) as published,
                 COUNT(DISTINCT CASE WHEN sh.new_status = 'paid' THEN p.placement_id END) as paid
             FROM status_history sh
             JOIN placements p ON sh.placement_id = p.placement_id
@@ -662,7 +661,7 @@ async def get_placement_status_analytics(
         # Format funnel
         funnel = {
             'contacted': funnel_result['contacted'] if funnel_result else 0,
-            'confirmed': funnel_result['confirmed'] if funnel_result else 0,
+            'scheduling': funnel_result['scheduling'] if funnel_result else 0,
             'scheduled': funnel_result['scheduled'] if funnel_result else 0,
             'recorded': funnel_result['recorded'] if funnel_result else 0,
             'published': funnel_result['published'] if funnel_result else 0,
@@ -671,7 +670,7 @@ async def get_placement_status_analytics(
         
         # Calculate conversion rates
         if funnel['contacted'] > 0:
-            funnel['confirmation_rate'] = round((funnel['confirmed'] / funnel['contacted']) * 100, 2)
+            funnel['scheduling_rate'] = round((funnel['scheduling'] / funnel['contacted']) * 100, 2)
             funnel['recording_rate'] = round((funnel['recorded'] / funnel['contacted']) * 100, 2)
             funnel['publish_rate'] = round((funnel['published'] / funnel['contacted']) * 100, 2)
         

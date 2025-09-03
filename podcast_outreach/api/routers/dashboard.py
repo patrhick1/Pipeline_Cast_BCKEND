@@ -46,13 +46,13 @@ async def get_analytics_summary(user: Dict[str, Any] = Depends(get_current_user)
 
         # Placements Secured
         placements_secured = await placement_queries.count_placements_by_status(
-            statuses=["live", "paid", "recorded", "recording_booked", "scheduled"],
+            statuses=["published", "paid", "recorded", "scheduled", "scheduling"],
             person_id=person_id_filter
         )
 
         # Upcoming Recordings
         upcoming_recordings = await placement_queries.count_placements_by_status(
-            statuses=["recording_booked", "scheduled"],
+            statuses=["scheduled"],
             person_id=person_id_filter
         )
 
