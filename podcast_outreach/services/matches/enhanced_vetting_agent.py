@@ -145,20 +145,32 @@ class EnhancedVettingAgent:
         audience_req_str = str(client_profile['audience_requirements']).replace('"', "'")
         
         prompt_template = """
-        Based on the following comprehensive client profile, create a prioritized checklist of 7-10 specific, measurable criteria to evaluate potential podcasts. Consider all aspects of the client's expertise, preferences, and requirements.
+        Based on the following comprehensive client profile, create a prioritized checklist of 7-10 specific, measurable criteria to evaluate potential podcasts. 
+        
+        IMPORTANT: Focus primarily on CONTENT ALIGNMENT and TOPIC RELEVANCE rather than audience metrics, as most podcasts lack reliable audience data.
 
         Client Profile:
         {user_query}
 
-        Create criteria that:
-        1. Assess topic alignment with the client's expertise areas
-        2. Evaluate audience fit based on the client's requirements
-        3. Consider the podcast's content style and themes
-        4. Check for promotional opportunities alignment
-        5. Assess the podcast's professionalism and production quality
+        Create criteria that focus on:
+        1. Topic alignment with the client's expertise (MOST IMPORTANT - weight 5)
+        2. Content themes and discussion topics match (weight 4-5)
+        3. Target audience alignment based on content/description (weight 3-4)
+        4. Promotional opportunities and call-to-action allowance (weight 3)
+        5. Regular publishing schedule (if data available) (weight 2-3)
+        6. Professional presentation (based on description/titles) (weight 2)
+
+        AVOID or DE-EMPHASIZE criteria about:
+        - Specific download numbers (data rarely available)
+        - Social media follower counts (mostly missing)
+        - Ratings/reviews (sparse data)
+        - Publishing frequency metrics (0% availability)
+
+        Instead of "Must have 1000+ downloads", use "Shows signs of active audience engagement"
+        Instead of "High social media presence", use "Demonstrates professional online presence"
 
         For each criterion, provide:
-        - A clear, specific criterion
+        - A clear, specific criterion that can be evaluated from podcast description and episode titles
         - Why it matters for this specific client
         - A weight from 1 (least important) to 5 (most important)
 
@@ -282,24 +294,34 @@ class EnhancedVettingAgent:
         checklist_str = json.dumps(checklist.model_dump(), indent=2).replace('{', '{{').replace('}', '}}')
         
         prompt_template = """
-        You are an expert podcast vetting analyst. Evaluate the following podcast based on the provided checklist and evidence, with special attention to topic matching.
+        You are an expert podcast vetting analyst. Evaluate the following podcast based on the provided checklist and evidence, focusing primarily on CONTENT and TOPIC ALIGNMENT.
 
         {user_query}
 
-        For each criterion:
-        1. Provide a score from 0 (no fit) to 100 (perfect fit) using this scale:
-           - 0-20: No alignment or very poor fit
-           - 21-40: Minimal alignment, significant gaps
-           - 41-60: Moderate alignment, some relevant overlap  
-           - 61-80: Strong alignment, good fit with minor gaps
-           - 81-100: Excellent alignment, near-perfect or perfect fit
-        2. Justify your score with specific evidence from the podcast data
-        3. When evaluating topic match, look for:
-           - Direct keyword matches with client's expertise
-           - Conceptual alignment even if exact words differ
-           - Recent episode themes that align with client's areas
-           - Guest types that match the client's profile
-        4. Be generous with scoring - if there's reasonable alignment, score in the 70-80 range
+        IMPORTANT SCORING GUIDELINES:
+        1. BE GENEROUS - We want to surface opportunities, not be overly restrictive
+        2. If audience metrics are missing (NULL), assume they're acceptable and focus on content
+        3. Use this ADJUSTED scoring scale:
+           - 0-20: No alignment or completely wrong fit
+           - 21-40: Limited alignment, major topic mismatch
+           - 41-60: Moderate alignment, some good overlap but gaps exist
+           - 61-75: Good alignment, solid topic match with minor gaps
+           - 76-85: Strong alignment, excellent topic match
+           - 86-95: Near-perfect alignment (reserve for exceptional matches)
+           - 96-100: Perfect alignment (extremely rare, only for exact matches)
+        
+        4. DEFAULT ASSUMPTIONS when data is missing:
+           - If no audience size data → assume it's appropriate for the client
+           - If no social media data → focus on content quality instead
+           - If no ratings → evaluate based on description and episode titles
+           - If no publishing frequency → check if they have recent episodes
+        
+        5. TOPIC MATCHING is MOST important:
+           - Strong topic match alone should score 70-85
+           - Even partial topic overlap should score 50-70
+           - Give extra points for conceptual alignment, not just keyword matches
+        
+        6. Be encouraging - if a podcast could potentially work, lean toward higher scores
 
         Additionally, provide:
         - A topic_match_analysis (100-150 words): Brief analysis of topic alignment with client's expertise
