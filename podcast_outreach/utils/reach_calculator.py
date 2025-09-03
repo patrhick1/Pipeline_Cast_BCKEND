@@ -78,6 +78,27 @@ def calculate_reach_range(total_reach: Optional[int]) -> Tuple[Optional[int], Op
     min_reach = round_to_nice_number(min_reach)
     max_reach = round_to_nice_number(max_reach)
     
+    # Ensure min and max are different - if they're the same after rounding,
+    # adjust them to create a meaningful range
+    if min_reach == max_reach:
+        if total_reach < 100:
+            # For very small numbers, use a fixed small range
+            min_reach = max(0, min_reach - 25)
+            max_reach = min_reach + 50
+        elif total_reach < 1000:
+            # For small numbers, ensure at least 100 spread
+            min_reach = max(0, min_reach - 50)
+            max_reach = min_reach + 100
+        elif total_reach < 10000:
+            # For medium numbers, ensure at least 500 spread
+            min_reach = max(0, min_reach - 250)
+            max_reach = min_reach + 500
+        else:
+            # For larger numbers, ensure at least 10% spread
+            spread = int(total_reach * 0.1)
+            min_reach = max(0, min_reach - spread // 2)
+            max_reach = min_reach + spread
+    
     return min_reach, max_reach, category
 
 
