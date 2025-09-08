@@ -587,7 +587,7 @@ async def complete_onboarding(
         )
 
 @router.get("/me", response_model=Dict[str, Any], summary="Get Current User Info")
-async def read_users_me(current_user: Dict[str, Any] = Depends(get_current_user)):
+async def read_users_me(request: Request, current_user: Dict[str, Any] = Depends(get_current_user)):
     """Get information about the currently authenticated user including profile and banner images."""
     person_id = current_user.get("person_id")
     if not person_id:
