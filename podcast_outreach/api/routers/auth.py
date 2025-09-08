@@ -23,7 +23,7 @@ from ...services.email_service import email_service
 from ...database.queries import auth_queries
 from ...database.queries import email_verification_queries
 from ...database.queries import onboarding_queries
-from ...config import FRONTEND_ORIGIN
+from ...config import FRONTEND_ORIGIN, FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -201,16 +201,12 @@ async def _ensure_client_profile_exists(person_id: int, full_name: str):
         existing_profile = await client_profile_queries.get_client_profile_by_person_id(person_id)
         
         if not existing_profile:
-            # Create default client profile
-            profile_data = {
-                "plan_type": "free",
-                "weekly_match_allowance": FREE_PLAN_WEEKLY_DISCOVERY_LIMIT  # Default for free users
-            }
-            
-            created_profile = await client_profile_queries.create_client_profile(person_id, profile_data)
+            # Create default client profile with free plan
+            # The create_client_profile function automatically sets weekly_match_allowance based on plan_type
+            created_profile = await client_profile_queries.create_client_profile(person_id, plan_type='free')
             
             if created_profile:
-                logger.info(f"Created client profile for {full_name} (person_id: {person_id})")
+                logger.info(f"Created client profile for {full_name} (person_id: {person_id}) with {created_profile.get('weekly_match_allowance')} weekly discoveries")
             else:
                 logger.error(f"Failed to create client profile for {full_name} (person_id: {person_id})")
         else:

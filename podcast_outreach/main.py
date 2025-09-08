@@ -209,7 +209,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# 3. SessionMiddleware
+# 3. Custom Middlewares - MUST be added BEFORE SessionMiddleware
+from podcast_outreach.api.middleware_cleanup import ResourceCleanupMiddleware, ConnectionMonitorMiddleware
+from podcast_outreach.api.session_middleware import SessionInactivityMiddleware
+app.add_middleware(ResourceCleanupMiddleware, cleanup_frequency=50)
+app.add_middleware(ConnectionMonitorMiddleware)
+app.add_middleware(AuthMiddleware)
+
+# 4. SessionMiddleware - Must come AFTER custom middlewares that depend on it
 # Configured for cross-subdomain cookies in production.
 app.add_middleware(
     SessionMiddleware,
@@ -221,13 +228,9 @@ app.add_middleware(
     max_age=60 * 60 * 24 * 14,  # 14 days
 )
 
-# 4. Custom Middlewares (Resource Cleanup, Connection Monitor, Auth, Session Inactivity)
-from podcast_outreach.api.middleware_cleanup import ResourceCleanupMiddleware, ConnectionMonitorMiddleware
-from podcast_outreach.api.session_middleware import SessionInactivityMiddleware
-app.add_middleware(ResourceCleanupMiddleware, cleanup_frequency=50)
-app.add_middleware(ConnectionMonitorMiddleware)
-app.add_middleware(SessionInactivityMiddleware)  # Add session inactivity tracking
-app.add_middleware(AuthMiddleware)
+# 5. SessionInactivityMiddleware - MUST be added AFTER SessionMiddleware
+# This ensures request.session exists when the inactivity middleware runs
+app.add_middleware(SessionInactivityMiddleware)
 
 # Initialize Jinja2Templates for HTML rendering
 templates = Jinja2Templates(directory="podcast_outreach/templates") # Explicitly set path
