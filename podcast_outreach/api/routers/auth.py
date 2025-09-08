@@ -670,8 +670,19 @@ async def read_users_me(current_user: Dict[str, Any] = Depends(get_current_user)
         
         # Combined status flags for frontend
         "show_verification_banner": not verification_status.get("email_verified"),
-        "show_onboarding_button": needs_onboarding and not has_campaign_data
+        "show_onboarding_button": needs_onboarding and not has_campaign_data,
+        
+        # Session timeout information
+        "session_created_at": request.session.get("session_created_at"),
+        "last_activity": request.session.get("last_activity"),
+        "session_timeout_hours": 2  # Inactivity timeout in hours
     }
+    
+    # Calculate time remaining before session expires
+    from podcast_outreach.api.session_middleware import get_session_time_remaining
+    time_remaining = get_session_time_remaining(request.session)
+    if time_remaining:
+        user_info["session_time_remaining_minutes"] = int(time_remaining.total_seconds() / 60)
     
     return user_info
 

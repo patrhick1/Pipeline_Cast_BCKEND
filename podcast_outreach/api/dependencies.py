@@ -89,13 +89,19 @@ async def authenticate_user_details(email: str, password: str) -> Optional[Dict[
 def prepare_session_data(user_details: Dict[str, Any]) -> Dict[str, Any]:
     """
     Prepares the data dictionary to be stored in the session by SessionMiddleware.
+    Now includes timestamps for activity tracking.
     """
+    from datetime import datetime, timezone
+    current_time = datetime.now(timezone.utc).isoformat()
+    
     return {
         "username": user_details["username"], # This will be the email
         "role": user_details.get("role"),
         "person_id": user_details.get("person_id"),
         "full_name": user_details.get("full_name"),
-        "stripe_customer_id": user_details.get("stripe_customer_id")
+        "stripe_customer_id": user_details.get("stripe_customer_id"),
+        "session_created_at": current_time,  # Track when session was created
+        "last_activity": current_time  # Track last activity time
     }
 
 # The SESSIONS dictionary and create_session/validate_session that directly manipulated it

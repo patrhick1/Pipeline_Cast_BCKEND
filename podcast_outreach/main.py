@@ -221,10 +221,12 @@ app.add_middleware(
     max_age=60 * 60 * 24 * 14,  # 14 days
 )
 
-# 4. Custom Middlewares (Resource Cleanup, Connection Monitor, Auth)
+# 4. Custom Middlewares (Resource Cleanup, Connection Monitor, Auth, Session Inactivity)
 from podcast_outreach.api.middleware_cleanup import ResourceCleanupMiddleware, ConnectionMonitorMiddleware
+from podcast_outreach.api.session_middleware import SessionInactivityMiddleware
 app.add_middleware(ResourceCleanupMiddleware, cleanup_frequency=50)
 app.add_middleware(ConnectionMonitorMiddleware)
+app.add_middleware(SessionInactivityMiddleware)  # Add session inactivity tracking
 app.add_middleware(AuthMiddleware)
 
 # Initialize Jinja2Templates for HTML rendering
