@@ -67,7 +67,7 @@ async def check_pitch_generation_access(user: dict) -> bool:
             
         client_profile = await client_profile_queries.get_client_profile_by_person_id(person_id)
         
-        if client_profile and client_profile.get("plan_type") == "paid":
+        if client_profile and client_profile.get("plan_type") in ["paid_basic", "paid_premium"]:
             return True
     
     return False
@@ -339,7 +339,7 @@ async def generate_pitches_batch_api(
     if not has_ai_access:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, 
-            detail="AI pitch generation is available for Premium users. Upgrade to access this feature or create your pitch manually."
+            detail="AI pitch generation is a paid feature. Please upgrade your plan."
         )
     
     generator_service = PitchGeneratorService()
@@ -399,7 +399,7 @@ async def generate_pitch_for_match_api(
     if not has_ai_access:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, 
-            detail="AI pitch generation is available for Premium users. Upgrade to access this feature or create your pitch manually."
+            detail="AI pitch generation is a paid feature. Please upgrade your plan."
         )
     
     # Validate match ownership for client users

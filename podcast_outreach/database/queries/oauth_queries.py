@@ -75,7 +75,7 @@ async def get_person_by_oauth_provider(provider: str, provider_id: str) -> Optio
             result = await conn.fetchrow("""
                 SELECT p.*, cp.client_profile_id, cp.plan_type, 
                        cp.weekly_match_allowance, cp.current_weekly_matches,
-                       cp.discovery_credits, cp.subscription_status
+                       cp.subscription_status
                 FROM people p
                 LEFT JOIN client_profiles cp ON p.person_id = cp.person_id
                 WHERE p.oauth_provider = $1 AND p.oauth_provider_id = $2

@@ -59,13 +59,13 @@ async def update_client_plan_type(person_id: int, plan_type: str) -> bool:
     
     Args:
         person_id: The ID of the person to update
-        plan_type: The new plan type ('free' or 'paid')
+        plan_type: The new plan type ('free', 'paid_basic', or 'paid_premium')
         
     Returns:
         True if update was successful, False otherwise
     """
-    if plan_type not in ['free', 'paid']:
-        logger.error(f"Invalid plan_type: {plan_type}. Must be 'free' or 'paid'")
+    if plan_type not in ['free', 'paid_basic', 'paid_premium']:
+        logger.error(f"Invalid plan_type: {plan_type}. Must be 'free', 'paid_basic', or 'paid_premium'")
         return False
     
     query = """
@@ -109,7 +109,11 @@ async def create_client_profile(person_id: int, plan_type: str = 'free') -> Opti
         updated_at
     ) VALUES (
         $1, $2,
-        CASE WHEN $2 = 'paid' THEN 200 ELSE 50 END,  -- Set allowance based on plan
+        CASE 
+            WHEN $2 = 'paid_premium' THEN 500
+            WHEN $2 = 'paid_basic' THEN 200
+            ELSE 50 
+        END,  -- Set allowance based on plan
         0,
         CURRENT_TIMESTAMP,
         CURRENT_TIMESTAMP,

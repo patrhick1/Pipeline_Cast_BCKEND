@@ -63,6 +63,7 @@ async def authenticate_user_details(email: str, password: str) -> Optional[Dict[
                     "role": person_record.get("role"),
                     "person_id": person_record["person_id"],
                     "full_name": person_record.get("full_name"),
+                    "stripe_customer_id": person_record.get("stripe_customer_id"),
                     "email_verification_warning": True,
                     "grace_period_user": True
                 }
@@ -80,7 +81,8 @@ async def authenticate_user_details(email: str, password: str) -> Optional[Dict[
         "username": person_record["email"], # Using email as the session's username identifier
         "role": person_record.get("role"),
         "person_id": person_record["person_id"],
-        "full_name": person_record.get("full_name")
+        "full_name": person_record.get("full_name"),
+        "stripe_customer_id": person_record.get("stripe_customer_id")
     }
 
 # --- Session Data Preparation ---
@@ -92,7 +94,8 @@ def prepare_session_data(user_details: Dict[str, Any]) -> Dict[str, Any]:
         "username": user_details["username"], # This will be the email
         "role": user_details.get("role"),
         "person_id": user_details.get("person_id"),
-        "full_name": user_details.get("full_name")
+        "full_name": user_details.get("full_name"),
+        "stripe_customer_id": user_details.get("stripe_customer_id")
     }
 
 # The SESSIONS dictionary and create_session/validate_session that directly manipulated it
@@ -131,7 +134,8 @@ def get_current_user(request: Request) -> Dict[str, Any]:
             "username": request.session.get("username"),
             "role": request.session.get("role"),
             "person_id": request.session.get("person_id"),
-            "full_name": request.session.get("full_name")
+            "full_name": request.session.get("full_name"),
+            "stripe_customer_id": request.session.get("stripe_customer_id")
         }
         logger.debug(f"Current user retrieved from session: {user_data.get('username')}, Role: {user_data.get('role')}")
         logger.debug("--- EXITING get_current_user SUCCESSFULLY ---")

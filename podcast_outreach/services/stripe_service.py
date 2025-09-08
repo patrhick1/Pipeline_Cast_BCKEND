@@ -333,30 +333,4 @@ class StripeService:
         
         return price_mapping.get(stripe_price_id, 'free')
     
-    @staticmethod
-    def get_plan_limits(plan_type: str) -> Dict[str, int]:
-        """
-        Get discovery limits for a plan type.
-        
-        Args:
-            plan_type: Internal plan type
-            
-        Returns:
-            Dictionary with daily and weekly limits
-        """
-        limits = {
-            'free': {
-                'daily_discovery_allowance': 10,
-                'weekly_match_allowance': 50
-            },
-            'paid_basic': {
-                'daily_discovery_allowance': 100,
-                'weekly_match_allowance': 500
-            },
-            'paid_premium': {
-                'daily_discovery_allowance': 500,
-                'weekly_match_allowance': 2500
-            }
-        }
-        
-        return limits.get(plan_type, limits['free'])
+    

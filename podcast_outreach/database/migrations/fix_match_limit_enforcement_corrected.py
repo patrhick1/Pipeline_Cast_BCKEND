@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 MIGRATION_UP = """
 -- Trigger to increment match counter when quality match is created
 CREATE OR REPLACE FUNCTION increment_quality_match_counter()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER AS $
 DECLARE
     v_person_id INTEGER;
     v_plan_type TEXT;
@@ -52,34 +52,17 @@ BEGIN
         RETURN NEW;
     END IF;
     
-    -- Update the appropriate counter based on plan type
-    IF v_plan_type = 'free' THEN
-        -- Free users: increment current_weekly_matches
-        UPDATE client_profiles
-        SET current_weekly_matches = COALESCE(current_weekly_matches, 0) + 1,
-            updated_at = NOW()
-        WHERE person_id = v_person_id;
-        
-        RAISE NOTICE 'Free user % now has current_weekly_matches incremented', v_person_id;
-    ELSE
-        -- Paid users: increment auto_discovery_matches_this_week if it's from auto-discovery
-        -- (we'd need to track this in match_suggestions table or check campaign status)
-        UPDATE client_profiles
-        SET auto_discovery_matches_this_week = COALESCE(auto_discovery_matches_this_week, 0) + 1,
-            updated_at = NOW()
-        WHERE person_id = v_person_id
-        AND EXISTS (
-            SELECT 1 FROM campaigns 
-            WHERE campaign_id = NEW.campaign_id 
-            AND auto_discovery_status = 'running'
-        );
-        
-        RAISE NOTICE 'Paid user % match counted', v_person_id;
-    END IF;
+    -- Increment the counter for all users
+    UPDATE client_profiles
+    SET current_weekly_matches = COALESCE(current_weekly_matches, 0) + 1,
+        updated_at = NOW()
+    WHERE person_id = v_person_id;
+    
+    RAISE NOTICE 'User % (%) match count incremented', v_person_id, v_plan_type;
     
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$ LANGUAGE plpgsql;
 
 -- Create trigger on match_suggestions table
 DROP TRIGGER IF EXISTS quality_match_counter ON match_suggestions;
@@ -103,14 +86,7 @@ WITH weekly_quality_matches AS (
 )
 UPDATE client_profiles cp
 SET 
-    current_weekly_matches = CASE 
-        WHEN wqm.plan_type = 'free' THEN COALESCE(wqm.match_count, 0)
-        ELSE cp.current_weekly_matches  -- Don't change for paid users
-    END,
-    auto_discovery_matches_this_week = CASE
-        WHEN wqm.plan_type != 'free' THEN COALESCE(wqm.match_count, 0)
-        ELSE cp.auto_discovery_matches_this_week  -- Don't change for free users
-    END,
+    current_weekly_matches = COALESCE(wqm.match_count, 0),
     last_weekly_match_reset = date_trunc('week', CURRENT_DATE),
     updated_at = NOW()
 FROM weekly_quality_matches wqm
@@ -120,7 +96,7 @@ WHERE cp.person_id = wqm.person_id;
 CREATE OR REPLACE FUNCTION check_match_limit_before_insert(
     p_campaign_id UUID,
     p_vetting_score NUMERIC
-) RETURNS BOOLEAN AS $$
+) RETURNS BOOLEAN AS $
 DECLARE
     v_person_id INTEGER;
     v_plan_type TEXT;
@@ -144,47 +120,22 @@ BEGIN
         RETURN TRUE;
     END IF;
     
-    -- Check limits based on plan type
-    IF v_plan_type = 'free' THEN
-        IF v_current_matches >= 50 THEN
-            RAISE NOTICE 'Free user % has reached 50 match weekly limit', v_person_id;
-            RETURN FALSE;
-        END IF;
-    ELSE
-        -- Paid users have a different limit for auto-discovery
-        DECLARE
-            v_auto_matches INTEGER;
-        BEGIN
-            SELECT auto_discovery_matches_this_week 
-            INTO v_auto_matches
-            FROM client_profiles 
-            WHERE person_id = v_person_id;
-            
-            -- Check if this is from auto-discovery and if limit reached
-            IF EXISTS (
-                SELECT 1 FROM campaigns 
-                WHERE campaign_id = p_campaign_id 
-                AND auto_discovery_status = 'running'
-            ) AND v_auto_matches >= 200 THEN
-                RAISE NOTICE 'Paid user % has reached 200 auto-discovery limit', v_person_id;
-                RETURN FALSE;
-            END IF;
-        END;
+    -- Check limits
+    IF v_current_matches >= v_weekly_limit THEN
+        RAISE NOTICE 'User % has reached weekly match limit of %', v_person_id, v_weekly_limit;
+        RETURN FALSE;
     END IF;
     
     RETURN TRUE;
 END;
-$$ LANGUAGE plpgsql;
+$ LANGUAGE plpgsql;
 
 -- Add comments to clarify field usage
 COMMENT ON COLUMN client_profiles.current_weekly_matches IS 
-'For FREE users: Count of quality matches (vetting_score >= 50) this week. Limit: 50/week. Used by automated discovery.';
-
-COMMENT ON COLUMN client_profiles.auto_discovery_matches_this_week IS 
-'For PAID users: Count of matches from automated discovery this week. Limit: 200/week.';
+'Count of quality matches (vetting_score >= 50) this week. Used for all plans.';
 
 COMMENT ON COLUMN client_profiles.weekly_match_allowance IS 
-'Weekly limit for quality matches. 50 for free, higher for paid plans.';
+'Weekly limit for quality matches. 50 for free, 200 for paid_basic, 500 for paid_premium.';
 """
 
 MIGRATION_DOWN = """
@@ -195,12 +146,10 @@ DROP FUNCTION IF EXISTS check_match_limit_before_insert(UUID, NUMERIC);
 
 -- Reset counters
 UPDATE client_profiles 
-SET current_weekly_matches = 0,
-    auto_discovery_matches_this_week = 0;
+SET current_weekly_matches = 0;
 
 -- Remove comments
 COMMENT ON COLUMN client_profiles.current_weekly_matches IS NULL;
-COMMENT ON COLUMN client_profiles.auto_discovery_matches_this_week IS NULL;
 COMMENT ON COLUMN client_profiles.weekly_match_allowance IS NULL;
 """
 
@@ -224,9 +173,13 @@ async def up():
                             THEN cp.person_id 
                         END) as free_at_limit,
                         COUNT(DISTINCT CASE 
-                            WHEN cp.plan_type != 'free' AND cp.auto_discovery_matches_this_week >= 200 
+                            WHEN cp.plan_type = 'paid_basic' AND cp.current_weekly_matches >= 200 
                             THEN cp.person_id 
-                        END) as paid_at_auto_limit
+                        END) as paid_basic_at_limit,
+                        COUNT(DISTINCT CASE 
+                            WHEN cp.plan_type = 'paid_premium' AND cp.current_weekly_matches >= 500 
+                            THEN cp.person_id 
+                        END) as paid_premium_at_limit
                     FROM client_profiles cp
                     GROUP BY cp.plan_type
                 )
@@ -236,7 +189,8 @@ async def up():
                     MAX(CASE WHEN plan_type = 'free' THEN avg_weekly_matches ELSE 0 END) as avg_free_matches,
                     MAX(CASE WHEN plan_type = 'free' THEN max_weekly_matches ELSE 0 END) as max_free_matches,
                     MAX(free_at_limit) as free_at_limit,
-                    MAX(paid_at_auto_limit) as paid_at_auto_limit
+                    MAX(paid_basic_at_limit) as paid_basic_at_limit,
+                    MAX(paid_premium_at_limit) as paid_premium_at_limit
                 FROM match_counts
             """)
             
@@ -248,11 +202,13 @@ async def up():
             logger.info(f"Average weekly matches (free): {stats['avg_free_matches'] or 0}")
             logger.info(f"Max weekly matches (free): {stats['max_free_matches'] or 0}")
             logger.info(f"Free users at 50-match limit: {stats['free_at_limit'] or 0}")
-            logger.info(f"Paid users at 200 auto-discovery limit: {stats['paid_at_auto_limit'] or 0}")
+            logger.info(f"Paid Basic users at 200-match limit: {stats['paid_basic_at_limit'] or 0}")
+            logger.info(f"Paid Premium users at 500-match limit: {stats['paid_premium_at_limit'] or 0}")
             logger.info("\nKey changes:")
             logger.info("✓ Trigger added to increment current_weekly_matches for quality matches")
             logger.info("✓ Free users: limited to 50 quality matches/week")
-            logger.info("✓ Paid users: limited to 200 auto-discovery matches/week")
+            logger.info("✓ Paid Basic users: limited to 200 quality matches/week")
+            logger.info("✓ Paid Premium users: limited to 500 quality matches/week")
             logger.info("✓ Automated discovery will now stop when limits are reached")
             
         except Exception as e:
@@ -290,7 +246,6 @@ async def status():
                 cp.plan_type,
                 cp.current_weekly_matches,
                 cp.weekly_match_allowance,
-                cp.auto_discovery_matches_this_week,
                 COUNT(c.campaign_id) as active_campaigns
             FROM client_profiles cp
             JOIN people p ON p.person_id = cp.person_id
@@ -298,9 +253,10 @@ async def status():
                 AND c.auto_discovery_enabled = TRUE
             WHERE 
                 (cp.plan_type = 'free' AND cp.current_weekly_matches >= 45)  -- Near limit
-                OR (cp.plan_type != 'free' AND cp.auto_discovery_matches_this_week >= 180)
+                OR (cp.plan_type = 'paid_basic' AND cp.current_weekly_matches >= 180)
+                OR (cp.plan_type = 'paid_premium' AND cp.current_weekly_matches >= 450)
             GROUP BY cp.person_id, p.email, cp.plan_type, cp.current_weekly_matches, 
-                     cp.weekly_match_allowance, cp.auto_discovery_matches_this_week
+                     cp.weekly_match_allowance
             ORDER BY cp.current_weekly_matches DESC
             LIMIT 10
         """)
@@ -319,11 +275,18 @@ async def status():
                     f"{user['current_weekly_matches']}/50 matches - {status}"
                     f" ({user['active_campaigns']} active campaigns)"
                 )
-            else:
-                status = "AT AUTO LIMIT" if user['auto_discovery_matches_this_week'] >= 200 else "NEAR LIMIT"
+            elif user['plan_type'] == 'paid_basic':
+                status = "AT LIMIT" if user['current_weekly_matches'] >= 200 else "NEAR LIMIT"
                 logger.info(
-                    f"  PAID: {user['email'][:30]:30} - "
-                    f"{user['auto_discovery_matches_this_week']}/200 auto-discoveries - {status}"
+                    f"  PAID BASIC: {user['email'][:30]:30} - "
+                    f"{user['current_weekly_matches']}/200 matches - {status}"
+                    f" ({user['active_campaigns']} active campaigns)"
+                )
+            elif user['plan_type'] == 'paid_premium':
+                status = "AT LIMIT" if user['current_weekly_matches'] >= 500 else "NEAR LIMIT"
+                logger.info(
+                    f"  PAID PREMIUM: {user['email'][:30]:30} - "
+                    f"{user['current_weekly_matches']}/500 matches - {status}"
                     f" ({user['active_campaigns']} active campaigns)"
                 )
         

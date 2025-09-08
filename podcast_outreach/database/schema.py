@@ -144,7 +144,7 @@ def create_client_profiles_table(conn):
     CREATE TABLE client_profiles (
         client_profile_id         SERIAL PRIMARY KEY,
         person_id                 INTEGER NOT NULL UNIQUE REFERENCES people(person_id) ON DELETE CASCADE,
-        plan_type                 VARCHAR(50) DEFAULT 'free' NOT NULL, -- 'free' or 'paid'
+        plan_type                 VARCHAR(50) DEFAULT 'free' NOT NULL, -- 'free' or 'paid_basic' or 'paid_premium'
         
         -- UNIFIED MATCH TRACKING (for both free and paid users)
         weekly_match_allowance    INTEGER NOT NULL, -- 50 for free, 200 for paid
@@ -170,9 +170,9 @@ def create_client_profiles_table(conn):
     
     -- Add comments for clarity
     COMMENT ON COLUMN client_profiles.current_weekly_matches IS 
-        'Unified tracking for quality matches (vetting_score >= 50). Limit: 50/week for free, 200/week for paid.';
+        'Unified tracking for quality matches (vetting_score >= 50). Limit: 50/week for free, 200/week for paid_basic, and 500/week for paid_premium.';
     COMMENT ON COLUMN client_profiles.weekly_match_allowance IS 
-        'Weekly limit for quality matches. Set to 50 for free users, 200 for paid users.';
+        'Weekly limit for quality matches. Set to 50 for free, 200 for paid_basic, and 500 for paid_premium.';
     """
     execute_sql(conn, sql_statement)
     print("Table CLIENT_PROFILES created/ensured.")
@@ -970,28 +970,6 @@ def create_password_reset_tokens_table(conn):
         ON password_reset_tokens(expires_at);
     """)
 
-def create_payment_methods_table(conn):
-    """Create payment_methods table for storing Stripe payment methods"""
-    sql_statement = """
-    CREATE TABLE IF NOT EXISTS payment_methods (
-        id SERIAL PRIMARY KEY,
-        person_id INTEGER REFERENCES people(person_id) ON DELETE CASCADE,
-        stripe_payment_method_id VARCHAR(255) UNIQUE NOT NULL,
-        type VARCHAR(50) NOT NULL,
-        last4 VARCHAR(4),
-        brand VARCHAR(50),
-        exp_month INTEGER,
-        exp_year INTEGER,
-        is_default BOOLEAN DEFAULT FALSE,
-        created_at TIMESTAMPTZ DEFAULT NOW(),
-        updated_at TIMESTAMPTZ DEFAULT NOW()
-    );
-    CREATE INDEX IF NOT EXISTS idx_payment_methods_person_id ON payment_methods(person_id);
-    """
-    execute_sql(conn, sql_statement)
-    print("Table PAYMENT_METHODS created/ensured.")
-    apply_timestamp_update_trigger(conn, "payment_methods")
-
 def create_subscription_history_table(conn):
     """Create subscription_history table for tracking subscription changes"""
     sql_statement = """
@@ -1022,41 +1000,12 @@ def create_subscription_history_table(conn):
     print("Table SUBSCRIPTION_HISTORY created/ensured.")
     apply_timestamp_update_trigger(conn, "subscription_history")
 
-def create_invoices_table(conn):
-    """Create invoices table for storing Stripe invoices"""
-    sql_statement = """
-    CREATE TABLE IF NOT EXISTS invoices (
-        id SERIAL PRIMARY KEY,
-        person_id INTEGER REFERENCES people(person_id) ON DELETE CASCADE,
-        stripe_invoice_id VARCHAR(255) UNIQUE NOT NULL,
-        stripe_subscription_id VARCHAR(255),
-        invoice_number VARCHAR(255),
-        amount_paid INTEGER NOT NULL,
-        amount_due INTEGER NOT NULL,
-        currency VARCHAR(3) NOT NULL,
-        status VARCHAR(50) NOT NULL,
-        billing_reason VARCHAR(100),
-        invoice_pdf VARCHAR(500),
-        hosted_invoice_url VARCHAR(500),
-        paid_at TIMESTAMPTZ,
-        due_date TIMESTAMPTZ,
-        metadata JSONB DEFAULT '{}',
-        created_at TIMESTAMPTZ DEFAULT NOW()
-    );
-    CREATE INDEX IF NOT EXISTS idx_invoices_person_id ON invoices(person_id);
-    CREATE INDEX IF NOT EXISTS idx_invoices_stripe_subscription_id ON invoices(stripe_subscription_id);
-    CREATE INDEX IF NOT EXISTS idx_invoices_status ON invoices(status);
-    CREATE INDEX IF NOT EXISTS idx_invoices_created_at ON invoices(created_at);
-    """
-    execute_sql(conn, sql_statement)
-    print("Table INVOICES created/ensured.")
-
 def create_price_products_table(conn):
     """Create price_products table for storing Stripe product/price information"""
     sql_statement = """
     CREATE TABLE IF NOT EXISTS price_products (
         id SERIAL PRIMARY KEY,
-        stripe_product_id VARCHAR(255) UNIQUE NOT NULL,
+        stripe_product_id VARCHAR(255) NOT NULL,
         stripe_price_id VARCHAR(255) UNIQUE NOT NULL,
         plan_type VARCHAR(50) NOT NULL,
         billing_period VARCHAR(20) NOT NULL,
@@ -1495,9 +1444,7 @@ def create_all_tables():
         create_campaign_media_discoveries(conn) # WORKFLOW OPTIMIZATION: Depends on CAMPAIGNS, MEDIA
         create_password_reset_tokens_table(conn)
         # Create Stripe-related tables
-        create_payment_methods_table(conn)
         create_subscription_history_table(conn)
-        create_invoices_table(conn)
         create_price_products_table(conn)
         create_webhook_events_table(conn)
         # Create Nylas-related tables

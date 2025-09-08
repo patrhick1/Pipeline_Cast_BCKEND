@@ -55,7 +55,8 @@ class TaskScheduler:
             'qualitative_assessment': asyncio.Semaphore(1),     # Only 1 concurrent
             'workflow_health_check': asyncio.Semaphore(1),      # Only 1 concurrent
             'match_notifications_morning': asyncio.Semaphore(1), # Only 1 concurrent
-            'match_notifications_afternoon': asyncio.Semaphore(1) # Only 1 concurrent
+            'match_notifications_afternoon': asyncio.Semaphore(1), # Only 1 concurrent
+            'check_expired_subscriptions': asyncio.Semaphore(1)  # Only 1 concurrent
         }
         
         logger.info("TaskScheduler initialized with concurrency controls")
@@ -178,6 +179,14 @@ class TaskScheduler:
             task_function=self._run_smart_send_for_campaigns,
             schedule_type=ScheduleType.INTERVAL,
             interval_seconds=15 * 60  # 15 minutes
+        ))
+        
+        # Subscription expiration check - daily at 01:00
+        self.register_task(ScheduledTask(
+            name="check_expired_subscriptions",
+            task_function=self._check_expired_subscriptions,
+            schedule_type=ScheduleType.DAILY,
+            time_of_day="01:00"  # 1 AM UTC
         ))
         
         logger.info(f"Registered {len(self.scheduled_tasks)} default background tasks")
@@ -402,6 +411,17 @@ class TaskScheduler:
             logger.info("Smart send task completed successfully.")
         except Exception as e:
             logger.error(f"Error running smart send task: {e}", exc_info=True)
+    
+    async def _check_expired_subscriptions(self):
+        """Check for and process expired subscriptions."""
+        try:
+            from podcast_outreach.services.subscription_expiration_service import subscription_expiration_service
+            result = await subscription_expiration_service.check_and_process_expired_subscriptions()
+            logger.info(f"Subscription expiration check completed. Processed: {result['processed']}, Errors: {result['errors']}")
+            if result['users']:
+                logger.info(f"Downgraded users: {', '.join(result['users'])}")
+        except Exception as e:
+            logger.error(f"Error checking expired subscriptions: {e}", exc_info=True)
     
     def get_task_status(self) -> Dict[str, Any]:
         """Get status of all scheduled tasks"""

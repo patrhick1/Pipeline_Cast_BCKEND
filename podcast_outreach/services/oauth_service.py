@@ -20,7 +20,7 @@ from ..database.queries import campaigns as campaign_queries
 from ..database.queries import client_profiles as client_profile_queries
 from ..database.queries import onboarding_queries
 from ..api.dependencies import prepare_session_data
-from ..config import FRONTEND_ORIGIN, BACKEND_URL
+from ..config import FRONTEND_ORIGIN, BACKEND_URL, FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
 from .email_service import email_service
 
 logger = logging.getLogger(__name__)
@@ -332,8 +332,7 @@ class OAuthService:
         # Create client profile
         profile_data = {
             "plan_type": "free",
-            "daily_discovery_allowance": 10,
-            "weekly_discovery_allowance": 50,
+            "weekly_discovery_allowance": FREE_PLAN_WEEKLY_DISCOVERY_LIMIT,
         }
         await client_profile_queries.create_client_profile(created_person["person_id"], profile_data)
         

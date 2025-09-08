@@ -31,7 +31,7 @@ from podcast_outreach.database.queries import placements as placement_queries
 from podcast_outreach.database.queries import client_profiles as client_profile_queries
 from podcast_outreach.database.queries import pitches as pitch_queries
 from podcast_outreach.config import ( # For default allowances
-    FREE_PLAN_DAILY_DISCOVERY_LIMIT, FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
+    FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
 )
 from podcast_outreach.services.tasks.manager import task_manager
 from ..schemas.settings_schemas import ProfileImageUpdateRequest # Import the new schema

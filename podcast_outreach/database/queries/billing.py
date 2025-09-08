@@ -3,8 +3,9 @@ Database queries for billing and payment operations.
 """
 
 from typing import Dict, List, Optional, Any
-from datetime import datetime
+from datetime import datetime, timezone
 import asyncpg
+import json
 import logging
 
 logger = logging.getLogger(__name__)
@@ -41,64 +42,6 @@ class BillingQueries:
         return dict(row) if row else None
     
     @staticmethod
-    async def create_payment_method(
-        conn: asyncpg.Connection,
-        person_id: int,
-        stripe_payment_method_id: str,
-        type: str,
-        last4: Optional[str] = None,
-        brand: Optional[str] = None,
-        exp_month: Optional[int] = None,
-        exp_year: Optional[int] = None,
-        is_default: bool = False
-    ) -> int:
-        """Create a payment method record"""
-        # If setting as default, unset other defaults first
-        if is_default:
-            await conn.execute("""
-                UPDATE payment_methods 
-                SET is_default = FALSE 
-                WHERE person_id = $1
-            """, person_id)
-        
-        row = await conn.fetchrow("""
-            INSERT INTO payment_methods (
-                person_id, stripe_payment_method_id, type, 
-                last4, brand, exp_month, exp_year, is_default
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-            RETURNING id
-        """, person_id, stripe_payment_method_id, type, 
-            last4, brand, exp_month, exp_year, is_default)
-        
-        return row['id']
-    
-    @staticmethod
-    async def get_payment_methods(
-        conn: asyncpg.Connection,
-        person_id: int
-    ) -> List[Dict[str, Any]]:
-        """Get all payment methods for a person"""
-        rows = await conn.fetch("""
-            SELECT * FROM payment_methods 
-            WHERE person_id = $1 
-            ORDER BY is_default DESC, created_at DESC
-        """, person_id)
-        return [dict(row) for row in rows]
-    
-    @staticmethod
-    async def delete_payment_method(
-        conn: asyncpg.Connection,
-        person_id: int,
-        stripe_payment_method_id: str
-    ) -> bool:
-        """Delete a payment method"""
-        result = await conn.execute("""
-            DELETE FROM payment_methods 
-            WHERE person_id = $1 AND stripe_payment_method_id = $2
-        """, person_id, stripe_payment_method_id)
-        return result != 'DELETE 0'
-    
-    @staticmethod
     async def create_subscription_history(
         conn: asyncpg.Connection,
         client_profile_id: int,
@@ -118,7 +61,7 @@ class BillingQueries:
                 stripe_product_id, plan_type, status,
                 current_period_start, current_period_end,
                 cancel_at_period_end, canceled_at, trial_start, trial_end, metadata
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
             RETURNING id
         """, client_profile_id, stripe_subscription_id, stripe_price_id,
             stripe_product_id, plan_type, status,
@@ -127,7 +70,7 @@ class BillingQueries:
             kwargs.get('canceled_at'),
             kwargs.get('trial_start'),
             kwargs.get('trial_end'),
-            kwargs.get('metadata', {}))
+            json.dumps(kwargs.get('metadata', {})))
         
         return row['id']
     
@@ -171,7 +114,7 @@ class BillingQueries:
         subscription_status: str,
         subscription_ends_at: Optional[datetime],
         plan_type: str,
-        plan_limits: Dict[str, int]
+        weekly_match_allowance: int
     ) -> None:
         """Update client profile with subscription information"""
         await conn.execute("""
@@ -180,62 +123,12 @@ class BillingQueries:
                 subscription_status = $2,
                 subscription_ends_at = $3,
                 plan_type = $4,
-                daily_discovery_allowance = $5,
-                weekly_discovery_allowance = $6,
+                weekly_match_allowance = $5,
                 updated_at = NOW()
-            WHERE client_profile_id = $7
+            WHERE client_profile_id = $6
         """, subscription_provider_id, subscription_status, subscription_ends_at,
-            plan_type, plan_limits['daily_discovery_allowance'],
-            plan_limits['weekly_discovery_allowance'], client_profile_id)
-    
-    @staticmethod
-    async def create_invoice(
-        conn: asyncpg.Connection,
-        person_id: int,
-        stripe_invoice_id: str,
-        stripe_subscription_id: Optional[str],
-        invoice_number: Optional[str],
-        amount_paid: int,
-        amount_due: int,
-        currency: str,
-        status: str,
-        **kwargs
-    ) -> int:
-        """Create an invoice record"""
-        row = await conn.fetchrow("""
-            INSERT INTO invoices (
-                person_id, stripe_invoice_id, stripe_subscription_id,
-                invoice_number, amount_paid, amount_due, currency, status,
-                billing_reason, invoice_pdf, hosted_invoice_url,
-                paid_at, due_date, metadata
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-            RETURNING id
-        """, person_id, stripe_invoice_id, stripe_subscription_id,
-            invoice_number, amount_paid, amount_due, currency, status,
-            kwargs.get('billing_reason'),
-            kwargs.get('invoice_pdf'),
-            kwargs.get('hosted_invoice_url'),
-            kwargs.get('paid_at'),
-            kwargs.get('due_date'),
-            kwargs.get('metadata', {}))
-        
-        return row['id']
-    
-    @staticmethod
-    async def get_invoices(
-        conn: asyncpg.Connection,
-        person_id: int,
-        limit: int = 10,
-        offset: int = 0
-    ) -> List[Dict[str, Any]]:
-        """Get invoices for a person"""
-        rows = await conn.fetch("""
-            SELECT * FROM invoices 
-            WHERE person_id = $1 
-            ORDER BY created_at DESC 
-            LIMIT $2 OFFSET $3
-        """, person_id, limit, offset)
-        return [dict(row) for row in rows]
+            plan_type, weekly_match_allowance,
+            client_profile_id)
     
     @staticmethod
     async def create_or_update_price_product(
@@ -300,18 +193,24 @@ class BillingQueries:
         Returns True if this is a new event, False if already processed.
         """
         try:
-            await conn.execute("""
+            # Convert payload dict to JSON for JSONB column
+            result = await conn.fetchval("""
                 INSERT INTO webhook_events (
                     stripe_event_id, event_type, payload, 
                     processed, error_message, processed_at
-                ) VALUES ($1, $2, $3, $4, $5, $6)
-            """, stripe_event_id, event_type, payload,
+                ) VALUES ($1, $2, $3::jsonb, $4, $5, $6)
+                ON CONFLICT (stripe_event_id) DO NOTHING
+                RETURNING stripe_event_id
+            """, stripe_event_id, event_type, json.dumps(payload),
                 processed, error_message,
                 datetime.now(timezone.utc) if processed else None)
-            return True
-        except asyncpg.UniqueViolationError:
-            # Event already processed
-            return False
+            
+            # If result is not None, the insert succeeded (new event)
+            # If result is None, it was a conflict (already processed)
+            return result is not None
+        except Exception as e:
+            logger.error(f"Error recording webhook event: {e}")
+            raise
     
     @staticmethod
     async def mark_webhook_processed(

@@ -211,8 +211,23 @@ async def send_match_notification_email(
 ) -> bool:
     """Send email notification about pending match suggestions"""
     try:
-        # Determine match limit based on plan
-        match_limit = 50 if plan_type == 'free' else 200
+        # Determine match limit and plan-specific messages
+        if plan_type == 'free':
+            match_limit = 50
+            plan_specific_message = 'As a free plan user, you can approve up to 50 matches per week.'
+            limit_period = 'per week'
+        elif plan_type == 'paid_basic':
+            match_limit = 200
+            plan_specific_message = 'As a Basic plan user, you can approve up to 200 matches.'
+            limit_period = 'total'
+        elif plan_type == 'paid_premium':
+            match_limit = 500
+            plan_specific_message = 'As a Premium plan user, you can approve up to 500 matches.'
+            limit_period = 'total'
+        else: # Default to free
+            match_limit = 50
+            plan_specific_message = 'As a free plan user, you can approve up to 50 matches per week.'
+            limit_period = 'per week'
         
         # Email content
         subject = f"🎯 {pending_count} New Podcast Matches Ready for Review!"
@@ -247,7 +262,7 @@ async def send_match_notification_email(
                     <ul style="margin: 10px 0;">
                         <li><strong>{pending_count}</strong> podcasts matched your criteria</li>
                         <li>All have been vetted and scored by our AI</li>
-                        <li>Your plan allows up to <strong>{match_limit}</strong> matches {'per week' if plan_type == 'free' else 'total'}</li>
+                        <li>Your plan allows up to <strong>{match_limit}</strong> matches {limit_period}</li>
                     </ul>
                 </div>
                 
@@ -272,7 +287,7 @@ async def send_match_notification_email(
                 
                 <p style="color: #666; font-size: 14px;">
                     You're receiving this email because you have pending matches that need your review. 
-                    {'As a free plan user, you can approve up to 50 matches per week.' if plan_type == 'free' else 'As a paid plan user, you can approve up to 200 matches.'}
+                    {plan_specific_message}
                 </p>
                 
                 <p style="color: #666; font-size: 14px;">
@@ -296,7 +311,7 @@ async def send_match_notification_email(
         Your Match Summary:
         - {pending_count} podcasts matched your criteria
         - All have been vetted and scored by our AI
-        - Your plan allows up to {match_limit} matches {'per week' if plan_type == 'free' else 'total'}
+        - Your plan allows up to {match_limit} matches {limit_period}
         
         Top Matches:
         {chr(10).join([f"- {m['podcast_name']} (Score: {m['vetting_score']:.0f}/100)" for m in sample_matches[:5]])}
@@ -308,7 +323,7 @@ async def send_match_notification_email(
         Action Required: Please review and approve/reject these matches to move forward with your outreach campaign.
         
         You're receiving this email because you have pending matches that need your review.
-        {'As a free plan user, you can approve up to 50 matches per week.' if plan_type == 'free' else 'As a paid plan user, you can approve up to 200 matches.'}
+        {plan_specific_message}
         
         Need help? Reply to this email or contact us at {self.support_email}
         

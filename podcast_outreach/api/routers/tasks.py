@@ -43,6 +43,7 @@ async def trigger_automation_api(
         "run_vetting_pipeline",
         "create_matches_for_enriched_media",
         "workflow_health_check",
+        "check_expired_subscriptions",
     }
 
     if action not in valid_actions:
@@ -96,6 +97,13 @@ async def trigger_automation_api(
         
         elif action == "workflow_health_check":
             task_manager.run_workflow_health_check(task_id)
+        
+        elif action == "check_expired_subscriptions":
+            # Run subscription expiration check directly
+            from podcast_outreach.services.subscription_expiration_service import subscription_expiration_service
+            import asyncio
+            result = asyncio.create_task(subscription_expiration_service.check_and_process_expired_subscriptions())
+            task_manager.start_task(task_id, "check_expired_subscriptions")
     
     except Exception as e:
         task_manager.cleanup_task(task_id)

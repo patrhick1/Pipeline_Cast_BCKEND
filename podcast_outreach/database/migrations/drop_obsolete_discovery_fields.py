@@ -45,7 +45,8 @@ WITH data_migration AS (
         -- Set weekly match allowance if not already set
         weekly_match_allowance = CASE 
             WHEN weekly_match_allowance IS NULL AND plan_type = 'free' THEN 50
-            WHEN weekly_match_allowance IS NULL AND plan_type != 'free' THEN 200
+            WHEN weekly_match_allowance IS NULL AND plan_type = 'paid_basic' THEN 200
+            WHEN weekly_match_allowance IS NULL AND plan_type = 'paid_premium' THEN 500
             ELSE weekly_match_allowance
         END,
         updated_at = NOW()
@@ -106,7 +107,9 @@ SET
     current_weekly_discoveries = COALESCE(current_weekly_matches, 0),
     weekly_discovery_allowance = CASE 
         WHEN plan_type = 'free' THEN 50
-        ELSE 200
+        WHEN plan_type = 'paid_basic' THEN 200
+        WHEN plan_type = 'paid_premium' THEN 500
+        ELSE 50
     END,
     daily_discovery_allowance = CASE 
         WHEN plan_type = 'free' THEN 10

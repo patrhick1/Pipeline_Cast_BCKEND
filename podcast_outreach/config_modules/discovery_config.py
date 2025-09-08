@@ -49,7 +49,7 @@ DISCOVERY_CONFIG = {
             'placement_management_enabled': False,
         },
         'paid_basic': {
-            'weekly_match_limit': None,  # Unlimited
+            'weekly_match_limit': 200,  # Matches where vetting_score >= threshold
             'preview_limit': None,
             'max_discoveries_per_request': 500,
             'enrichment_enabled': True,
@@ -59,7 +59,7 @@ DISCOVERY_CONFIG = {
             'placement_management_enabled': True,
         },
         'paid_premium': {
-            'weekly_match_limit': None,  # Unlimited
+            'weekly_match_limit': 500,  # Matches where vetting_score >= threshold
             'preview_limit': None,
             'max_discoveries_per_request': 1000,
             'enrichment_enabled': True,

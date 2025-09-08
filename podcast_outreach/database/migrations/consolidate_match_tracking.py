@@ -32,12 +32,15 @@ UPDATE client_profiles
 SET 
     weekly_match_allowance = CASE 
         WHEN plan_type = 'free' THEN 50
-        ELSE 200  -- Paid users get 200
+        WHEN plan_type = 'paid_basic' THEN 200
+        WHEN plan_type = 'paid_premium' THEN 500
+        ELSE 200  -- Default for any other paid plans
     END,
     updated_at = NOW()
 WHERE weekly_match_allowance IS NULL 
    OR (plan_type = 'free' AND weekly_match_allowance != 50)
-   OR (plan_type != 'free' AND weekly_match_allowance != 200);
+   OR (plan_type = 'paid_basic' AND weekly_match_allowance != 200)
+   OR (plan_type = 'paid_premium' AND weekly_match_allowance != 500);
 
 -- Step 2: Migrate any auto_discovery_matches to current_weekly_matches for paid users
 UPDATE client_profiles
@@ -166,10 +169,10 @@ $$ LANGUAGE plpgsql;
 
 -- Step 6: Update column comments for clarity
 COMMENT ON COLUMN client_profiles.current_weekly_matches IS 
-'Count of quality matches (vetting_score >= 50) created this week. Used for both free (limit: 50) and paid (limit: 200) users.';
+'Count of quality matches (vetting_score >= 50) created this week. Used for both free (limit: 50) and paid (limits: 200/500) users.';
 
 COMMENT ON COLUMN client_profiles.weekly_match_allowance IS 
-'Weekly limit for quality matches. 50 for free users, 200 for paid users.';
+'Weekly limit for quality matches. 50 for free, 200 for paid_basic, 500 for paid_premium.';
 
 COMMENT ON COLUMN client_profiles.auto_discovery_matches_this_week IS 
 'DEPRECATED: Now using current_weekly_matches for all users. Kept for backward compatibility.';
@@ -308,7 +311,8 @@ async def up():
                 SELECT 
                     COUNT(*) as total_users,
                     COUNT(CASE WHEN weekly_match_allowance = 50 THEN 1 END) as free_users_with_limit,
-                    COUNT(CASE WHEN weekly_match_allowance = 200 THEN 1 END) as paid_users_with_limit,
+                    COUNT(CASE WHEN weekly_match_allowance = 200 THEN 1 END) as paid_basic_users_with_limit,
+                    COUNT(CASE WHEN weekly_match_allowance = 500 THEN 1 END) as paid_premium_users_with_limit,
                     SUM(current_weekly_matches) as total_weekly_matches,
                     MAX(current_weekly_matches) as max_weekly_matches
                 FROM client_profiles
@@ -325,14 +329,16 @@ async def up():
             logger.info("MIGRATION COMPLETED SUCCESSFULLY")
             logger.info("="*60)
             logger.info(f"Free users with 50 limit: {new_state['free_users_with_limit']}")
-            logger.info(f"Paid users with 200 limit: {new_state['paid_users_with_limit']}")
+            logger.info(f"Paid Basic users with 200 limit: {new_state['paid_basic_users_with_limit']}")
+            logger.info(f"Paid Premium users with 500 limit: {new_state['paid_premium_users_with_limit']}")
             logger.info(f"Total weekly matches tracked: {new_state['total_weekly_matches']}")
             logger.info(f"Max weekly matches for any user: {new_state['max_weekly_matches']}")
             logger.info(f"Functions created: {[f['proname'] for f in functions_check]}")
             logger.info("\nKey changes:")
             logger.info("✓ All users now tracked in current_weekly_matches")
             logger.info("✓ Free users: 50 match limit")
-            logger.info("✓ Paid users: 200 match limit")
+            logger.info("✓ Paid Basic users: 200 match limit")
+            logger.info("✓ Paid Premium users: 500 match limit")
             logger.info("✓ Weekly reset function created")
             logger.info("✓ Trigger updated to increment for all users")
             

@@ -205,7 +205,12 @@ class AutomatedDiscoveryService:
             cp.weekly_match_allowance,
             -- Calculate remaining matches based on unified limit
             COALESCE(cp.weekly_match_allowance, 
-                CASE WHEN cp.plan_type = 'free' THEN 50 ELSE 200 END
+                CASE 
+                    WHEN cp.plan_type = 'free' THEN 50
+                    WHEN cp.plan_type = 'paid_basic' THEN 200
+                    WHEN cp.plan_type = 'paid_premium' THEN 500
+                    ELSE 50
+                END
             ) - COALESCE(cp.current_weekly_matches, 0) as remaining_auto_matches
         FROM campaigns c
         JOIN people p ON c.person_id = p.person_id
@@ -226,7 +231,12 @@ class AutomatedDiscoveryService:
         AND (
             -- All users: still have weekly match allowance
             cp.current_weekly_matches < COALESCE(cp.weekly_match_allowance, 
-                CASE WHEN cp.plan_type = 'free' THEN 50 ELSE 200 END
+                CASE 
+                    WHEN cp.plan_type = 'free' THEN 50
+                    WHEN cp.plan_type = 'paid_basic' THEN 200
+                    WHEN cp.plan_type = 'paid_premium' THEN 500
+                    ELSE 50
+                END
             )
         )
         ORDER BY 
@@ -671,7 +681,12 @@ class AutomatedDiscoveryService:
             cp.weekly_match_allowance,
             -- Calculate remaining matches based on unified limit
             COALESCE(cp.weekly_match_allowance, 
-                CASE WHEN cp.plan_type = 'free' THEN 50 ELSE 200 END
+                CASE 
+                    WHEN cp.plan_type = 'free' THEN 50
+                    WHEN cp.plan_type = 'paid_basic' THEN 200
+                    WHEN cp.plan_type = 'paid_premium' THEN 500
+                    ELSE 50
+                END
             ) - COALESCE(cp.current_weekly_matches, 0) as remaining_auto_matches
         FROM campaigns c
         JOIN people p ON c.person_id = p.person_id

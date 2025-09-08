@@ -22,8 +22,9 @@ from podcast_outreach.integrations.podscan import PodscanAPIClient
 from podcast_outreach.services.media.podcast_fetcher import MediaFetcher # MediaFetcher handles enrichment and upsert
 
 from podcast_outreach.config import (
-    FREE_PLAN_DAILY_DISCOVERY_LIMIT, FREE_PLAN_WEEKLY_DISCOVERY_LIMIT,
-    PAID_PLAN_DAILY_DISCOVERY_LIMIT, PAID_PLAN_WEEKLY_DISCOVERY_LIMIT,
+    FREE_PLAN_WEEKLY_DISCOVERY_LIMIT,
+    PAID_BASIC_PLAN_WEEKLY_DISCOVERY_LIMIT,
+    PAID_PREMIUM_PLAN_WEEKLY_DISCOVERY_LIMIT,
     LISTENNOTES_PAGE_SIZE, # Assuming these are defined in config or use defaults
     PODSCAN_PAGE_SIZE,
     API_CALL_DELAY
@@ -33,11 +34,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/client", tags=["Client Portal"])
 
 # --- Helper to get plan limits (already provided, ensure it's here) ---
-def _get_plan_limits(plan_type: str) -> tuple[int, int]:
+def _get_plan_limits(plan_type: str) -> int:
     if plan_type == 'free':
-        return FREE_PLAN_DAILY_DISCOVERY_LIMIT, FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
-    elif plan_type == 'paid_basic': # Example, add more plans as needed
-        return PAID_PLAN_DAILY_DISCOVERY_LIMIT, PAID_PLAN_WEEKLY_DISCOVERY_LIMIT
+        return FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
+    elif plan_type == 'paid_basic':
+        return PAID_BASIC_PLAN_WEEKLY_DISCOVERY_LIMIT
+    elif plan_type == 'paid_premium':
+        return PAID_PREMIUM_PLAN_WEEKLY_DISCOVERY_LIMIT
     else:
         logger.warning(f"Unknown plan_type '{plan_type}', defaulting to free plan limits.")
         return FREE_PLAN_DAILY_DISCOVERY_LIMIT, FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
@@ -51,10 +54,9 @@ async def get_client_discovery_status(current_user: dict = Depends(get_current_u
     person_id = current_user["person_id"]
     profile = await client_profile_queries.reset_discovery_counts_if_needed(person_id) # Resets counts if day/week changed
     if not profile:
-        default_daily, default_weekly = _get_plan_limits('free')
+        default_weekly = _get_plan_limits('free')
         profile_data_to_create = {
             "plan_type": "free",
-            "daily_discovery_allowance": default_daily,
             "weekly_discovery_allowance": default_weekly,
         }
         profile = await client_profile_queries.create_client_profile(person_id, profile_data_to_create)
@@ -62,19 +64,17 @@ async def get_client_discovery_status(current_user: dict = Depends(get_current_u
              raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Could not retrieve or create client profile.")
 
     # Using new match tracking fields instead of old discovery fields
-    daily_allowance = profile.get('daily_discovery_allowance', FREE_PLAN_DAILY_DISCOVERY_LIMIT)  # Keep for backward compatibility
     weekly_allowance = profile.get('weekly_match_allowance', 50) if profile.get('plan_type') == 'free' else profile.get('weekly_discovery_allowance', FREE_PLAN_WEEKLY_DISCOVERY_LIMIT)
-    daily_used = 0  # Daily tracking deprecated, using weekly only
     weekly_used = profile.get('current_weekly_matches', 0)
 
     return schemas.ClientDiscoveryStatusSchema(
         person_id=person_id,
         plan_type=profile.get('plan_type', 'free'),
-        daily_discoveries_used=daily_used,
-        daily_discovery_allowance=daily_allowance,
+        daily_discoveries_used=0,
+        daily_discovery_allowance=0,
         weekly_discoveries_used=weekly_used,
         weekly_discovery_allowance=weekly_allowance,
-        can_discover_today=(daily_used < daily_allowance),
+        can_discover_today=True,
         can_discover_this_week=(weekly_used < weekly_allowance)
     )
 
@@ -93,9 +93,6 @@ async def client_discover_podcast_previews(campaign_id: uuid.UUID, current_user:
     profile = await client_profile_queries.reset_discovery_counts_if_needed(person_id)
     if not profile:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Client profile error.")
-
-    daily_allowance = profile.get('daily_discovery_allowance', FREE_PLAN_DAILY_DISCOVERY_LIMIT)
-    weekly_allowance = profile.get('weekly_discovery_allowance', FREE_PLAN_WEEKLY_DISCOVERY_LIMIT)
 
     # Check weekly match limits (daily limits deprecated)
     current_weekly_matches = profile.get('current_weekly_matches', 0)
@@ -208,7 +205,7 @@ async def client_discover_podcasts(
     """
     Full discovery endpoint for clients with enrichment and vetting.
     Free clients: limited to 50 matches/week (where vetting_score >= 50)
-    Paid clients: unlimited matches
+    Paid clients: 200-500 matches depending on plan
     
     This runs the same discovery pipeline as admin but with client-specific limits.
     """
@@ -241,7 +238,7 @@ async def client_discover_podcasts(
         if remaining_matches is not None and remaining_matches == 0:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="You have reached your weekly limit of 50 matches. Upgrade to a paid plan for unlimited matches."
+                detail="You have reached your weekly limit of 50 matches. Upgrade to a paid plan for more matches."
             )
         
         # Adjust max_matches if it would exceed remaining limit
@@ -537,11 +534,8 @@ async def get_auto_discovery_status(
     
     # Calculate remaining auto-discoveries
     # Use unified tracking for both free and paid users
-    if profile['plan_type'] == 'free':
-        remaining_this_week = 50 - profile.get('current_weekly_matches', 0)
-    else:
-        # Paid users now also use current_weekly_matches with 200 limit
-        remaining_this_week = 200 - profile.get('current_weekly_matches', 0)
+    weekly_limit = _get_plan_limits(profile['plan_type'])
+    remaining_this_week = weekly_limit - profile.get('current_weekly_matches', 0)
     
     return {
         "campaign_id": campaign_id,
@@ -550,7 +544,7 @@ async def get_auto_discovery_status(
         "auto_discovery_last_run": campaign.get('auto_discovery_last_run'),
         "plan_type": profile['plan_type'],
         "remaining_auto_discoveries_this_week": remaining_this_week,
-        "weekly_limit": 50 if profile['plan_type'] == 'free' else 200
+        "weekly_limit": weekly_limit
     }
 
 # --- POST /client/request-match-review (already provided, ensure it's here) ---

@@ -2,6 +2,7 @@
 API endpoints for billing and subscription management.
 """
 
+import json
 from fastapi import APIRouter, Depends, HTTPException, Request, Header
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
@@ -13,6 +14,7 @@ from datetime import datetime, timezone
 from ..dependencies import get_current_user
 from ...database.connection import get_db_pool
 from ...database.queries.billing import BillingQueries
+from ...config import FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
 from ...services.stripe_service import StripeService
 
 logger = logging.getLogger(__name__)
@@ -20,8 +22,17 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/billing", tags=["billing"])
 
 # Request/Response Models
+class PlanResponse(BaseModel):
+    stripe_product_id: str
+    stripe_price_id: str
+    plan_type: str
+    billing_period: str
+    amount: int
+    currency: str
+    features: Dict[str, Any]
+
 class CheckoutSessionRequest(BaseModel):
-    plan_type: str = Field(..., description="Plan type: 'paid_basic' or 'paid_premium'")
+    plan_type: str = Field(..., description="Plan type: 'paid_basic', 'paid_premium', or a Stripe price ID (e.g., 'price_...')")
     billing_period: str = Field(..., description="Billing period: 'monthly' or 'yearly'")
     success_url: Optional[str] = Field(None, description="URL to redirect after successful payment")
     cancel_url: Optional[str] = Field(None, description="URL to redirect if customer cancels")
@@ -36,25 +47,31 @@ class SubscriptionResponse(BaseModel):
     status: str
     current_period_end: Optional[datetime]
     cancel_at_period_end: bool = False
-    payment_method: Optional[Dict[str, Any]]
+    payment_method: Optional[Dict[str, Any]] = None
 
-class InvoiceResponse(BaseModel):
-    invoice_id: str
-    amount_paid: int
-    currency: str
-    status: str
-    invoice_pdf: Optional[str]
-    created_at: datetime
 
-class PaymentMethodResponse(BaseModel):
-    id: int
-    payment_method_id: str
-    type: str
-    last4: Optional[str]
-    brand: Optional[str]
-    exp_month: Optional[int]
-    exp_year: Optional[int]
-    is_default: bool
+@router.get("/plans", response_model=List[PlanResponse])
+async def get_available_plans():
+    """Get all active subscription plans."""
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            plans = await BillingQueries.get_active_prices(conn)
+            return [
+                PlanResponse(
+                    stripe_product_id=plan['stripe_product_id'],
+                    stripe_price_id=plan['stripe_price_id'],
+                    plan_type=plan['plan_type'],
+                    billing_period=plan['billing_period'],
+                    amount=plan['amount'],
+                    currency=plan['currency'],
+                    features=json.loads(plan['features']) if isinstance(plan['features'], str) else plan['features'] or {}
+                )
+                for plan in plans
+            ]
+        except Exception as e:
+            logger.error(f"Failed to get available plans: {str(e)}")
+            raise HTTPException(status_code=500, detail="Failed to retrieve subscription plans")
 
 @router.post("/checkout-session", response_model=CheckoutSessionResponse)
 async def create_checkout_session(
@@ -68,7 +85,7 @@ async def create_checkout_session(
             # Get or create Stripe customer
             if not current_user.get('stripe_customer_id'):
                 customer = await StripeService.create_customer(
-                    email=current_user['email'],
+                    email=current_user['username'],  # username is the email
                     name=current_user.get('full_name'),
                     metadata={'person_id': str(current_user['person_id'])}
                 )
@@ -79,15 +96,20 @@ async def create_checkout_session(
             else:
                 stripe_customer_id = current_user['stripe_customer_id']
             
-            # Map plan type and billing period to Stripe price ID
-            price_key = f"STRIPE_PRICE_{request.plan_type.upper()}_{request.billing_period.upper()}"
-            price_id = os.getenv(price_key)
-            
-            if not price_id:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Invalid plan type or billing period combination"
-                )
+            # Check if plan_type is already a Stripe price ID
+            if request.plan_type.startswith('price_'):
+                # Direct price ID provided
+                price_id = request.plan_type
+            else:
+                # Map plan type and billing period to Stripe price ID
+                price_key = f"STRIPE_PRICE_{request.plan_type.upper()}_{request.billing_period.upper()}"
+                price_id = os.getenv(price_key)
+                
+                if not price_id:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Invalid plan type or billing period combination"
+                    )
             
             # Create checkout session
             base_url = os.getenv('FRONTEND_URL', 'http://localhost:3000')
@@ -120,12 +142,17 @@ async def get_subscription(current_user: dict = Depends(get_current_user)):
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         try:
+            # Log current user data for debugging
+            logger.info(f"Getting subscription for user: {current_user.get('username')}, person_id: {current_user.get('person_id')}")
+            logger.debug(f"Current user data: {current_user}")
+            
             # Get client profile
             client_profile = await conn.fetchrow("""
                 SELECT * FROM client_profiles WHERE person_id = $1
             """, current_user['person_id'])
             
             if not client_profile:
+                logger.info(f"No client profile found for person_id: {current_user['person_id']}")
                 return SubscriptionResponse(
                     subscription_id=None,
                     plan_type='free',
@@ -133,9 +160,11 @@ async def get_subscription(current_user: dict = Depends(get_current_user)):
                     current_period_end=None
                 )
             
+            logger.info(f"Client profile found: plan_type={client_profile['plan_type']}, subscription_provider_id={client_profile['subscription_provider_id']}")
+            
             response = SubscriptionResponse(
                 subscription_id=client_profile['subscription_provider_id'],
-                plan_type=client_profile['plan_type'],
+                plan_type=client_profile['plan_type'] or 'free',
                 status=client_profile['subscription_status'] or 'inactive',
                 current_period_end=client_profile['subscription_ends_at']
             )
@@ -158,11 +187,12 @@ async def get_subscription(current_user: dict = Depends(get_current_user)):
                         }
                 except Exception as e:
                     logger.error(f"Failed to fetch Stripe subscription: {str(e)}")
+                    # Continue without Stripe details - don't fail the entire request
             
             return response
             
         except Exception as e:
-            logger.error(f"Failed to get subscription: {str(e)}")
+            logger.error(f"Failed to get subscription: {str(e)}", exc_info=True)
             raise HTTPException(status_code=500, detail="Failed to get subscription details")
 
 @router.post("/cancel-subscription")
@@ -197,7 +227,7 @@ async def cancel_subscription(
                     'canceled',
                     None,
                     'free',
-                    StripeService.get_plan_limits('free')
+                    FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
                 )
             else:
                 # Just update the subscription status
@@ -221,84 +251,39 @@ async def create_portal_session(
     current_user: dict = Depends(get_current_user)
 ):
     """Create a Stripe billing portal session for customer self-service."""
-    try:
-        if not current_user.get('stripe_customer_id'):
-            raise HTTPException(status_code=404, detail="No billing account found")
-        
-        base_url = os.getenv('FRONTEND_URL', 'http://localhost:3000')
-        return_url = return_url or f"{base_url}/billing"
-        
-        session = await StripeService.create_billing_portal_session(
-            current_user['stripe_customer_id'],
-            return_url
-        )
-        
-        # Return redirect response
-        return RedirectResponse(url=session.url, status_code=303)
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to create portal session: {str(e)}")
-        raise HTTPException(status_code=500, detail="Failed to create billing portal session")
-
-@router.get("/invoices", response_model=List[InvoiceResponse])
-async def list_invoices(
-    limit: int = 10,
-    offset: int = 0,
-    current_user: dict = Depends(get_current_user)
-):
-    """List invoices for the current user."""
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         try:
-            invoices = await BillingQueries.get_invoices(
-                conn, current_user['person_id'], limit, offset
+            stripe_customer_id = current_user.get('stripe_customer_id')
+            
+            # If not in session, fetch from database
+            if not stripe_customer_id:
+                person = await conn.fetchrow("""
+                    SELECT stripe_customer_id FROM people WHERE person_id = $1
+                """, current_user['person_id'])
+                
+                if person:
+                    stripe_customer_id = person['stripe_customer_id']
+            
+            if not stripe_customer_id:
+                raise HTTPException(status_code=404, detail="No billing account found")
+            
+            base_url = os.getenv('FRONTEND_URL', 'http://localhost:3000')
+            return_url = return_url or f"{base_url}/billing"
+            
+            session = await StripeService.create_billing_portal_session(
+                stripe_customer_id,
+                return_url
             )
             
-            return [
-                InvoiceResponse(
-                    invoice_id=inv['stripe_invoice_id'],
-                    amount_paid=inv['amount_paid'],
-                    currency=inv['currency'],
-                    status=inv['status'],
-                    invoice_pdf=inv['invoice_pdf'],
-                    created_at=inv['created_at']
-                )
-                for inv in invoices
-            ]
+            # Return redirect response
+            return RedirectResponse(url=session.url, status_code=303)
             
+        except HTTPException:
+            raise
         except Exception as e:
-            logger.error(f"Failed to list invoices: {str(e)}")
-            raise HTTPException(status_code=500, detail="Failed to list invoices")
-
-@router.get("/payment-methods", response_model=List[PaymentMethodResponse])
-async def list_payment_methods(current_user: dict = Depends(get_current_user)):
-    """List payment methods for the current user."""
-    pool = await get_db_pool()
-    async with pool.acquire() as conn:
-        try:
-            methods = await BillingQueries.get_payment_methods(
-                conn, current_user['person_id']
-            )
-            
-            return [
-                PaymentMethodResponse(
-                    id=method['id'],
-                    payment_method_id=method['stripe_payment_method_id'],
-                    type=method['type'],
-                    last4=method['last4'],
-                    brand=method['brand'],
-                    exp_month=method['exp_month'],
-                    exp_year=method['exp_year'],
-                    is_default=method['is_default']
-                )
-                for method in methods
-            ]
-            
-        except Exception as e:
-            logger.error(f"Failed to list payment methods: {str(e)}")
-            raise HTTPException(status_code=500, detail="Failed to list payment methods")
+            logger.error(f"Failed to create portal session: {str(e)}")
+            raise HTTPException(status_code=500, detail="Failed to create billing portal session")
 
 @router.post("/webhook")
 async def stripe_webhook(
@@ -320,41 +305,49 @@ async def stripe_webhook(
             payload, stripe_signature, webhook_secret
         )
         
+        # Convert Stripe Event object to dictionary if needed
+        if hasattr(event, 'to_dict_recursive'):
+            event_dict = event.to_dict_recursive()
+        elif hasattr(event, '__dict__'):
+            event_dict = dict(event)
+        else:
+            event_dict = event
+        
         pool = await get_db_pool()
         async with pool.acquire() as conn:
             # Check if we've already processed this event
             is_new_event = await BillingQueries.record_webhook_event(
-                conn, event['id'], event['type'], event
+                conn, event_dict['id'], event_dict['type'], event_dict
             )
             
             if not is_new_event:
-                logger.info(f"Webhook event {event['id']} already processed")
+                logger.info(f"Webhook event {event_dict['id']} already processed")
                 return {"received": True}
             
             try:
                 # Handle different event types
-                if event['type'] == 'customer.subscription.created':
-                    await handle_subscription_created(conn, event['data']['object'])
+                if event_dict['type'] == 'customer.subscription.created':
+                    await handle_subscription_created(conn, event_dict['data']['object'])
                 
-                elif event['type'] == 'customer.subscription.updated':
-                    await handle_subscription_updated(conn, event['data']['object'])
+                elif event_dict['type'] == 'customer.subscription.updated':
+                    await handle_subscription_updated(conn, event_dict['data']['object'])
                 
-                elif event['type'] == 'customer.subscription.deleted':
-                    await handle_subscription_deleted(conn, event['data']['object'])
+                elif event_dict['type'] == 'customer.subscription.deleted':
+                    await handle_subscription_deleted(conn, event_dict['data']['object'])
                 
-                elif event['type'] == 'invoice.paid':
-                    await handle_invoice_paid(conn, event['data']['object'])
+                elif event_dict['type'] == 'invoice.paid':
+                    await handle_invoice_paid(conn, event_dict['data']['object'])
                 
-                elif event['type'] == 'invoice.payment_failed':
-                    await handle_invoice_payment_failed(conn, event['data']['object'])
+                elif event_dict['type'] == 'invoice.payment_failed':
+                    await handle_invoice_payment_failed(conn, event_dict['data']['object'])
                 
                 # Mark as processed
-                await BillingQueries.mark_webhook_processed(conn, event['id'])
+                await BillingQueries.mark_webhook_processed(conn, event_dict['id'])
                 
             except Exception as e:
-                logger.error(f"Error processing webhook event {event['id']}: {str(e)}")
+                logger.error(f"Error processing webhook event {event_dict['id']}: {str(e)}")
                 await BillingQueries.mark_webhook_processed(
-                    conn, event['id'], error_message=str(e)
+                    conn, event_dict['id'], error_message=str(e)
                 )
                 raise
         
@@ -382,7 +375,6 @@ async def handle_subscription_created(conn, subscription):
     # Map plan type
     price_id = subscription['items']['data'][0]['price']['id']
     plan_type = StripeService.map_stripe_plan_to_internal(price_id)
-    plan_limits = StripeService.get_plan_limits(plan_type)
     
     # Create subscription history
     await BillingQueries.create_subscription_history(
@@ -400,6 +392,13 @@ async def handle_subscription_created(conn, subscription):
         trial_end=datetime.fromtimestamp(subscription['trial_end'], tz=timezone.utc) if subscription.get('trial_end') else None
     )
     
+    # Determine weekly match allowance based on plan type
+    weekly_match_allowance = {
+        'free': 50,
+        'paid_basic': 200,
+        'paid_premium': 500
+    }.get(plan_type, 50)  # Default to free tier if unknown
+    
     # Update client profile
     await BillingQueries.update_client_subscription(
         conn,
@@ -408,7 +407,7 @@ async def handle_subscription_created(conn, subscription):
         subscription['status'],
         datetime.fromtimestamp(subscription['current_period_end'], tz=timezone.utc),
         plan_type,
-        plan_limits
+        weekly_match_allowance
     )
 
 async def handle_subscription_updated(conn, subscription):
@@ -452,7 +451,7 @@ async def handle_subscription_deleted(conn, subscription):
         'canceled',
         None,  # Clear end date
         'free',
-        StripeService.get_plan_limits('free')
+        FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
     )
 
 async def handle_invoice_paid(conn, invoice):
@@ -464,23 +463,8 @@ async def handle_invoice_paid(conn, invoice):
     if not person:
         return
     
-    # Create invoice record
-    await BillingQueries.create_invoice(
-        conn,
-        person['person_id'],
-        invoice['id'],
-        invoice.get('subscription'),
-        invoice.get('number'),
-        invoice['amount_paid'],
-        invoice['amount_due'],
-        invoice['currency'],
-        'paid',
-        billing_reason=invoice.get('billing_reason'),
-        invoice_pdf=invoice.get('invoice_pdf'),
-        hosted_invoice_url=invoice.get('hosted_invoice_url'),
-        paid_at=datetime.fromtimestamp(invoice['status_transitions']['paid_at'], tz=timezone.utc) if invoice.get('status_transitions', {}).get('paid_at') else None,
-        due_date=datetime.fromtimestamp(invoice['due_date'], tz=timezone.utc) if invoice.get('due_date') else None
-    )
+    # Invoice paid - no longer storing locally, Stripe handles this
+    logger.info(f"Invoice paid for customer {customer_id}")
 
 async def handle_invoice_payment_failed(conn, invoice):
     """Handle failed invoice payment."""
@@ -491,18 +475,8 @@ async def handle_invoice_payment_failed(conn, invoice):
     if not person:
         return
     
-    await BillingQueries.create_invoice(
-        conn,
-        person['person_id'],
-        invoice['id'],
-        invoice.get('subscription'),
-        invoice.get('number'),
-        0,  # No amount paid
-        invoice['amount_due'],
-        invoice['currency'],
-        'payment_failed',
-        billing_reason=invoice.get('billing_reason')
-    )
+    # Invoice payment failed - no longer storing locally, Stripe handles this
+    logger.warning(f"Invoice payment failed for customer {customer_id}")
     
     # Update subscription status if applicable
     if invoice.get('subscription') and person.get('client_profile_id'):
