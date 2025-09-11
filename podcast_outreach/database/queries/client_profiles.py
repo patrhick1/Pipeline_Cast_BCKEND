@@ -108,10 +108,10 @@ async def create_client_profile(person_id: int, plan_type: str = 'free') -> Opti
         created_at,
         updated_at
     ) VALUES (
-        $1, $2,
+        $1, $2::VARCHAR(50),
         CASE 
-            WHEN $2 = 'paid_premium' THEN 500
-            WHEN $2 = 'paid_basic' THEN 200
+            WHEN $2::VARCHAR(50) = 'paid_premium' THEN 500
+            WHEN $2::VARCHAR(50) = 'paid_basic' THEN 200
             ELSE 50 
         END,  -- Set allowance based on plan
         0,
