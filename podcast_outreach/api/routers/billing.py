@@ -112,7 +112,7 @@ async def create_checkout_session(
                     )
             
             # Create checkout session
-            base_url = os.getenv('FRONTEND_URL', 'http://localhost:3000')
+            base_url = os.getenv('FRONTEND_ORIGIN', 'http://localhost:5173')
             success_url = request.success_url or f"{base_url}/billing/success?session_id={{CHECKOUT_SESSION_ID}}"
             cancel_url = request.cancel_url or f"{base_url}/billing"
             
@@ -268,7 +268,7 @@ async def create_portal_session(
             if not stripe_customer_id:
                 raise HTTPException(status_code=404, detail="No billing account found")
             
-            base_url = os.getenv('FRONTEND_URL', 'http://localhost:3000')
+            base_url = os.getenv('FRONTEND_ORIGIN', 'http://localhost:5173')
             return_url = return_url or f"{base_url}/billing"
             
             session = await StripeService.create_billing_portal_session(
