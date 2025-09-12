@@ -1092,35 +1092,67 @@ Ready to get started?"""
         if isinstance(key_message, dict) and 'value' in key_message:
             key_message = key_message['value']
         
-        # Build comprehensive prompt
-        prompt = f"""Create a specific 2-3 sentence description of the ideal podcast for this guest.
-
-Guest Profile:
-- Expertise: {', '.join(expertise_keywords[:5]) if isinstance(expertise_keywords, list) and expertise_keywords else (', '.join(expertise[:5]) if expertise else 'Various topics')}
-- Topics They Want to Discuss: {', '.join(podcast_topics[:5]) if isinstance(podcast_topics, list) and podcast_topics else (', '.join(keywords[:5]) if keywords else 'Industry insights and experiences')}
-- Their Target Audience: {target_audience or 'Not specified'}
-- Core Message: {key_message or 'Not specified'}
-- Speaking Experience: {speaking_experience or 'New to podcasting'}
-"""
-
-        # Add user's ideal podcast preference if provided
+        # Extract primary areas (top 2-3) for more focused description
+        primary_expertise = expertise_keywords[:3] if isinstance(expertise_keywords, list) and expertise_keywords else (expertise[:3] if expertise else [])
+        primary_topics = podcast_topics[:3] if isinstance(podcast_topics, list) and podcast_topics else (keywords[:3] if keywords else [])
+        
+        # Build prompt using questionnaire's flexible approach
         if user_ideal_podcast:
-            prompt += f"\nUser's Ideal Podcast Preference: {user_ideal_podcast}\n"
-            prompt += "\nUse the user's preference as the foundation, but enhance it with specific details about show format, audience level, and host characteristics."
-        else:
-            prompt += "\nGenerate a description that specifies:"
-            prompt += "\n1. The podcast's target audience and niche"
-            prompt += "\n2. The show format that best suits their expertise (interview, panel, educational, etc.)"
-            prompt += "\n3. The type of host/show that would create the best conversation"
+            # Use Prompt A format when user provided preference
+            prompt = f"""Based on the following client information and their stated preference, create a 2-3 sentence description of the ideal podcasts they should appear on:
 
-        prompt += "\n\nBe specific about podcast characteristics, not just topic keywords."
-        prompt += '\nExample: "Business podcasts targeting mid-level managers seeking practical leadership strategies, particularly interview-format shows that dive deep into real-world case studies and actionable frameworks. Ideal hosts are those who can facilitate discussions about organizational challenges and innovative management approaches."'
+Client's Stated Preference: {user_ideal_podcast}
+
+Additional Context:
+- Current Role: {extracted_data.get('current_role', 'Not specified')}
+- Primary Expertise Areas: {', '.join(primary_expertise) if primary_expertise else 'Various topics'}
+- Main Discussion Topics: {', '.join(primary_topics) if primary_topics else 'Industry insights and experiences'}
+- Target Audience: {target_audience or 'Not specified'}
+- Unique Perspective: {extracted_data.get('unique_perspective', key_message or 'Not specified')}
+
+IMPORTANT GUIDELINES:
+1. Use "OR" logic to make the description inclusive (e.g., "podcasts focusing on X, Y, or Z")
+2. Focus on the 1-2 PRIMARY areas of expertise, not all areas
+3. Keep the description flexible to allow for broader matching
+4. Avoid requiring ALL criteria to be met - use phrases like "particularly those" or "especially shows that"
+
+Create a flexible, inclusive description that will match a good range of relevant podcasts."""
+        else:
+            # Use Prompt B format when no user preference
+            prompt = f"""Based on the following client information, create a 2-3 sentence description of the ideal podcasts they should appear on:
+
+Professional Background:
+- Current Role: {extracted_data.get('current_role', 'Not specified')}
+- Primary Expertise Areas (TOP 2-3): {', '.join(primary_expertise) if primary_expertise else 'Various topics'}
+- Unique Perspective: {extracted_data.get('unique_perspective', key_message or 'Not specified')}
+
+Content Focus:
+- Main Discussion Topics (TOP 2-3): {', '.join(primary_topics) if primary_topics else 'Industry insights and experiences'}
+- Target Audience: {target_audience or 'Not specified'}
+- Previous Podcast Experience: {speaking_experience or 'New to podcasting'}
+
+IMPORTANT GUIDELINES:
+1. Use "OR" logic instead of "AND" logic (e.g., "Podcasts focusing on web development, entrepreneurship, or digital marketing")
+2. Focus ONLY on the 1-2 PRIMARY areas, not all expertise areas
+3. Use inclusive language like "particularly those discussing" or "especially shows that cover"
+4. Make the description flexible enough to match 30-40% of relevant podcasts, not just 5-10%
+5. Avoid overly specific requirements that few podcasts would meet
+
+Example of GOOD description:
+"Podcasts focusing on web development, technology careers, or leadership in tech, particularly those discussing career transitions or building technical skills."
+
+Example of BAD description:
+"Podcasts focused on Sales, Web Development, Customer interaction, Leadership with audiences interested in specific demographic."
+
+Generate a flexible, inclusive description that prioritizes the PRIMARY expertise areas."""
         
         try:
+            # Use system prompt that emphasizes flexibility
             response = await self.gemini_service.create_message(
                 prompt=prompt,
                 model=self.model_name,
-                workflow="chatbot_ideal_description"
+                workflow="chatbot_ideal_description",
+                system_prompt="You are an expert at matching podcast guests with ideal podcasts. Generate flexible, inclusive descriptions that focus on PRIMARY expertise areas using OR logic, not AND logic. Your descriptions should help match a good range of relevant podcasts (30-40%), not just a narrow few (5-10%)."
             )
             
             if response:
