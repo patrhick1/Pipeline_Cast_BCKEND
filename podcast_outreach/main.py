@@ -69,7 +69,7 @@ async def _delayed_scheduler_start(scheduler):
     """Delayed scheduler start to prevent memory spikes on startup."""
     await asyncio.sleep(60)  # 60 second delay
     logger.info("Starting task scheduler after startup delay...")
-    scheduler.running = True
+    await scheduler.start()  # Actually start the scheduler loop
     logger.info("Task scheduler is now active and processing tasks.")
 
 # Define lifespan context manager before app initialization

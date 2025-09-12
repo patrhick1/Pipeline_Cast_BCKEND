@@ -27,13 +27,11 @@ email_validator==2.2.0
 fastapi==0.115.12
 filetype==1.2.0
 frozenlist==1.6.0
-# google-ai-generativelanguage - installed by other packages
 google-api-core==2.24.2
 google-api-python-client==2.170.0
 google-auth==2.40.2
 google-auth-httplib2==0.2.0
 google-auth-oauthlib==1.2.2
-google-generativeai>=0.8.5
 googleapis-common-protos==1.70.0
 greenlet==3.2.2
 grpcio==1.71.0
@@ -52,9 +50,7 @@ jsonpointer==3.0.0
 langchain==0.3.25
 langchain-anthropic==0.3.13
 langchain-core==0.3.61
-langchain-google-genai>=2.1.4
 langchain-text-splitters==0.3.8
-langgraph==0.5.3
 langsmith==0.3.42
 MarkupSafe==3.0.2
 more-itertools==10.7.0
@@ -108,3 +104,7 @@ uvicorn[standard]==0.34.2
 yarl==1.20.0
 yt-dlp==2025.5.22
 zstandard==0.23.0
+# Potential conflicting packages
+langgraph==0.5.3
+langchain-google-genai>=2.0.10
+google-generativeai>=0.8.5
