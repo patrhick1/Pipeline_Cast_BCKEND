@@ -90,7 +90,7 @@ scripts/*_test.py
 
 # Migrations and scripts
 podcast_outreach/migrations/
-podcast_outreach/scripts/
+# podcast_outreach/scripts/  # Commented out - scripts folder needed for transcription in production
 
 # Any local development files
 *.local
