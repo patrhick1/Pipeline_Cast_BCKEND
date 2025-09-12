@@ -341,7 +341,7 @@ class AutomatedDiscoveryService:
                 return results
             
             # STEP 2: Process in batches with progressive discovery creation
-            batch_size = 50  # Initial batch of discoveries to create
+            batch_size = 30  # Reduced from 50 to manage memory usage while maintaining good performance
             processed_media_ids = set()
             
             while results["matches"] < remaining_matches and len(processed_media_ids) < len(all_discovered_media):

@@ -295,6 +295,10 @@ async def process_single_episode_with_retry(
                     logger.info(f"Media {media_id} has enough transcripts. Updating quality score.")
                     media_data = await media_queries.get_media_by_id_from_db(media_id)
                     if media_data:
+                        # Handle None value for last_enriched_timestamp
+                        if media_data.get('last_enriched_timestamp') is None:
+                            from datetime import datetime, timezone
+                            media_data['last_enriched_timestamp'] = datetime.now(timezone.utc)
                         profile = EnrichedPodcastProfile(**media_data)
                         score, components = quality_service.calculate_podcast_quality_score(profile)
                         if score is not None:
