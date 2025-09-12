@@ -386,10 +386,13 @@ class BatchTranscriptionService:
                     await self._update_episode_url_status(episode_id, 'failed_404', url_check['error'])
                     raise AudioNotFoundError(f"Audio not found: {audio_url}")
                 
-                # Download audio
-                audio_file = await self.transcriber.download_audio(audio_url, episode_id)
-                if not audio_file:
+                # Download audio (returns tuple of path and needs_compression flag)
+                download_result = await self.transcriber.download_audio(audio_url, episode_id)
+                if not download_result:
                     raise Exception("Failed to download audio file")
+                
+                # Unpack the tuple
+                audio_file, needs_compression = download_result
                 
                 try:
                     # Get episode details for transcription
@@ -398,7 +401,7 @@ class BatchTranscriptionService:
                     
                     # Transcribe - the transcribe_audio method will handle cleanup
                     transcript, summary, embedding = await self.transcriber.transcribe_audio(
-                        audio_file, 
+                        audio_file,  # Now this is the actual file path string
                         episode_id,
                         episode_title
                     )
