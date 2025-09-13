@@ -180,6 +180,28 @@ class PitchSenderServiceV2:
         elif '<html>' not in body.lower():
             body = f"<html><body>{body}</body></html>"
         
+        # Check if this is a follow-up that should reply to its parent
+        thread_id = None
+        reply_to_message_id = None
+        
+        if pitch_gen.get('parent_pitch_gen_id'):
+            # This is a follow-up - get the parent pitch info for threading
+            parent_pitch_gen_id = pitch_gen['parent_pitch_gen_id']
+            parent_pitch_record = await pitch_queries.get_pitch_by_pitch_gen_id(parent_pitch_gen_id)
+            
+            if parent_pitch_record:
+                # Get the message ID and thread ID from parent
+                reply_to_message_id = parent_pitch_record.get('nylas_message_id')
+                thread_id = parent_pitch_record.get('nylas_thread_id')
+                
+                if reply_to_message_id:
+                    logger.info(f"Follow-up will reply to parent message {reply_to_message_id} in thread {thread_id}")
+                    # Adjust subject for reply format if not already done
+                    if not subject.startswith("Re:"):
+                        subject = f"Re: {subject}"
+                else:
+                    logger.warning(f"Parent pitch {parent_pitch_gen_id} has no message ID - sending as new thread")
+        
         # Send to ALL emails in the list
         message_ids = []
         any_success = False
@@ -191,6 +213,8 @@ class PitchSenderServiceV2:
                     to_emails=[email],
                     subject=subject,
                     body=body,
+                    thread_id=thread_id,  # Include thread_id if this is a follow-up
+                    reply_to_message_id=reply_to_message_id,  # Make it a reply to parent
                     tracking=True,  # Enable full tracking for campaigns
                     track_opens=True,
                     track_links=True
@@ -201,7 +225,11 @@ class PitchSenderServiceV2:
                 result["sent_to"].append(email)
                 any_success = True
                 
-                logger.info(f"Successfully sent to {email}. Message ID: {message_id}")
+                # Store the thread_id from response if this is an initial pitch
+                if not thread_id and send_result.get("thread_id"):
+                    thread_id = send_result.get("thread_id")
+                
+                logger.info(f"Successfully sent to {email}. Message ID: {message_id}, Thread ID: {thread_id}")
                 
             except Exception as e:
                 logger.error(f"Failed to send to {email} via Nylas v3: {e}")
@@ -216,7 +244,7 @@ class PitchSenderServiceV2:
                 "send_ts": datetime.now(timezone.utc),
                 "pitch_state": "sent",
                 "nylas_message_id": message_ids[0] if message_ids else None,  # Store first message ID
-                "nylas_thread_id": None,  # Will be populated from webhook
+                "nylas_thread_id": thread_id,  # Store thread_id from response or parent
                 "nylas_draft_id": None,
                 "tracking_label": tracking_label,
                 "send_status": "sent",

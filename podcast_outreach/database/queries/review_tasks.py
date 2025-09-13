@@ -147,6 +147,7 @@ async def get_all_review_tasks_paginated(
         # Pitch review fields
         "pg.draft_text",
         "pg.parent_pitch_gen_id AS parent_pitch_gen_id",
+        "pg.sequence_number",
         "pch.subject_line", 
         "pg.media_id AS pitch_media_id",
         # Match suggestion AI fields (for match_suggestion tasks)
@@ -228,6 +229,7 @@ async def get_all_review_tasks_paginated(
                     r['media_id'] = r.get('pitch_media_id')
                     r['match_id'] = r.get('pitch_match_id')
                     r['parent_pitch_gen_id'] = r.get('parent_pitch_gen_id')
+                    r['sequence_number'] = r.get('sequence_number')
                 elif r.get('task_type') == 'match_suggestion':
                     r['media_id'] = r.get('match_media_id')
                 results.append(r)

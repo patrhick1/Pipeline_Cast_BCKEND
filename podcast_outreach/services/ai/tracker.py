@@ -36,6 +36,10 @@ COST_RATES = {
         'input': 0.0025,  # Per 1K input tokens
         'output': 0.010  # Per 1K output tokens
     },
+    'gpt-5-mini-2025-08-07': {
+        'input': 0.00025,  # Per 1K input tokens ($0.25 per 1M)
+        'output': 0.002  # Per 1K output tokens ($2.00 per 1M)
+    },
     # Anthropic models
     'claude-3-5-haiku-20241022': {
         'input': 0.00025,  # Per 1K input tokens
@@ -46,6 +50,10 @@ COST_RATES = {
         'output': 0.015  # Per 1K output tokens
     },
     # Google models
+    'gemini-2.5-flash': {
+        'input': 0.0003,  # Per 1K input tokens ($0.30 per 1M)
+        'output': 0.0025  # Per 1K output tokens ($2.50 per 1M)
+    },
     'gemini-2.0-flash': {
         'input': 0.0001,  # Per 1K input tokens
         'output': 0.0004  # Per 1K output tokens

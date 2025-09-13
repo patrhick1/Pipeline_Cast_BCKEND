@@ -323,7 +323,7 @@ class AutomatedDiscoveryService:
                 })
                 
                 # Fetch podcasts for this batch
-                batch_media = await self._fetch_podcasts_for_keywords(campaign_id, keyword_batch)
+                batch_media = await self._fetch_podcasts_for_keywords(campaign, keyword_batch)
                 all_discovered_media.extend(batch_media)
                 
                 logger.info(f"Batch {batch_num} found {len(batch_media)} podcasts")
@@ -476,9 +476,9 @@ class AutomatedDiscoveryService:
             logger.warning(f"No keywords for campaign {campaign_id}")
             return []
         
-        return await self._fetch_podcasts_for_keywords(campaign_id, keywords)
+        return await self._fetch_podcasts_for_keywords(campaign, keywords)
     
-    async def _fetch_podcasts_for_keywords(self, campaign_id: uuid.UUID, keywords: List[str]) -> List[Tuple[int, str]]:
+    async def _fetch_podcasts_for_keywords(self, campaign: Dict[str, Any], keywords: List[str]) -> List[Tuple[int, str]]:
         """
         Fetch ALL podcasts for ALL keywords without creating discovery records.
         This maximizes our media table collection.
@@ -490,6 +490,9 @@ class AutomatedDiscoveryService:
         if not keywords:
             return []
         
+        campaign_id = campaign['campaign_id']
+        discovered_keywords = set(campaign.get('discovered_keywords', []))
+
         # Get background pool for MediaFetcher
         bg_pool = await get_background_task_pool()
         media_fetcher = MediaFetcher(db_pool=bg_pool)
@@ -501,31 +504,44 @@ class AutomatedDiscoveryService:
                 keyword = keyword.strip()
                 if not keyword:
                     continue
+
+                if keyword in discovered_keywords:
+                    logger.info(f"Skipping already discovered keyword '{keyword}' for campaign {campaign_id}")
+                    continue
                 
-                logger.info(f"Fetching podcasts for keyword '{keyword}'")
-                
-                # Generate category IDs for better search results
-                listennotes_genre_ids = await media_fetcher._generate_genre_ids_async(keyword, str(campaign_id))
-                podscan_category_ids = await media_fetcher._generate_podscan_category_ids_async(keyword, str(campaign_id))
-                
-                # Search ListenNotes (no limits)
-                ln_media = await media_fetcher._search_and_track_discoveries(
-                    'ListenNotes', keyword, campaign_id, processed_identifiers,
-                    listennotes_genre_ids=listennotes_genre_ids
-                )
-                for media_id, _, _ in ln_media:
-                    all_media.append((media_id, keyword))
-                
-                # Search Podscan (no limits)
-                ps_media = await media_fetcher._search_and_track_discoveries(
-                    'PodscanFM', keyword, campaign_id, processed_identifiers,
-                    podscan_category_ids=podscan_category_ids
-                )
-                for media_id, _, _ in ps_media:
-                    all_media.append((media_id, keyword))
-                
-                logger.info(f"Found {len(ln_media) + len(ps_media)} podcasts for keyword '{keyword}'")
-                
+                try:
+                    logger.info(f"Fetching podcasts for keyword '{keyword}' for campaign {campaign_id}")
+                    
+                    # Generate category IDs for better search results
+                    listennotes_genre_ids = await media_fetcher._generate_genre_ids_async(keyword, str(campaign_id))
+                    podscan_category_ids = await media_fetcher._generate_podscan_category_ids_async(keyword, str(campaign_id))
+                    
+                    # Search ListenNotes (no limits)
+                    ln_media = await media_fetcher._search_and_track_discoveries(
+                        'ListenNotes', keyword, campaign_id, processed_identifiers,
+                        listennotes_genre_ids=listennotes_genre_ids
+                    )
+                    for media_id, _, _ in ln_media:
+                        all_media.append((media_id, keyword))
+                    
+                    # Search Podscan (no limits)
+                    ps_media = await media_fetcher._search_and_track_discoveries(
+                        'PodscanFM', keyword, campaign_id, processed_identifiers,
+                        podscan_category_ids=podscan_category_ids
+                    )
+                    for media_id, _, _ in ps_media:
+                        all_media.append((media_id, keyword))
+                    
+                    logger.info(f"Found {len(ln_media) + len(ps_media)} podcasts for keyword '{keyword}'")
+
+                    # Mark keyword as discovered
+                    discovered_keywords.add(keyword)
+                    await campaign_queries.update_campaign(campaign_id, {'discovered_keywords': list(discovered_keywords)}, pool=bg_pool)
+                    logger.info(f"Marked keyword '{keyword}' as discovered for campaign {campaign_id}")
+
+                except Exception as e:
+                    logger.error(f"Error processing keyword '{keyword}' for campaign {campaign_id}: {e}", exc_info=True)
+
                 # Small delay between keywords
                 await asyncio.sleep(2)
         

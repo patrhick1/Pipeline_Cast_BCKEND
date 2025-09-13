@@ -3,7 +3,7 @@
 import uuid
 from fastapi import APIRouter, HTTPException, Depends, status, Query
 from typing import List, Optional, Dict, Any
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 # Import schemas
 from ..schemas.pitch_schemas import (
@@ -941,6 +941,181 @@ async def send_pitches_batch_instantly(
         "provider": "instantly",
         "results": results
     }
+
+@router.post("/send-sequence/{match_id}", response_model=Dict, summary="Send Initial Pitch and Schedule All Follow-ups")
+async def send_pitch_sequence(
+    match_id: int,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Send the initial pitch and automatically schedule all follow-ups for a match.
+    This provides a single-button solution for the frontend to send an entire pitch sequence.
+    
+    The endpoint will:
+    1. Send the initial pitch (sequence_number = 1) immediately
+    2. Schedule all follow-ups based on their follow_up_delay_days
+    3. Return the status of what was sent and scheduled
+    
+    Returns:
+    - Initial pitch send status
+    - List of scheduled follow-ups with their scheduled times
+    """
+    
+    try:
+        # 1. Get all pitches for this match
+        all_pitches = await pitch_gen_queries.get_pitch_generations_by_match(match_id)
+        if not all_pitches:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, 
+                detail=f"No pitches found for match {match_id}"
+            )
+        
+        # 2. Sort by sequence_number to ensure proper order
+        all_pitches_sorted = sorted(all_pitches, key=lambda x: x.get('sequence_number', 999))
+        
+        # 3. Find the initial pitch (sequence_number = 1)
+        initial_pitch = next((p for p in all_pitches_sorted if p.get('sequence_number') == 1), None)
+        if not initial_pitch:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, 
+                detail=f"No initial pitch (sequence_number=1) found for match {match_id}"
+            )
+        
+        # 4. Verify ownership for client users
+        if user.get("role") == "client":
+            campaign_id = initial_pitch.get('campaign_id')
+            campaign = await campaign_queries.get_campaign_by_id(campaign_id)
+            if not campaign or campaign.get('person_id') != user.get('person_id'):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You don't have permission to send pitches for this match"
+                )
+        
+        # 5. Check if initial pitch is already sent
+        initial_pitch_record = await pitch_queries.get_pitch_by_pitch_gen_id(initial_pitch['pitch_gen_id'])
+        if initial_pitch_record and initial_pitch_record.get('pitch_state') == 'sent':
+            return {
+                "success": False,
+                "message": "Initial pitch already sent for this match",
+                "initial_sent_at": initial_pitch_record.get('send_ts').isoformat() if initial_pitch_record.get('send_ts') else None,
+                "pitch_state": initial_pitch_record.get('pitch_state')
+            }
+        
+        # 6. Check if initial pitch is approved (send_ready_bool = True)
+        if not initial_pitch.get('send_ready_bool'):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Initial pitch must be approved before sending. Please approve the pitch first."
+            )
+        
+        # 7. Send the initial pitch
+        sender_service = PitchSenderServiceV2()
+        send_result = await sender_service.send_pitch(initial_pitch['pitch_gen_id'])
+        
+        if not send_result.get("success"):
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, 
+                detail=f"Failed to send initial pitch: {send_result.get('message')}"
+            )
+        
+        # 8. Get the send time for scheduling follow-ups
+        send_time = datetime.now(timezone.utc)
+        
+        # 9. Schedule ALL follow-ups at once
+        scheduled_pitches = []
+        cumulative_delay = 0
+        
+        # Get campaign and media data for creating pitch records
+        campaign_id = initial_pitch.get('campaign_id')
+        media_id = initial_pitch.get('media_id')
+        media_data = await media_queries.get_media_by_id_from_db(media_id)
+        recipient_email = media_data.get('contact_email') if media_data else None
+        
+        for pitch in all_pitches_sorted[1:]:  # Skip the initial pitch (index 0)
+            # Get or set default delay
+            delay_days = pitch.get('follow_up_delay_days')
+            if delay_days is None:
+                # Use default delays based on pitch type
+                default_delays = {
+                    'follow_up_1': 7,
+                    'follow_up_2': 7,
+                    'follow_up_3': 7,
+                    'follow_up_4': 7,
+                    'follow_up_breakup': 14
+                }
+                pitch_type = pitch.get('pitch_type', '')
+                delay_days = default_delays.get(pitch_type, 7)
+                logger.info(f"Using default delay of {delay_days} days for {pitch_type}")
+            
+            cumulative_delay += delay_days
+            scheduled_time = send_time + timedelta(days=cumulative_delay)
+            
+            # Get or create pitch record for the follow-up
+            pitch_record = await pitch_queries.get_pitch_by_pitch_gen_id(pitch['pitch_gen_id'])
+            if not pitch_record:
+                # Create pitch record for the follow-up
+                pitch_data = {
+                    "campaign_id": campaign_id,
+                    "media_id": media_id,
+                    "pitch_gen_id": pitch['pitch_gen_id'],
+                    "pitch_state": "scheduled",
+                    "scheduled_send_at": scheduled_time,
+                    "sequence_status": "active",
+                    "recipient_email": recipient_email,
+                    "subject_line": pitch.get('subject_line', ''),
+                    "body_snippet": (pitch.get('final_text') or pitch.get('draft_text', ''))[:250],
+                    "created_by": "system"
+                }
+                pitch_record = await pitch_queries.create_pitch_in_db(pitch_data)
+                if not pitch_record:
+                    logger.warning(f"Failed to create pitch record for follow-up {pitch.get('pitch_gen_id')}")
+                    continue
+            else:
+                # Update existing pitch record to scheduled state
+                update_result = await pitch_queries.update_pitch_in_db(
+                    pitch_record['pitch_id'], 
+                    {
+                        "pitch_state": "scheduled",
+                        "scheduled_send_at": scheduled_time,
+                        "sequence_status": "active"
+                    }
+                )
+                if not update_result:
+                    logger.warning(f"Failed to update pitch record {pitch_record['pitch_id']} to scheduled state")
+                    continue
+            
+            scheduled_pitches.append({
+                "pitch_gen_id": pitch.get('pitch_gen_id'),
+                "pitch_type": pitch.get('pitch_type'),
+                "sequence_number": pitch.get('sequence_number'),
+                "scheduled_for": scheduled_time.isoformat(),
+                "days_from_now": cumulative_delay,
+                "delay_days": delay_days
+            })
+        
+        logger.info(f"Successfully sent initial pitch and scheduled {len(scheduled_pitches)} follow-ups for match {match_id}")
+        
+        return {
+            "success": True,
+            "message": f"Initial pitch sent successfully, {len(scheduled_pitches)} follow-ups scheduled",
+            "match_id": match_id,
+            "initial_pitch": {
+                "pitch_gen_id": initial_pitch['pitch_gen_id'],
+                "sent_at": send_time.isoformat(),
+                "sent_to": send_result.get('sent_to', [])
+            },
+            "scheduled_follow_ups": scheduled_pitches,
+            "total_sequence_length": len(all_pitches_sorted)
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error in send_pitch_sequence for match {match_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"An unexpected error occurred: {str(e)}"
+        )
 
 @router.get("/generations", response_model=List[PitchGenerationInDB], summary="List All Pitch Generations")
 async def list_pitch_generations_api(skip: int = 0, limit: int = 100, user: dict = Depends(get_current_user)):

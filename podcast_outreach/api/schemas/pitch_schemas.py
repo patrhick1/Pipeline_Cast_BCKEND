@@ -64,6 +64,7 @@ class PitchInDB(BaseModel):
     reply_ts: Optional[datetime]
     instantly_lead_id: Optional[str] = None # Added for Instantly Lead ID
     pitch_gen_id: Optional[int]
+    match_id: Optional[int] = None # Added to support send-sequence endpoint
     placement_id: Optional[int]
     pitch_state: Optional[str]
     client_approval_status: Optional[str]
@@ -128,8 +129,6 @@ class TemplatePreviewResponse(BaseModel):
 class FollowUpPitchRequest(BaseModel):
     """Request model for generating a follow-up pitch"""
     template_id: str = Field(..., description="ID of the pitch template to use for the follow-up")
-    custom_subject: Optional[str] = Field(None, description="Optional custom subject line")
-    custom_body: Optional[str] = Field(None, description="Optional custom body text")
 
 class PitchGenerationContentUpdate(BaseModel):
     draft_text: Optional[str] = Field(None, description="The updated draft text of the pitch email body.")

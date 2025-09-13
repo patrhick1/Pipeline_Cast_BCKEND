@@ -11,6 +11,7 @@ from podcast_outreach.services.tasks.manager import TaskManager
 from podcast_outreach.services.database_service import DatabaseService
 from podcast_outreach.services.scheduler.follow_up_sender import send_scheduled_follow_ups
 from podcast_outreach.services.scheduler.smart_sender import run_smart_send_for_campaigns
+from podcast_outreach.config import IS_PRODUCTION
 
 logger = logging.getLogger(__name__)
 
@@ -370,6 +371,11 @@ class TaskScheduler:
     
     async def _run_automated_discovery(self):
         """Run automated campaign discovery check"""
+        # Skip discovery in development environment
+        if not IS_PRODUCTION:
+            logger.info("Skipping automated discovery - IS_PRODUCTION is False")
+            return
+            
         task_id = f"scheduled_auto_discovery_{int(datetime.now().timestamp())}"
         self.task_manager.start_task(task_id, "scheduled_automated_discovery")
         self.task_manager.run_automated_discovery(task_id)

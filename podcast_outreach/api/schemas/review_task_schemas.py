@@ -35,6 +35,7 @@ class ReviewTaskResponse(ReviewTaskBase):
     pitch_gen_id: Optional[int] = None # This is same as related_id for pitch_review
     parent_pitch_gen_id: Optional[int] = None # ID of the initial pitch if this is a follow-up
     media_id: Optional[int] = None
+    sequence_number: Optional[int] = None # Sequence number from pitch_generations table
     
     # AI Context Fields (for match_suggestion tasks)
     match_id: Optional[int] = Field(None, description="Match suggestion ID (for match_suggestion tasks)")

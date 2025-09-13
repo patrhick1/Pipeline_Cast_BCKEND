@@ -244,7 +244,8 @@ async def get_all_pitches_enriched(
         "c.campaign_name",
         "m.name AS media_name",
         "cl.full_name AS client_name",
-        "pg.draft_text" # Get draft_text from pitch_generations
+        "pg.draft_text", # Get draft_text from pitch_generations
+        "pg.match_id" # Get match_id from pitch_generations
     ]
 
     joins = [
@@ -342,7 +343,8 @@ async def get_pitch_by_id_enriched(pitch_id: int) -> Optional[Dict[str, Any]]:
         m.name AS media_name,
         m.contact_email AS media_contact_email,
         cl.full_name AS client_name,
-        pg.draft_text
+        pg.draft_text,
+        pg.match_id
     FROM pitches p
     LEFT JOIN campaigns c ON p.campaign_id = c.campaign_id
     LEFT JOIN media m ON p.media_id = m.media_id

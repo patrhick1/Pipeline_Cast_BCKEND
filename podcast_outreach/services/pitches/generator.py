@@ -14,14 +14,16 @@ import uuid
 # LangChain imports
 from langchain_anthropic import ChatAnthropic
 from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_core.prompts import PromptTemplate
+from langchain_openai import ChatOpenAI
+from langchain_core.prompts import PromptTemplate, ChatPromptTemplate, HumanMessagePromptTemplate
+from langchain_core.messages import SystemMessage
 from langchain_core.exceptions import OutputParserException
  
 # Anthropic for tokenizer (for accurate token counting)
 import anthropic
  
 # Project imports
-from podcast_outreach.config import ANTHROPIC_API_KEY, GEMINI_API_KEY
+from podcast_outreach.config import ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY
 from podcast_outreach.logging_config import get_logger
 from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.database.queries import media as media_queries
@@ -50,7 +52,9 @@ class PitchGeneratorService:
         # Google Docs service no longer needed - content now stored directly in database
         # self.google_docs_service = google_docs_integration.GoogleDocsService()
  
-        self.model_name = "claude-3-5-sonnet-20241022" # Default model
+        # Using Gemini 2.5 Flash for maximum cost savings (98% cheaper than Claude 3.5 Sonnet)
+        # Gemini 2.5 Flash: $0.30/$2.50 per 1M tokens vs Claude: $3/$15 per 1M tokens
+        self.model_name = "gemini-2.5-flash"  # Changed from gpt-5-mini-2025-08-07
         self.llm = self._get_llm_client(self.model_name)
  
         self.anthropic_client = None
@@ -63,7 +67,16 @@ class PitchGeneratorService:
  
     def _get_llm_client(self, model_name: str):
         """Helper to get the correct LLM client based on model name."""
-        if "claude" in model_name.lower():
+        if "gpt" in model_name.lower():
+            if not OPENAI_API_KEY:
+                raise ValueError("OPENAI_API_KEY not set for OpenAI model.")
+            return ChatOpenAI(
+                model=model_name,
+                openai_api_key=OPENAI_API_KEY,
+                temperature=0.4,
+                max_tokens=4000  # Increased from 2000 to handle GPT-5-mini's longer outputs
+            )
+        elif "claude" in model_name.lower():
             if not ANTHROPIC_API_KEY:
                 raise ValueError("ANTHROPIC_API_KEY not set for Claude model.")
             return ChatAnthropic(
@@ -94,11 +107,109 @@ class PitchGeneratorService:
     #         return match.group(1)
     #     return None
  
+    def _extract_talking_points_from_angles(self, angles_text: str) -> List[str]:
+        """Extract key talking points from campaign angles text."""
+        if not angles_text:
+            return ["", "", ""]
+        
+        # Try to parse structured angles
+        angle_lines = angles_text.strip().split('\n')
+        talking_points = []
+        
+        for line in angle_lines[:10]:  # Look at first 10 lines/angles
+            # Extract topic/outcome from various formats
+            if ';' in line:
+                parts = line.split(';')
+                if len(parts) >= 2:
+                    topic = parts[0].replace('Topic:', '').strip()
+                    outcome = parts[1].replace('Outcome:', '').strip()
+                    talking_points.append(f"{topic} - {outcome}")
+            elif ':' in line and 'Topic' in line:
+                topic_part = line.split(':', 1)[1].strip()
+                talking_points.append(topic_part)
+            elif line.strip() and not line.startswith(('*', '-', '•')):
+                # Use the line as-is if it's not a bullet point
+                talking_points.append(line.strip())
+        
+        # Ensure we have at least 3 talking points
+        while len(talking_points) < 3:
+            talking_points.append("")
+        
+        return talking_points[:3]
+
+    def _match_angles_to_podcast(self, campaign_angles: str, campaign_keywords: List[str], 
+                                episode_data: Dict[str, Any], media_data: Dict[str, Any]) -> str:
+        """Match campaign angles to podcast content and return the most relevant angle."""
+        if not campaign_angles:
+            return "sharing valuable insights with your audience"
+        
+        # Combine episode and media data for matching - ensure all values are strings
+        content_parts = []
+        
+        # Safely get episode data
+        if episode_data:
+            content_parts.append(str(episode_data.get('ai_episode_summary') or ''))
+            content_parts.append(str(episode_data.get('episode_summary') or ''))
+            content_parts.append(str(episode_data.get('title') or ''))
+        
+        # Safely get media data
+        if media_data:
+            content_parts.append(str(media_data.get('description') or ''))
+            content_parts.append(str(media_data.get('ai_description') or ''))
+        
+        podcast_content = " ".join(content_parts).lower()
+        
+        # Score each angle based on keyword matches
+        angle_lines = campaign_angles.strip().split('\n')
+        best_angle = ""
+        best_score = 0
+        
+        for line in angle_lines[:10]:
+            if not line.strip():
+                continue
+                
+            score = 0
+            # Check campaign keywords
+            for keyword in campaign_keywords:
+                if keyword.lower() in podcast_content:
+                    score += 2
+                if keyword.lower() in line.lower():
+                    score += 1
+            
+            # Check angle content against podcast
+            angle_words = line.lower().split()
+            for word in angle_words:
+                if len(word) > 4 and word in podcast_content:
+                    score += 0.5
+            
+            if score > best_score:
+                best_score = score
+                best_angle = line
+        
+        # Format the best angle for the pitch
+        if best_angle:
+            # Clean up formatting
+            best_angle = best_angle.replace('Topic:', '').replace('Outcome:', '')
+            if ';' in best_angle:
+                parts = best_angle.split(';')
+                return f"discussing {parts[0].strip()}"
+            return best_angle.strip()
+        
+        return "sharing valuable insights with your audience"
+
+    def _convert_template_format(self, template_content: str) -> str:
+        """Convert double brace {{var}} to single brace {var} for LangChain compatibility."""
+        return re.sub(r'\{\{(\w+)\}\}', r'{\1}', template_content)
+
     def _count_tokens(self, text: str) -> int:
         """
         Count tokens accurately using the appropriate tokenizer for the LLM.
         """
-        if "claude" in self.model_name.lower() and self.anthropic_client:
+        if "gpt" in self.model_name.lower():
+            # GPT models use tiktoken for token counting
+            # For now, use estimation (GPT typically uses ~1 token per 4 chars)
+            return len(text) // 4
+        elif "claude" in self.model_name.lower() and self.anthropic_client:
             try:
                 count_result = self.anthropic_client.beta.messages.count_tokens(
                     model=self.model_name,
@@ -184,7 +295,10 @@ class PitchGeneratorService:
         media_data: Dict[str, Any],
         episode_data: Dict[str, Any],
         pitch_template_id_str: str,
-        media_kit_content: Optional[str] = None
+        media_kit_content: Optional[str] = None,
+        parent_pitch_gen_id: Optional[int] = None,
+        pitch_type: str = "initial",
+        follow_up_delay_days: Optional[int] = None
     ) -> Tuple[Optional[str], Optional[str], Dict[str, int], float]:
         """
         Generates a pitch email and subject line using an LLM and a specified template ID from the database.
@@ -198,83 +312,190 @@ class PitchGeneratorService:
             logger.error(f"Pitch template with ID '{pitch_template_id_str}' not found in DB or has no prompt_body.")
             return None, None, total_token_usage, 0.0
         
-        pitch_template_content = db_template['prompt_body']
-        # Potentially use other fields from db_template like 'tone' or 'language_code' to adjust LLM call if needed
+        # Convert template format if needed
+        pitch_template_content = self._convert_template_format(db_template['prompt_body'])
+        
+        # Extract host names from media data
+        host_names_list = media_data.get('host_names', [])
+        host_name = host_names_list[0] if host_names_list else 'there'
+        
+        # Extract client name from campaign_name (format: "Name's First Campaign" -> "Name")
+        campaign_name = campaign_data.get('campaign_name', '')
+        client_name = campaign_name
+        if "'s" in campaign_name:
+            # Extract the name before "'s"
+            client_name = campaign_name.split("'s")[0].strip()
+        
+        # Extract talking points from campaign angles
+        campaign_angles = campaign_data.get('campaign_angles', '')
+        talking_points = self._extract_talking_points_from_angles(campaign_angles)
+        
+        # Match angles to podcast content
+        matched_angle = self._match_angles_to_podcast(
+            campaign_angles,
+            campaign_data.get('campaign_keywords', []),
+            episode_data,
+            media_data
+        )
+        
+        # Calculate follow-up specific variables
+        # Default values for initial pitch
+        days_since_last_email = 0
+        follow_up_number = 0
+        previous_context = "No previous contact with this podcast host."
+        context_guidelines = "This is the first contact with this podcast host. Use a standard introduction approach."
+        previous_email = ""  # Will store the actual previous email content
+        
+        # If this is a follow-up, fetch previous email content and set appropriate values
+        if pitch_type != "initial" and "follow_up" in pitch_type:
+            # Extract follow-up number from pitch_type (e.g., "follow_up_1" -> 1)
+            try:
+                follow_up_number = int(pitch_type.split("_")[-1])
+            except ValueError:
+                follow_up_number = 1
+            
+            # Use the follow_up_delay_days for days_since_last_email
+            # This represents how many days after the previous email this follow-up will be sent
+            days_since_last_email = follow_up_delay_days if follow_up_delay_days else 7  # Default to 7 days
+            
+            # Fetch the actual previous pitch content if parent_pitch_gen_id is provided
+            if parent_pitch_gen_id:
+                parent_pitch = await pitch_gen_queries.get_pitch_generation_by_id(parent_pitch_gen_id)
+                if parent_pitch and parent_pitch.get('draft_text'):
+                    previous_email = parent_pitch.get('draft_text', '')
+                    # Create context that includes the actual previous email
+                    previous_context = f"Previous email sent {days_since_last_email} days ago. Full content below."
+                else:
+                    # Fallback if we can't fetch the parent pitch
+                    previous_context = f"Previous email sent about {days_since_last_email} days ago introducing {client_name}."
+            else:
+                # If no parent_pitch_gen_id, try to find the previous pitch in sequence
+                if follow_up_number == 1:
+                    # For first follow-up, we should ideally have the initial pitch
+                    previous_context = f"Initial pitch sent about {days_since_last_email} days ago introducing {client_name}."
+                else:
+                    previous_context = f"Previous follow-up sent about {days_since_last_email} days ago. This is follow-up #{follow_up_number}."
+            
+            context_guidelines = f"This is follow-up #{follow_up_number}, scheduled {days_since_last_email} days after the previous email."
 
         inputs = {
             # Podcast Information
             "podcast_name": media_data.get('name', 'the podcast'),
-            "host_name": media_data.get('host_names', [''])[0] if media_data.get('host_names') else 'the host',
+            "host_name": host_name,
             "episode_title": episode_data.get('title', 'a recent episode'),
             "episode_summary": episode_data.get('episode_summary', ''),
             "ai_summary_of_best_episode": episode_data.get('ai_episode_summary', ''),
             "latest_news_from_podcast": '',  # TODO: Could be populated from recent episodes or social media
             
             # Client Information
-            "client_name": campaign_data.get('campaign_name', 'our client'),
-            "client_bio_summary": campaign_data.get('campaign_bio', '')[:500],
+            "client_name": client_name,
+            "client_bio_summary": campaign_data.get('campaign_bio', '')[:500] if campaign_data.get('campaign_bio') else '',
             "campaign_goal": campaign_data.get('goal_note', ''),
-            "client_key_talking_point_1": '',  # TODO: Extract from campaign angles
-            "client_key_talking_point_2": '',
-            "client_key_talking_point_3": '',
+            "client_key_talking_point_1": talking_points[0],
+            "client_key_talking_point_2": talking_points[1],
+            "client_key_talking_point_3": talking_points[2],
             
             # Pitch Details
-            "specific_pitch_angle": campaign_data.get('campaign_angles', ''),
+            "specific_pitch_angle": matched_angle,
             "link_to_client_media_kit": "Media kit content included below",  # No longer a URL
-            "media_kit_highlights": media_kit_content if media_kit_content else "No content available",
+            "media_kit_highlights": media_kit_content[:1000] if media_kit_content else "No content available",
             
             # Context Awareness
-            "previous_context": "No previous contact with this podcast host.",
-            "context_guidelines": "This is the first contact with this podcast host. Use a standard introduction approach.",
+            "previous_context": previous_context,
+            "context_guidelines": context_guidelines,
+            "previous_email": previous_email,  # The actual content of the previous email
+            
+            # Follow-up specific variables
+            "days_since_last_email": days_since_last_email,
+            "follow_up_number": follow_up_number,
             
             # Legacy compatibility
-            "pitch_topics": campaign_data.get('campaign_angles', ''),
+            "pitch_topics": campaign_angles,
             "media_kit_content": media_kit_content if media_kit_content else "No content available",
             "client_bio": campaign_data.get('campaign_bio', ''),
-            "ai_summary": episode_data.get('ai_episode_summary', '')
+            "ai_summary": episode_data.get('ai_episode_summary', ''),
+            "guest_name": episode_data.get('guest_names', '')
         }
- 
-        pitch_prompt_template = PromptTemplate(
-            template=pitch_template_content,
-            input_variables=list(inputs.keys()) # Dynamically set input_variables based on actual inputs dict
-        )
-        
-        pitch_chain = (
-            pitch_prompt_template
-            | self.llm.with_structured_output(PitchEmail)
-        )
  
         generated_email_body = None
         generated_subject_line = None
- 
-        try:
-            formatted_pitch_prompt = pitch_prompt_template.format(**inputs)
-            pitch_result = await pitch_chain.ainvoke(inputs)
-            generated_email_body = pitch_result.email_body
- 
-            prompt_tokens = self._count_tokens(formatted_pitch_prompt)
-            completion_tokens = self._count_tokens(generated_email_body)
-            total_token_usage["input_tokens"] += prompt_tokens
-            total_token_usage["output_tokens"] += completion_tokens
- 
-            await ai_tracker.log_usage(
-                workflow="pitch_generation_body",
-                model=self.model_name,
-                tokens_in=prompt_tokens,
-                tokens_out=completion_tokens,
-                execution_time=(time.time() - start_time),
-                endpoint="langchain.llm.ainvoke",
-                related_media_id=media_data.get('media_id'),
-                related_campaign_id=campaign_data.get('campaign_id')
+
+        if "gemini" in self.model_name.lower():
+            system_message = """You are an expert podcast pitch writer. Generate a compelling, personalized pitch email based on the template and information provided. 
+            
+            IMPORTANT: Return ONLY the email body text, without any JSON formatting, field names, or metadata. The email should be ready to send as-is."""
+            
+            human_message_template = pitch_template_content + "\n\nGenerate the pitch email based on the above template and the provided information."
+            
+            prompt = ChatPromptTemplate.from_messages([
+                SystemMessage(content=system_message),
+                HumanMessagePromptTemplate.from_template(human_message_template)
+            ])
+
+            try:
+                messages = prompt.format_messages(**inputs)
+                response = await self.llm.ainvoke(messages)
+                generated_email_body = response.content
+
+                formatted_pitch_prompt = " ".join([m.content for m in messages])
+                prompt_tokens = self._count_tokens(formatted_pitch_prompt)
+                completion_tokens = self._count_tokens(generated_email_body)
+                total_token_usage["input_tokens"] += prompt_tokens
+                total_token_usage["output_tokens"] += completion_tokens
+
+                await ai_tracker.log_usage(
+                    workflow="pitch_generation_body",
+                    model=self.model_name,
+                    tokens_in=prompt_tokens,
+                    tokens_out=completion_tokens,
+                    execution_time=(time.time() - start_time),
+                    endpoint="langchain.llm.ainvoke",
+                    related_media_id=media_data.get('media_id'),
+                    related_campaign_id=campaign_data.get('campaign_id')
+                )
+                logger.info(f"Generated pitch email for {media_data.get('name')}. Tokens: {prompt_tokens} in, {completion_tokens} out.")
+
+            except Exception as e:
+                logger.error(f"Error generating pitch email for {media_data.get('name')}: {e}", exc_info=True)
+                generated_email_body = f"ERROR: Failed to generate pitch email. {str(e)}"
+        else:
+            # Use PromptTemplate for other models
+            pitch_prompt_template = PromptTemplate(
+                template=pitch_template_content,
+                input_variables=list(inputs.keys())
             )
-            logger.info(f"Generated pitch email for {media_data.get('name')}. Tokens: {prompt_tokens} in, {completion_tokens} out.")
- 
-        except OutputParserException as ope:
-            logger.error(f"LLM output parsing failed for pitch email: {ope}. Raw content: {ope.llm_output}")
-            generated_email_body = f"ERROR: Failed to generate pitch email due to parsing issue. {ope.llm_output}"
-        except Exception as e:
-            logger.error(f"Error generating pitch email for {media_data.get('name')}: {e}", exc_info=True)
-            generated_email_body = f"ERROR: Failed to generate pitch email. {str(e)}"
+            pitch_chain = (
+                pitch_prompt_template
+                | self.llm.with_structured_output(PitchEmail)
+            )
+            try:
+                formatted_pitch_prompt = pitch_prompt_template.format(**inputs)
+                pitch_result = await pitch_chain.ainvoke(inputs)
+                generated_email_body = pitch_result.email_body
+     
+                prompt_tokens = self._count_tokens(formatted_pitch_prompt)
+                completion_tokens = self._count_tokens(generated_email_body)
+                total_token_usage["input_tokens"] += prompt_tokens
+                total_token_usage["output_tokens"] += completion_tokens
+     
+                await ai_tracker.log_usage(
+                    workflow="pitch_generation_body",
+                    model=self.model_name,
+                    tokens_in=prompt_tokens,
+                    tokens_out=completion_tokens,
+                    execution_time=(time.time() - start_time),
+                    endpoint="langchain.llm.ainvoke",
+                    related_media_id=media_data.get('media_id'),
+                    related_campaign_id=campaign_data.get('campaign_id')
+                )
+                logger.info(f"Generated pitch email for {media_data.get('name')}. Tokens: {prompt_tokens} in, {completion_tokens} out.")
+     
+            except OutputParserException as ope:
+                logger.error(f"LLM output parsing failed for pitch email: {ope}. Raw content: {ope.llm_output}")
+                generated_email_body = f"ERROR: Failed to generate pitch email due to parsing issue. {ope.llm_output}"
+            except Exception as e:
+                logger.error(f"Error generating pitch email for {media_data.get('name')}: {e}", exc_info=True)
+                generated_email_body = f"ERROR: Failed to generate pitch email. {str(e)}"
  
         # Subject line generation - use our subject_line_v1 template
         subject_template_id_for_db = "subject_line_v1"
@@ -286,49 +507,64 @@ class PitchGeneratorService:
                 "podcast_name": media_data.get('name', 'your podcast'),
                 "host_name": media_data.get('host_names', [''])[0] if media_data.get('host_names') else 'the host',
                 "episode_title": episode_data.get('title', ''),
-                "episode_summary": (episode_data.get('episode_summary') or '')[:500],
-                "ai_summary_of_best_episode": (episode_data.get('ai_episode_summary') or '')[:500],
+                "episode_summary": (episode_data.get('episode_summary') or '')[:1000],
+                "ai_summary_of_best_episode": (episode_data.get('ai_episode_summary') or '')[:1000],
                 "guest_name": episode_data.get('guest_names', ''),  # If episode had a guest
                 "client_name": campaign_data.get('campaign_name', 'a relevant guest'),
                 # Legacy compatibility
                 "ai_summary": (episode_data.get('ai_episode_summary') or '')[:500]
             }
-            subject_prompt_template = PromptTemplate(
-                template=subject_line_template_content,
-                input_variables=list(subject_inputs.keys())
-            )
-            subject_chain = (
-                subject_prompt_template
-                | self.llm.with_structured_output(SubjectLine)
-            )
-            try:
-                formatted_subject_prompt = subject_prompt_template.format(**subject_inputs)
-                subject_result = await subject_chain.ainvoke(subject_inputs)
-                generated_subject_line = subject_result.subject
- 
-                prompt_tokens = self._count_tokens(formatted_subject_prompt)
-                completion_tokens = self._count_tokens(generated_subject_line)
-                total_token_usage["input_tokens"] += prompt_tokens
-                total_token_usage["output_tokens"] += completion_tokens
- 
-                await ai_tracker.log_usage(
-                    workflow="pitch_generation_subject",
-                    model=self.model_name,
-                    tokens_in=prompt_tokens,
-                    tokens_out=completion_tokens,
-                    execution_time=(time.time() - start_time),
-                    endpoint="langchain.llm.ainvoke",
-                    related_media_id=media_data.get('media_id'),
-                    related_campaign_id=campaign_data.get('campaign_id')
+            # Use appropriate method for subject line generation based on model
+            if "gemini" in self.model_name.lower():
+                # Convert template for Gemini compatibility
+                subject_line_template_content = self._convert_template_format(db_subject_template['prompt_body'])
+                
+                subject_system_message = "Generate a clear, engaging email subject line based on the template. Return ONLY the subject line text, nothing else."
+                subject_prompt = ChatPromptTemplate.from_messages([
+                    SystemMessage(content=subject_system_message),
+                    HumanMessagePromptTemplate.from_template(subject_line_template_content)
+                ])
+                
+                try:
+                    subject_messages = subject_prompt.format_messages(**subject_inputs)
+                    subject_response = await self.llm.ainvoke(subject_messages)
+                    generated_subject_line = subject_response.content.strip().strip('"\'')  
+                    
+                    prompt_text = " ".join([m.content for m in subject_messages])
+                    prompt_tokens = self._count_tokens(prompt_text)
+                    completion_tokens = self._count_tokens(generated_subject_line)
+                    total_token_usage["input_tokens"] += prompt_tokens
+                    total_token_usage["output_tokens"] += completion_tokens
+                except Exception as e:
+                    self.logger.error(f"Error generating subject line with Gemini: {str(e)}")
+                    generated_subject_line = f"Podcast Guest Opportunity - {client_data.get('name', 'Your Expertise')}"
+                    prompt_tokens = 0
+                    completion_tokens = 0
+            else:
+                subject_line_template_content = db_subject_template['prompt_body']
+                subject_prompt_template = PromptTemplate(
+                    template=subject_line_template_content,
+                    input_variables=list(subject_inputs.keys())
                 )
-                logger.info(f"Generated subject line for {media_data.get('name')}. Tokens: {prompt_tokens} in, {completion_tokens} out.")
- 
-            except OutputParserException as ope:
-                logger.error(f"LLM output parsing failed for subject line: {ope}. Raw content: {ope.llm_output}")
-                generated_subject_line = f"Regarding {media_data.get('name', 'your podcast')}: Guest idea - {campaign_data.get('campaign_name', 'Expert Guest')}"
-            except Exception as e:
-                logger.error(f"Error generating subject line for {media_data.get('name')}: {e}", exc_info=True)
-                generated_subject_line = f"Regarding {media_data.get('name', 'your podcast')}: Guest idea - {campaign_data.get('campaign_name', 'Expert Guest')}"
+                subject_chain = (
+                    subject_prompt_template
+                    | self.llm.with_structured_output(SubjectLine)
+                )
+                try:
+                    formatted_subject_prompt = subject_prompt_template.format(**subject_inputs)
+                    subject_result = await subject_chain.ainvoke(subject_inputs)
+                    generated_subject_line = subject_result.subject
+                    
+                    prompt_tokens = self._count_tokens(formatted_subject_prompt)
+                    completion_tokens = self._count_tokens(generated_subject_line)
+                    total_token_usage["input_tokens"] += prompt_tokens
+                    total_token_usage["output_tokens"] += completion_tokens
+                except OutputParserException as ope:
+                    logger.error(f"LLM output parsing failed for subject line: {ope}. Raw content: {ope.llm_output}")
+                    generated_subject_line = f"Regarding {media_data.get('name', 'your podcast')}: Guest idea - {campaign_data.get('campaign_name', 'Expert Guest')}"
+                except Exception as e:
+                    logger.error(f"Error generating subject line for {media_data.get('name')}: {e}", exc_info=True)
+                    generated_subject_line = f"Regarding {media_data.get('name', 'your podcast')}: Guest idea - {campaign_data.get('campaign_name', 'Expert Guest')}"
         else:
             logger.warning("Subject line template not found. Using default subject line.")
             generated_subject_line = f"Regarding {media_data.get('name', 'your podcast')}: Guest idea - {campaign_data.get('campaign_name', 'Expert Guest')}"
@@ -401,7 +637,8 @@ class PitchGeneratorService:
                 logger.info("No media kit content available for this campaign.")
  
             email_body, subject_line, token_usage, exec_time = await self.generate_pitch_from_template(
-                campaign_data, media_data, best_episode_data, pitch_template_id, media_kit_content
+                campaign_data, media_data, best_episode_data, pitch_template_id, media_kit_content,
+                parent_pitch_gen_id, pitch_type, follow_up_delay_days
             )
  
             if not email_body or not subject_line:
@@ -419,6 +656,19 @@ class PitchGeneratorService:
             
             # Get the next sequence number for this match
             sequence_number = await pitch_gen_queries.get_next_sequence_number(match_id)
+            
+            # Set default follow_up_delay_days based on pitch type if not provided
+            if follow_up_delay_days is None and pitch_type != 'initial':
+                # Default delays for different follow-up types (in days)
+                default_delays = {
+                    'follow_up_1': 7,  # 7 days after initial
+                    'follow_up_2': 7,  # 7 days after follow_up_1
+                    'follow_up_3': 7,  # 7 days after follow_up_2
+                    'follow_up_4': 7,  # 7 days after follow_up_3
+                    'follow_up_breakup': 14,  # Breakup email could be longer wait
+                }
+                follow_up_delay_days = default_delays.get(pitch_type, 7)
+                logger.info(f"Setting default follow_up_delay_days={follow_up_delay_days} for pitch_type={pitch_type}")
             
             pitch_gen_data = {
                 "campaign_id": campaign_id,
@@ -452,6 +702,7 @@ class PitchGeneratorService:
                 "matched_keywords": match_suggestion.get('matched_keywords'),
                 "score_evaluated_at": datetime.utcnow(),
                 "outreach_type": "cold_email",
+                "recipient_email": media_data.get('contact_email'),  # Add recipient email from media
                 "subject_line": subject_line,
                 "body_snippet": email_body[:250],
                 "pitch_gen_id": created_pitch_gen['pitch_gen_id'],
