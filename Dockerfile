@@ -20,9 +20,10 @@ COPY podcast_outreach/requirements.txt ./
 # Use --no-deps for conflicting packages and install them separately
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt || \
-    (grep -v "google-generativeai\|langchain-google-genai\|langgraph" requirements.txt > requirements_filtered.txt && \
+    (grep -v "google-generativeai\|langchain-google-genai\|langgraph\|langchain-openai" requirements.txt > requirements_filtered.txt && \
      pip install --no-cache-dir -r requirements_filtered.txt && \
      pip install --no-cache-dir langgraph==0.5.3 && \
+     pip install --no-cache-dir langchain-openai==0.3.33 && \
      pip install --no-cache-dir langchain-google-genai google-generativeai)
 
 # Copy application code
