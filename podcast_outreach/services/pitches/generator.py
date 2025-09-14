@@ -14,7 +14,6 @@ import uuid
 # LangChain imports
 from langchain_anthropic import ChatAnthropic
 from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_openai import ChatOpenAI
 from langchain_core.prompts import PromptTemplate, ChatPromptTemplate, HumanMessagePromptTemplate
 from langchain_core.messages import SystemMessage
 from langchain_core.exceptions import OutputParserException
@@ -67,16 +66,7 @@ class PitchGeneratorService:
  
     def _get_llm_client(self, model_name: str):
         """Helper to get the correct LLM client based on model name."""
-        if "gpt" in model_name.lower():
-            if not OPENAI_API_KEY:
-                raise ValueError("OPENAI_API_KEY not set for OpenAI model.")
-            return ChatOpenAI(
-                model=model_name,
-                openai_api_key=OPENAI_API_KEY,
-                temperature=0.4,
-                max_tokens=4000  # Increased from 2000 to handle GPT-5-mini's longer outputs
-            )
-        elif "claude" in model_name.lower():
+        if "claude" in model_name.lower():
             if not ANTHROPIC_API_KEY:
                 raise ValueError("ANTHROPIC_API_KEY not set for Claude model.")
             return ChatAnthropic(
