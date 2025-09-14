@@ -5,6 +5,7 @@ Automatically discovers podcasts for campaigns that are ready, respecting user l
 
 import logging
 import asyncio
+import gc  # For garbage collection to manage memory
 from typing import Dict, Any, List, Optional, Tuple, Set
 from datetime import datetime, timezone, timedelta
 import uuid
@@ -344,7 +345,7 @@ class AutomatedDiscoveryService:
                 return results
             
             # STEP 2: Process in batches with progressive discovery creation
-            batch_size = 30  # Reduced from 50 to manage memory usage while maintaining good performance
+            batch_size = 10  # Further reduced to minimize memory usage
             processed_media_ids = set()
             
             while results["matches"] < remaining_matches and len(processed_media_ids) < len(all_discovered_media):
@@ -559,8 +560,9 @@ class AutomatedDiscoveryService:
                 except Exception as e:
                     logger.error(f"Error processing keyword '{keyword}' for campaign {campaign_id}: {e}", exc_info=True)
 
-                # Small delay between keywords
+                # Small delay between keywords and force garbage collection
                 await asyncio.sleep(2)
+                gc.collect()  # Force garbage collection to free memory
         
         finally:
             media_fetcher.cleanup()
