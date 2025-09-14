@@ -829,8 +829,9 @@ class MediaFetcher:
                 keyword, campaign_uuid, processed_ids_session, podscan_category_ids
             )
         
-        for media_id, is_new in media_results:
-            discovered_media.append((media_id, keyword, is_new))
+        if media_results:
+            for media_id, is_new in media_results:
+                discovered_media.append((media_id, keyword, is_new))
         
         return discovered_media
     

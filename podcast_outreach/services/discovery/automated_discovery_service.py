@@ -284,7 +284,7 @@ class AutomatedDiscoveryService:
         plan_type = campaign['plan_type']
         remaining_matches = campaign['remaining_auto_matches']
         keywords = campaign.get('campaign_keywords', [])
-        
+
         logger.info(f"Processing auto-discovery for campaign {campaign_id} "
                    f"(plan: {plan_type}, remaining matches: {remaining_matches})")
         
@@ -307,7 +307,7 @@ class AutomatedDiscoveryService:
                 keyword_batch = keywords[i:i + KEYWORD_BATCH_SIZE]
                 batch_num = i // KEYWORD_BATCH_SIZE + 1
                 total_batches = (len(keywords) + KEYWORD_BATCH_SIZE - 1) // KEYWORD_BATCH_SIZE
-                
+
                 logger.info(f"Processing keyword batch {batch_num}/{total_batches} for campaign {campaign_id}")
                 
                 # Update progress
@@ -324,9 +324,12 @@ class AutomatedDiscoveryService:
                 
                 # Fetch podcasts for this batch
                 batch_media = await self._fetch_podcasts_for_keywords(campaign, keyword_batch)
-                all_discovered_media.extend(batch_media)
                 
-                logger.info(f"Batch {batch_num} found {len(batch_media)} podcasts")
+                if batch_media:
+                    all_discovered_media.extend(batch_media)
+                    logger.info(f"Batch {batch_num} found {len(batch_media)} podcasts")
+                else:
+                    logger.warning(f"Batch {batch_num} for campaign {campaign_id} returned no podcasts or an error occurred in fetching.")
             
             results["total_podcasts_found"] = len(all_discovered_media)
             
@@ -486,12 +489,18 @@ class AutomatedDiscoveryService:
         """
         # Use MediaFetcher directly to fetch and upsert all podcasts
         from podcast_outreach.services.media.podcast_fetcher import MediaFetcher
-        
+
         if not keywords:
             return []
-        
+
         campaign_id = campaign['campaign_id']
-        discovered_keywords = set(campaign.get('discovered_keywords', []))
+        discovered_keywords = campaign.get('discovered_keywords', [])
+
+        # Check if discovered_keywords is None (happens for new campaigns)
+        if discovered_keywords is None:
+            discovered_keywords = []
+
+        discovered_keywords = set(discovered_keywords)
 
         # Get background pool for MediaFetcher
         bg_pool = await get_background_task_pool()
@@ -521,18 +530,26 @@ class AutomatedDiscoveryService:
                         'ListenNotes', keyword, campaign_id, processed_identifiers,
                         listennotes_genre_ids=listennotes_genre_ids
                     )
-                    for media_id, _, _ in ln_media:
-                        all_media.append((media_id, keyword))
-                    
+                    if ln_media:  # Check if ln_media is not None
+                        for media_id, _, _ in ln_media:
+                            all_media.append((media_id, keyword))
+                    else:
+                        logger.warning(f"ListenNotes search returned None for keyword '{keyword}'")
+
                     # Search Podscan (no limits)
                     ps_media = await media_fetcher._search_and_track_discoveries(
                         'PodscanFM', keyword, campaign_id, processed_identifiers,
                         podscan_category_ids=podscan_category_ids
                     )
-                    for media_id, _, _ in ps_media:
-                        all_media.append((media_id, keyword))
+                    if ps_media:  # Check if ps_media is not None
+                        for media_id, _, _ in ps_media:
+                            all_media.append((media_id, keyword))
+                    else:
+                        logger.warning(f"Podscan search returned None for keyword '{keyword}'")
                     
-                    logger.info(f"Found {len(ln_media) + len(ps_media)} podcasts for keyword '{keyword}'")
+                    ln_count = len(ln_media) if ln_media else 0
+                    ps_count = len(ps_media) if ps_media else 0
+                    logger.info(f"Found {ln_count + ps_count} podcasts for keyword '{keyword}'")
 
                     # Mark keyword as discovered
                     discovered_keywords.add(keyword)

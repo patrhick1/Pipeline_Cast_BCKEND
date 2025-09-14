@@ -318,6 +318,7 @@ def create_campaigns_table(conn):
         campaign_bio TEXT,
         campaign_angles TEXT,
         campaign_keywords TEXT[],
+        discovered_keywords TEXT[],
         questionnaire_keywords TEXT[] NULL,
         gdoc_keywords TEXT[] NULL,
         compiled_social_posts TEXT,

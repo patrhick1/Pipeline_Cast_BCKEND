@@ -87,61 +87,15 @@ async def upsert_media_with_rss_fallback(media_data: Dict[str, Any], pool: Optio
                         logger.info(f"Found existing media by API ID for '{cleaned_data.get('name')}': media_id={existing_media}")
             
             if existing_media:
-                # UPDATE existing record
-                # Special handling for api_id changes during promotion
-                if api_id and existing_api_id and api_id != existing_api_id:
-                    # Check if the new api_id already exists on a different record
-                    check_query = "SELECT media_id FROM media WHERE api_id = $1 AND media_id != $2"
-                    conflict_row = await conn.fetchrow(check_query, api_id, existing_media)
-                    if conflict_row:
-                        logger.warning(f"Cannot update api_id to {api_id} - already exists on media_id {conflict_row['media_id']}. Keeping existing api_id.")
-                        # Remove api_id from the update to avoid conflict
-                        cleaned_data.pop('api_id', None)
-                    else:
-                        logger.info(f"Promoting media_id {existing_media}: changing api_id from {existing_api_id} to {api_id}")
-                
-                # Build dynamic UPDATE query
-                update_fields = []
-                update_values = []
-                value_index = 1
-                
-                # Define fields that can be updated
-                updatable_fields = [
-                    'source_api', 'api_id', 'name', 'title', 'rss_url', 'website', 'description',
-                    'contact_email', 'language', 'category', 'image_url', 'total_episodes',
-                    'itunes_id', 'podcast_spotify_id', 'listen_score', 'listen_score_global_rank',
-                    'itunes_rating_average', 'itunes_rating_count', 'audience_size', 'last_posted_at',
-                    'podcast_twitter_url', 'podcast_linkedin_url', 'podcast_instagram_url',
-                    'podcast_facebook_url', 'podcast_youtube_url', 'podcast_tiktok_url',
-                    'podcast_other_social_url', 'host_names', 'last_enriched_timestamp'
-                ]
-                
-                for field in updatable_fields:
-                    if field in cleaned_data and cleaned_data[field] is not None:
-                        update_fields.append(f"{field} = ${value_index}")
-                        update_values.append(cleaned_data[field])
-                        value_index += 1
-                
-                if update_fields:
-                    update_fields.append("updated_at = NOW()")
-                    update_query = f"""
-                        UPDATE media 
-                        SET {', '.join(update_fields)}
-                        WHERE media_id = ${value_index}
-                        RETURNING *
-                    """
-                    update_values.append(existing_media)
-                    
-                    row = await conn.fetchrow(update_query, *update_values)
-                    if row:
-                        logger.info(f"Updated existing media: '{row['name']}' (ID: {row['media_id']}) with source_api={row['source_api']}")
-                        return dict(row)
-                else:
-                    # No fields to update, just return existing
-                    select_query = "SELECT * FROM media WHERE media_id = $1"
-                    row = await conn.fetchrow(select_query, existing_media)
-                    if row:
-                        return dict(row)
+                # SKIP UPDATE - Just return existing record without any modifications
+                logger.info(f"Found existing media by RSS URL for '{cleaned_data.get('name')}': media_id={existing_media}, skipping all updates")
+
+                # Return the existing record without any updates
+                select_query = "SELECT * FROM media WHERE media_id = $1"
+                row = await conn.fetchrow(select_query, existing_media)
+                if row:
+                    logger.info(f"Preserving existing media without updates: '{row['name']}' (ID: {row['media_id']})")
+                    return dict(row)
             
             else:
                 # INSERT new record - but first double-check RSS URL doesn't exist
