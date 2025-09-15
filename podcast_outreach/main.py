@@ -57,7 +57,7 @@ from podcast_outreach.api.routers import notifications
 from podcast_outreach.api.routers import oauth
 # Add Nylas-related routers
 from podcast_outreach.api.routers import nylas_webhooks, inbox, drafts, metrics
-from podcast_outreach.api.routers import discovery as discovery_router
+from podcast_outreach.api.routers import discovery as discovery_router, health
 
 setup_logging()
 logger = get_logger(__name__)
@@ -263,6 +263,7 @@ templates.env.filters["format_datetime"] = format_datetime
 app.mount("/static", StaticFiles(directory="podcast_outreach/static"), name="static") # Explicitly set path
 
 # Include API routers
+app.include_router(health.router)
 app.include_router(storage_router.router)
 app.include_router(campaigns.router)
 app.include_router(matches.router)
