@@ -630,8 +630,16 @@ Provide a comprehensive but concise summary (400-600 words) that captures the ep
                         podcast_name="",  # Could be passed as parameter if needed
                         episode_summary=""  # Could include original Podscan summary if available
                     )
-                    # Use only title + AI summary for embeddings (no transcript truncation)
+                    # Use only title + AI summary for embeddings
                     embedding_text = f"Title: {episode_title or 'Untitled Episode'}\nSummary: {summary}"
+                    
+                    # Truncate embedding_text to fit within the model's context window
+                    # text-embedding-ada-002 has a limit of 8191 tokens. We use a safe character limit.
+                    MAX_EMBEDDING_CHARS = 30000 
+                    if len(embedding_text) > MAX_EMBEDDING_CHARS:
+                        logger.warning(f"Truncating embedding text for episode {episode_id} from {len(embedding_text)} to {MAX_EMBEDDING_CHARS} characters.")
+                        embedding_text = embedding_text[:MAX_EMBEDDING_CHARS]
+
                     embedding = await self._openai_service.get_embedding(text=embedding_text, workflow="episode_embedding", related_ids={"episode_id": episode_id})
             except Exception as e:
                 logger.error(f"Error during transcription process for {audio_path}: {e}", exc_info=True)
