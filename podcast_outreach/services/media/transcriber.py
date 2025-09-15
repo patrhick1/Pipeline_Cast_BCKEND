@@ -531,7 +531,13 @@ Provide a comprehensive but concise summary (400-600 words) that captures the ep
             logger.info(f"Starting audio compression for {audio_path}")
             
             # Load the audio file
-            audio = AudioSegment.from_file(audio_path)
+            try:
+                logger.info(f"[Compression] Loading audio file into pydub: {audio_path}")
+                audio = AudioSegment.from_file(audio_path)
+                logger.info(f"[Compression] Successfully loaded audio file.")
+            except Exception as pydub_error:
+                logger.error(f"[Compression] Pydub/FFMPEG failed to load audio file {audio_path}. Error: {pydub_error}", exc_info=True)
+                raise pydub_error
             
             # Get original file info
             original_size = os.path.getsize(audio_path) / (1024 * 1024)  # MB
