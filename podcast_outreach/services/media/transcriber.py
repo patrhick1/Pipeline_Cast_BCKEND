@@ -613,8 +613,15 @@ Provide a comprehensive but concise summary (400-600 words) that captures the ep
                     should_cleanup = True
                     logger.debug(f"Audio file {audio_path} is in temp directory, will clean up after processing")
             
-                audio = await asyncio.to_thread(AudioSegment.from_file, audio_path)
-                duration_minutes = len(audio) / (60 * 1000)
+                try:
+                    logger.info(f"Loading audio file into pydub: {audio_path}")
+                    audio = await asyncio.to_thread(AudioSegment.from_file, audio_path)
+                    duration_minutes = len(audio) / (60 * 1000)
+                    logger.info(f"Successfully loaded audio file. Detected duration: {duration_minutes:.2f} minutes.")
+                except Exception as pydub_error:
+                    logger.error(f"Pydub/FFMPEG failed to load audio file {audio_path}. Error: {pydub_error}", exc_info=True)
+                    # Re-raise the exception to be handled by the main retry loop
+                    raise pydub_error
                 
                 if duration_minutes > self.MAX_SINGLE_CHUNK_DURATION_MINUTES:
                     transcript = await self._process_long_audio(audio_path, episode_name=episode_title)
