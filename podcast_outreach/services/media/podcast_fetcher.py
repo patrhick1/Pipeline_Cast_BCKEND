@@ -427,7 +427,11 @@ class MediaFetcher:
                         # Add other ListenNotes fields to Podscan record if missing or preferred
 
             except APIClientError as e:
-                logger.warning(f"API client error during conditional cross-enrichment for {enriched.get('name')}: {e}")
+                # Log at debug level for 404 errors (podcast not found in cross-API)
+                if "404" in str(e) or "not found" in str(e).lower():
+                    logger.debug(f"Cross-enrichment: {enriched.get('name')} not found in cross-API (expected)")
+                else:
+                    logger.warning(f"API client error during conditional cross-enrichment for {enriched.get('name')}: {e}")
             except Exception as e:
                 logger.warning(f"Unexpected error during conditional cross-enrichment for {enriched.get('name')}: {e}", exc_info=True)
             

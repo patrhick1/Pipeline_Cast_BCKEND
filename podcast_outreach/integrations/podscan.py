@@ -131,9 +131,13 @@ class PodscanAPIClient(PodcastAPIClient):
                 logger.warning(f"Podscan RSS search for {rss_feed_url} returned {len(podcast_list)} results. Returning None.")
             return None # Handles 0 results or >1 results after warning
         except NotFoundError:
-            logger.info(f"Podscan RSS {rss_feed_url} not found (404).")
+            logger.debug(f"Podscan RSS {rss_feed_url} not found (404).")
             return None
         except APIClientError as e:
+            # Don't raise error for 404s - they're expected when podcast doesn't exist in Podscan
+            if "404" in str(e):
+                logger.debug(f"Podscan RSS {rss_feed_url} not found in Podscan database")
+                return None
             logger.error(f"Podscan search_by_rss for {rss_feed_url} failed: {e}")
             raise
         except Exception as e:
@@ -159,9 +163,13 @@ class PodscanAPIClient(PodcastAPIClient):
             logger.warning(f"Unexpected Podscan iTunes ID search format for {itunes_id}. Got {type(response_data)}")
             return None
         except NotFoundError:
-            logger.info(f"Podscan iTunes ID {itunes_id} not found (404).")
+            logger.debug(f"Podscan iTunes ID {itunes_id} not found (404).")
             return None
         except APIClientError as e:
+            # Don't raise error for 404s - they're expected when podcast doesn't exist in Podscan
+            if "404" in str(e):
+                logger.debug(f"Podscan iTunes ID {itunes_id} not found in Podscan database")
+                return None
             logger.error(f"Podscan search_by_itunes_id for {itunes_id} failed: {e}")
             raise
         except Exception as e:
