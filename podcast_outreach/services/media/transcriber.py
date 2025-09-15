@@ -41,17 +41,22 @@ GLOBAL_TRANSCRIPTION_SEMAPHORE = asyncio.Semaphore(int(os.getenv("GLOBAL_TRANSCR
 DOWNLOAD_SEMAPHORE = asyncio.Semaphore(int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "1")))
 
 # --- Global FFmpeg/FFprobe Configuration ---
-if FFMPEG_PATH and os.path.exists(FFMPEG_PATH):
-    AudioSegment.converter = FFMPEG_PATH
-    logger.info(f"Using ffmpeg at: {FFMPEG_PATH}")
-else:
-    logger.warning(f"ffmpeg not found at configured path or path not set. Using system default if available.")
+# Hardcode the path for ffmpeg and ffprobe inside the Docker container
+# This is a more robust solution than relying on environment variables in this case.
+ffmpeg_path = "/usr/bin/ffmpeg"
+ffprobe_path = "/usr/bin/ffprobe"
 
-if FFPROBE_PATH and os.path.exists(FFPROBE_PATH):
-    pydub.utils.get_prober_name = lambda: FFPROBE_PATH
-    logger.info(f"Using ffprobe at: {FFPROBE_PATH}")
+if os.path.exists(ffmpeg_path):
+    AudioSegment.converter = ffmpeg_path
+    logger.info(f"Hardcoded ffmpeg path to: {ffmpeg_path}")
 else:
-    logger.warning(f"ffprobe not found at configured path or path not set. Using system default if available.")
+    logger.error(f"FATAL: ffmpeg executable not found at hardcoded path: {ffmpeg_path}")
+
+if os.path.exists(ffprobe_path):
+    pydub.utils.get_prober_name = lambda: ffprobe_path
+    logger.info(f"Hardcoded ffprobe path to: {ffprobe_path}")
+else:
+    logger.error(f"FATAL: ffprobe executable not found at hardcoded path: {ffprobe_path}")
 
 
 @contextlib.contextmanager
