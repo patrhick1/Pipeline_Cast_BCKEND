@@ -491,10 +491,27 @@ Provide a comprehensive but concise summary (400-600 words) that captures the ep
         try:
             async with self._gemini_api_semaphore:
                 response = await self._model.generate_content_async(
-                    [prompt], 
+                    [prompt],
                     generation_config={"temperature": 0.3, "max_output_tokens": 2048}
                 )
+
+            # Check if response was blocked by safety filters
+            if not response.parts or not response.text:
+                # Check finish reason (2 = safety filter blocked)
+                if response.candidates and response.candidates[0].finish_reason == 2:
+                    logger.warning(f"Gemini safety filter blocked content for episode: {episode_title}")
+                    # Return a safe fallback summary
+                    return f"Episode: {episode_title}\n\nThis episode discusses professional topics that triggered content moderation. The transcript contains valuable business insights but could not be fully summarized due to safety filters.\n\nKey topics from transcript: {transcript[:500]}..."
+                else:
+                    logger.warning(f"Empty response from Gemini for episode: {episode_title}")
+                    return f"Episode: {episode_title}\n\nSummary unavailable. Transcript excerpt: {transcript[:800]}..."
+
             return response.text
+        except ValueError as e:
+            # Handle the specific "response.text" error
+            if "finish_reason" in str(e) and "is 2" in str(e):
+                logger.warning(f"Gemini safety filter blocked content for episode: {episode_title}")
+                return f"Episode: {episode_title}\n\nThis episode contains content that was flagged by automated safety filters. The discussion covers professional topics that may include sensitive business scenarios.\n\nTranscript excerpt: {transcript[:500]}..."
         except Exception as e:
             logger.error(f"Error generating comprehensive episode summary: {e}", exc_info=True)
             # Fallback to basic summary if AI fails

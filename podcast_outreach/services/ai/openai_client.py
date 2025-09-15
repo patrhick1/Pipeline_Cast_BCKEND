@@ -322,6 +322,13 @@ class OpenAIService: # Keeping original class name for compatibility
         start_time = time.time()
         try:
             text = text.replace("\n", " ") # OpenAI recommends replacing newlines
+
+            # Truncate text if it exceeds token limit (8192 tokens ~ 32000 chars for safety)
+            MAX_CHARS = 30000  # Conservative limit to stay under 8192 tokens
+            if len(text) > MAX_CHARS:
+                logger.warning(f"Text too long for embedding ({len(text)} chars), truncating to {MAX_CHARS} chars")
+                text = text[:MAX_CHARS] + "..."
+
             response = await asyncio.to_thread(
                 self.client.embeddings.create, input=[text], model=model
             )

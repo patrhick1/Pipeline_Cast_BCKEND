@@ -401,6 +401,10 @@ async def generate_embedding_for_existing_episode(ep, transcriber, pool_to_use) 
         
         # Use only title + AI summary for embeddings (semantic-focused)
         if summary_for_embedding:
+            # Ensure summary isn't too long (max ~28000 chars to stay under token limit)
+            if len(summary_for_embedding) > 28000:
+                logger.warning(f"Summary too long for episode {episode_id} ({len(summary_for_embedding)} chars), truncating")
+                summary_for_embedding = summary_for_embedding[:28000] + "..."
             embedding_text = f"Title: {title}\nSummary: {summary_for_embedding}"
         else:
             # Fallback: create summary from transcript if no summary exists
@@ -415,6 +419,9 @@ async def generate_embedding_for_existing_episode(ep, transcriber, pool_to_use) 
                     podcast_name="",  # Could fetch from media table if needed
                     episode_summary=""
                 )
+                # Also truncate generated summary if needed
+                if len(generated_summary) > 28000:
+                    generated_summary = generated_summary[:28000] + "..."
                 embedding_text = f"Title: {title}\nSummary: {generated_summary}"
             else:
                 embedding_text = f"Title: {title}"
