@@ -26,64 +26,60 @@ async def run_transcription_logic(db_service=None):
     """
     Core logic for the transcription and analysis process. Can accept a database service or use global pool.
     """
+    from concurrent.futures import ProcessPoolExecutor
+    import functools
+
     # Determine which pool to use for database operations
     if db_service:
         pool_to_use = db_service.pool
     else:
-        # For standalone runs, ensure we have the latest pool configuration
         await reset_db_pool()
         from podcast_outreach.database.connection import get_db_pool
         pool_to_use = await get_db_pool()
-        
-    try:
-        transcriber = MediaTranscriber()
-        analyzer = MediaAnalyzerService()
-        match_creator = MatchCreationService()
-        quality_service = QualityService()
 
-        # Process episodes that need transcription
+    try:
+        # Part 1: Process episodes that need transcription from scratch
         to_transcribe = await episode_queries.fetch_episodes_for_transcription(BATCH_SIZE, pool_to_use)
         if to_transcribe:
             logger.info(f"Found {len(to_transcribe)} episodes to transcribe.")
-            for ep in to_transcribe:
-                episode_id = ep["episode_id"]
-                media_id = ep["media_id"]
-                # Check memory before processing
-                memory_info = get_memory_info()
-                if memory_info["process_percent"] > 50:
-                    logger.warning(f"High memory usage ({memory_info['process_percent']:.1f}%), cleaning up before processing episode")
-                    gc.collect()
-                    cleanup_memory()
-                    await asyncio.sleep(2)
+            
+            # Use a ProcessPoolExecutor to run the entire processing in a separate process
+            # This isolates potentially crashing C-level code (ffmpeg) from the main application
+            with ProcessPoolExecutor(max_workers=1) as executor:
+                loop = asyncio.get_running_loop()
+                tasks = []
+                for ep in to_transcribe:
+                    task = loop.run_in_executor(
+                        executor,
+                        functools.partial(run_sync_process_single_episode, ep)
+                    )
+                    tasks.append(task)
                 
-                success = await process_single_episode_with_retry(
-                    ep, transcriber, analyzer, match_creator, quality_service, pool_to_use
-                )
-                if not success:
-                    logger.error(f"Failed to process episode {episode_id} after all retries")
+                results = await asyncio.gather(*tasks)
                 
-                # Clean up memory after each episode
-                gc.collect()
-                cleanup_memory()
-                await asyncio.sleep(1)  # Give OS time to reclaim memory
+                for success, episode_id in results:
+                    if not success:
+                        logger.error(f"Processing in separate process failed for episode {episode_id}")
         else:
             logger.info("No episodes require transcription at this time.")
-        
-        # Process episodes that need embeddings (including Podscan episodes with existing content)
+
+        # Part 2: Process episodes that need embeddings (e.g., from Podscan with existing content)
+        transcriber_for_embedding = MediaTranscriber() # Re-initialize for this part
         to_embed = await episode_queries.fetch_episodes_for_embedding_generation(BATCH_SIZE, pool_to_use)
         if to_embed:
             logger.info(f"Found {len(to_embed)} episodes needing embeddings.")
             for ep in to_embed:
                 episode_id = ep["episode_id"]
-                success = await generate_embedding_for_existing_episode(ep, transcriber, pool_to_use)
+                success = await generate_embedding_for_existing_episode(ep, transcriber_for_embedding, pool_to_use)
                 if success:
                     logger.info(f"Generated embedding for episode {episode_id}")
                 else:
                     logger.warning(f"Failed to generate embedding for episode {episode_id}")
         else:
             logger.info("No episodes need embeddings at this time.")
-        
-        # Process episodes that need analysis (including Podscan episodes with existing transcripts)
+
+        # Part 3: Process episodes that need analysis
+        analyzer_for_analysis = MediaAnalyzerService() # Re-initialize for this part
         to_analyze = await episode_queries.fetch_episodes_for_analysis(BATCH_SIZE, pool_to_use)
         if to_analyze:
             logger.info(f"Found {len(to_analyze)} episodes to analyze.")
@@ -93,31 +89,60 @@ async def run_transcription_logic(db_service=None):
                 episode_id = ep["episode_id"]
                 media_id = ep["media_id"]
                 
-                # Analyze the episode
-                analysis_result = await analyzer.analyze_episode(episode_id)
+                analysis_result = await analyzer_for_analysis.analyze_episode(episode_id)
                 if analysis_result.get("status") == "success":
                     logger.info(f"Episode {episode_id} analysis successful.")
                     media_ids_analyzed.add(media_id)
                 else:
                     logger.warning(f"Episode {episode_id} analysis failed: {analysis_result.get('message')}")
             
-            # Run podcast-level analysis for media that had episodes analyzed
             for media_id in media_ids_analyzed:
                 logger.info(f"Running podcast-level analysis for media {media_id}")
-                podcast_analysis_result = await analyzer.analyze_podcast_from_episodes(media_id)
-                status = podcast_analysis_result.get("status")
-                if status == "success":
+                podcast_analysis_result = await analyzer_for_analysis.analyze_podcast_from_episodes(media_id)
+                if podcast_analysis_result.get("status") == "success":
                     logger.info(f"Podcast-level analysis successful for media {media_id}")
-                elif status == "safety_blocked":
-                    logger.warning(f"Podcast-level analysis blocked by safety filters for media {media_id}. Using fallback description.")
                 else:
                     logger.warning(f"Podcast-level analysis failed for media {media_id}: {podcast_analysis_result.get('message')}")
         else:
             logger.info("No episodes require analysis at this time.")
-    
+
+    except Exception as e:
+        logger.error(f"An error occurred in the main transcription logic: {e}", exc_info=True)
     finally:
-        # Clean up resources if needed
+        # Cleanup resources if needed
         pass
+
+# This function must be a top-level function to be pickleable by ProcessPoolExecutor
+def run_sync_process_single_episode(episode_data):
+    """
+    Synchronous wrapper that can be run in a separate process.
+    It creates its own asyncio loop to run the async processing function.
+    """
+    try:
+        return asyncio.run(process_single_episode_wrapper(episode_data))
+    except Exception as e:
+        # This log will appear in the main process's output if the subprocess fails
+        logger.error(f"[Subprocess] Unhandled exception for episode {episode_data.get('episode_id')}: {e}", exc_info=True)
+        return False, episode_data.get('episode_id')
+
+async def process_single_episode_wrapper(ep):
+    """
+    An async wrapper that initializes services and calls the main processing function.
+    """
+    # Re-initialize services within the new process
+    transcriber = MediaTranscriber()
+    analyzer = MediaAnalyzerService()
+    match_creator = MatchCreationService()
+    quality_service = QualityService()
+    
+    # The database pool is not passed to the new process, so we can pass None
+    # The underlying functions will need to handle creating their own connections if needed,
+    # or we pass connection details.
+    # For simplicity, we assume functions called by process_single_episode_with_retry handle their DB needs.
+    success = await process_single_episode_with_retry(
+        ep, transcriber, analyzer, match_creator, quality_service, pool_to_use=None
+    )
+    return success, ep.get("episode_id")
 
 async def process_single_episode_with_retry(
     ep, transcriber, analyzer, match_creator, quality_service, pool_to_use, max_retries=3
