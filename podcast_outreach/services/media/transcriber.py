@@ -77,7 +77,7 @@ class MediaTranscriber:
     MAX_RETRIES = 3
     RETRY_DELAY = 5
     MAX_CHUNK_CONCURRENCY = int(os.getenv("CHUNK_CONCURRENCY", "3"))  # Reduced from 10 to 3
-    MAX_SINGLE_CHUNK_DURATION_MINUTES = 59 # Gemini 1.5 has a 1-hour limit per file
+    MAX_SINGLE_CHUNK_DURATION_MINUTES = 59 # Gemini 2.5 has a 1-hour limit per file
     DEFAULT_CHUNK_MINUTES = 45
     DEFAULT_OVERLAP_SECONDS = 30
     MAX_TRANSCRIPT_CHARS_FOR_EMBEDDING = 10000
@@ -97,7 +97,7 @@ class MediaTranscriber:
 
     def _setup_gemini_api(self):
         genai.configure(api_key=self._api_key)
-        self._model = genai.GenerativeModel('gemini-1.5-flash-latest')
+        self._model = genai.GenerativeModel('gemini-2.5-flash')
         logger.info("Gemini API configured for MediaTranscriber.")
 
     async def download_audio(self, url: str, episode_id: Optional[int] = None) -> Optional[Tuple[str, bool]]:

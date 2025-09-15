@@ -166,9 +166,12 @@ async def fetch_episodes_for_transcription(limit: int = 20, pool: Optional[Any] 
     See: Database connection issues fix - 2025-06-20
     """
     query = """
-    SELECT episode_id, media_id, episode_url, title, direct_audio_url
+    SELECT episode_id, media_id, episode_url, title, direct_audio_url, duration_sec
     FROM episodes
-    WHERE transcribe = TRUE AND (transcript IS NULL OR transcript = '')
+    WHERE transcribe = TRUE
+        AND (transcript IS NULL OR transcript = '')
+        AND (audio_url_status IS NULL OR audio_url_status = 'available' OR audio_url_status = 'refreshed')
+        AND (audio_url_failure_count IS NULL OR audio_url_failure_count < 3)
     ORDER BY created_at ASC
     LIMIT $1;
     """

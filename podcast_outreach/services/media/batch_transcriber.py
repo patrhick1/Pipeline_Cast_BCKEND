@@ -32,9 +32,9 @@ class BatchTranscriptionService:
     """
     
     # Batch configuration
-    MAX_BATCH_SIZE = int(os.getenv("MAX_BATCH_SIZE", "5"))  # Reduced from 10 to 5
-    MAX_BATCH_DURATION_MINUTES = 180  # 3 hours total
-    MAX_EPISODE_DURATION_MINUTES = 60  # Individual episode limit
+    MAX_BATCH_SIZE = int(os.getenv("MAX_BATCH_SIZE", "2"))  # Updated to match .env
+    MAX_BATCH_DURATION_MINUTES = 240  # 4 hours total
+    MAX_EPISODE_DURATION_MINUTES = 90  # Individual episode limit increased to 90 minutes
     
     # Retry configuration with exponential backoff
     MAX_RETRIES = 3

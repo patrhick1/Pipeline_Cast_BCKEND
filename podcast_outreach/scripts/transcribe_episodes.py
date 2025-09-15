@@ -161,7 +161,7 @@ async def process_single_episode_with_retry(
                 download_result = await transcriber.download_audio(audio_url, episode_id=episode_id)
                 if download_result:
                     local_audio_path, needs_compression = download_result
-                    
+
                     # Compress if needed
                     if needs_compression:
                         logger.info(f"Compressing large audio file for episode {episode_id}...")
@@ -169,6 +169,24 @@ async def process_single_episode_with_retry(
                         logger.info(f"Compression complete, using: {local_audio_path}")
                 else:
                     local_audio_path = None
+            except Exception as download_error:
+                # Check if it's a timeout error
+                error_str = str(download_error).lower()
+                if 'timeout' in error_str or 'timed out' in error_str:
+                    logger.warning(f"Timeout error downloading audio for episode {episode_id}: {download_error}")
+                    # For timeout errors, fail faster (after 1 retry)
+                    if attempt >= 1:
+                        logger.error(f"Persistent timeout error for episode {episode_id}, marking as expired")
+                        from podcast_outreach.database.queries.episodes import mark_episode_as_failed
+                        await mark_episode_as_failed(
+                            episode_id,
+                            error_type='expired',
+                            error_message=f"Persistent timeout: {str(download_error)[:200]}",
+                            pool=pool_to_use
+                        )
+                        return False
+                # Re-raise to be handled by outer exception handler
+                raise
             except AudioNotFoundError as e:
                 # 404 error - audio file doesn't exist, no point retrying
                 logger.error(f"Audio not found (404) for episode {episode_id}: {e}")
@@ -203,7 +221,19 @@ async def process_single_episode_with_retry(
                     raise
             
             if not local_audio_path:
-                if attempt < max_retries:
+                # Check if this is a timeout error that should be marked as failed
+                if attempt >= 1:  # After 1 retry for timeout errors
+                    logger.error(f"Failed to download audio for episode {episode_id} after {attempt + 1} attempts (likely timeout/expired URL)")
+                    # Mark episode as failed with timeout status
+                    from podcast_outreach.database.queries.episodes import mark_episode_as_failed
+                    await mark_episode_as_failed(
+                        episode_id,
+                        error_type='expired',  # Mark as expired URL
+                        error_message=f"Audio URL timeout/expired after {attempt + 1} attempts",
+                        pool=pool_to_use
+                    )
+                    return False
+                elif attempt < max_retries:
                     logger.warning(f"Failed to download audio for episode {episode_id}. Will retry.")
                     continue
                 else:
