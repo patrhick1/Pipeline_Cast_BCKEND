@@ -29,7 +29,7 @@ class EnhancedVettingOrchestrator:
         self.host_enricher = HostNameEnricher()
         logger.info("EnhancedVettingOrchestrator initialized.")
 
-    async def run_vetting_pipeline(self, batch_size: int = 10):
+    async def run_vetting_pipeline(self, batch_size: int = 50):
         """
         Process discoveries that are ready for vetting.
         Looks for records in campaign_media_discoveries where:
@@ -43,7 +43,8 @@ class EnhancedVettingOrchestrator:
         # First, enrich any missing host names for media waiting to be vetted
         logger.info("Checking for media needing host name enrichment...")
         try:
-            enrichment_results = await self.host_enricher.enrich_hosts_for_vetting_queue(limit=20)
+            # Increased limit to match batch_size for better throughput
+            enrichment_results = await self.host_enricher.enrich_hosts_for_vetting_queue(limit=batch_size)
             if enrichment_results['enriched'] > 0:
                 logger.info(
                     f"Enriched host names for {enrichment_results['enriched']} media items "

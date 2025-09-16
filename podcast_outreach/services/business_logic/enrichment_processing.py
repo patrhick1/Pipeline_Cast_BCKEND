@@ -181,7 +181,8 @@ async def run_vetting_pipeline(db_service: DatabaseService) -> bool:
     try:
         logger.info("Running Enhanced Vetting Orchestrator pipeline")
         orchestrator = EnhancedVettingOrchestrator()
-        await orchestrator.run_vetting_pipeline()
+        # Increased batch size from default 10 to 50 for better throughput
+        await orchestrator.run_vetting_pipeline(batch_size=50)
         logger.info("Enhanced Vetting Orchestrator pipeline completed")
         return True
     except Exception as e:
