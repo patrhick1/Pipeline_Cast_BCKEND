@@ -78,7 +78,7 @@ class HostNameEnricher:
         # Also get ai_description field for better extraction
         query = """
         SELECT DISTINCT m.media_id, m.name, m.description, m.ai_description, m.rss_url,
-               m.host_names, m.host_names_confidence,
+               m.host_names, m.host_names_confidence, m.host_enrichment_attempts,
                MIN(cmd.enrichment_completed_at) as earliest_enrichment_completed
         FROM media m
         JOIN campaign_media_discoveries cmd ON m.media_id = cmd.media_id
@@ -91,13 +91,16 @@ class HostNameEnricher:
             OR m.host_names_confidence IS NULL
             OR m.host_names_confidence < 0.8
         )
+        -- Limit to 2 enrichment attempts to prevent infinite loops
+        AND COALESCE(m.host_enrichment_attempts, 0) < 2
         -- Has at least one episode (required for vetting)
         AND EXISTS (
             SELECT 1 FROM episodes e
             WHERE e.media_id = m.media_id
             LIMIT 1
         )
-        GROUP BY m.media_id, m.name, m.description, m.ai_description, m.rss_url, m.host_names, m.host_names_confidence
+        GROUP BY m.media_id, m.name, m.description, m.ai_description, m.rss_url,
+                 m.host_names, m.host_names_confidence, m.host_enrichment_attempts
         ORDER BY MIN(cmd.enrichment_completed_at) ASC
         LIMIT $1
         """
@@ -123,7 +126,7 @@ class HostNameEnricher:
                     result = await self._discover_host_names(media_id, media_data)
 
                     if result and result.get('host_names'):
-                        # Update the media record
+                        # Update the media record with host names
                         await self._update_media_host_names(conn, media_id, result)
                         enriched_count += 1
                         logger.info(
@@ -131,10 +134,28 @@ class HostNameEnricher:
                             f"Hosts: {result['host_names']}, Confidence: {result['host_names_confidence']:.2f}"
                         )
                     else:
+                        # No hosts found, but still increment attempt counter to prevent infinite retries
+                        await conn.execute("""
+                            UPDATE media
+                            SET host_enrichment_attempts = COALESCE(host_enrichment_attempts, 0) + 1,
+                                updated_at = NOW()
+                            WHERE media_id = $1
+                        """, media_id)
                         failed_count += 1
                         logger.warning(f"No host names found for: {media_data['name']} (ID: {media_id})")
 
                 except Exception as e:
+                    # Even on error, increment attempts to prevent infinite retries
+                    try:
+                        await conn.execute("""
+                            UPDATE media
+                            SET host_enrichment_attempts = COALESCE(host_enrichment_attempts, 0) + 1,
+                                updated_at = NOW()
+                            WHERE media_id = $1
+                        """, media_id)
+                    except Exception as update_error:
+                        logger.error(f"Failed to update attempt counter for media {media_id}: {update_error}")
+
                     failed_count += 1
                     logger.error(f"Error enriching host names for media {media_id}: {e}")
 
@@ -389,7 +410,7 @@ class HostNameEnricher:
         return None
 
     async def _update_media_host_names(self, conn, media_id: int, result: Dict):
-        """Update media record with discovered host names."""
+        """Update media record with discovered host names and increment attempt counter."""
         update_query = """
         UPDATE media
         SET host_names = $1,
@@ -397,6 +418,7 @@ class HostNameEnricher:
             host_names_discovery_confidence = $3::jsonb,
             host_names_discovery_sources = $4::jsonb,
             host_names_last_verified = NOW(),
+            host_enrichment_attempts = COALESCE(host_enrichment_attempts, 0) + 1,
             updated_at = NOW()
         WHERE media_id = $5
         """

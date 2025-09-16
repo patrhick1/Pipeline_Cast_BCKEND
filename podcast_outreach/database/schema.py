@@ -253,6 +253,7 @@ def create_media_table(conn):
         contact_email_confidence  NUMERIC(3, 2),
         host_names_source         TEXT,
         host_names_confidence     NUMERIC(3, 2),
+        host_enrichment_attempts INTEGER DEFAULT 0,
         -- (Add more source/confidence pairs for other volatile fields like social URLs if needed)
 
         -- NEW: Manual Override Tracking
@@ -277,7 +278,8 @@ def create_media_table(conn):
         host_names_discovery_confidence JSONB DEFAULT '{}'::jsonb, -- JSON object mapping each host name to its confidence score
         host_names_last_verified TIMESTAMPTZ -- Timestamp of last host name verification check
     );
- 
+    COMMENT ON COLUMN media.host_enrichment_attempts IS
+                'Number of times host name enrichment has been attempted. Max 2 attempts to prevent infinite loops.';
     CREATE INDEX IF NOT EXISTS idx_media_company_id           ON media (company_id);
     CREATE INDEX IF NOT EXISTS idx_media_embedding_hnsw       ON media USING hnsw (embedding vector_cosine_ops);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_media_api_id        ON media (api_id);
@@ -287,6 +289,9 @@ def create_media_table(conn):
     CREATE INDEX IF NOT EXISTS idx_media_last_enriched_ts     ON media (last_enriched_timestamp);
     CREATE INDEX IF NOT EXISTS idx_media_social_stats_fetched ON media (social_stats_last_fetched_at);
     CREATE INDEX IF NOT EXISTS idx_media_host_names_last_verified ON media (host_names_last_verified);
+    CREATE INDEX IF NOT EXISTS idx_media_host_enrichment_attempts
+    ON media(host_enrichment_attempts)
+    WHERE host_enrichment_attempts < 2;
     """
     execute_sql(conn, sql_statement)
     print("Table MEDIA created/ensured with extended provenance and quality score columns.")
