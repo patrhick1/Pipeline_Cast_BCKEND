@@ -12,6 +12,8 @@ from pathlib import Path
 import pydub
 from pydub import AudioSegment
 import google.generativeai as genai
+import subprocess
+import json
 from google.api_core.exceptions import ResourceExhausted, ServiceUnavailable, DeadlineExceeded, InternalServerError
 from urllib.parse import urlparse
 import time
@@ -37,26 +39,21 @@ from podcast_outreach.utils.memory_monitor import check_memory_usage, memory_gua
 logger = logging.getLogger(__name__)
 
 # --- Global Concurrency Control ---
-GLOBAL_TRANSCRIPTION_SEMAPHORE = asyncio.Semaphore(int(os.getenv("GLOBAL_TRANSCRIPTION_LIMIT", "3")))
-DOWNLOAD_SEMAPHORE = asyncio.Semaphore(int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "1")))
+GLOBAL_TRANSCRIPTION_SEMAPHORE = asyncio.Semaphore(int(os.getenv("GLOBAL_TRANSCRIPTION_LIMIT", "5")))  # Increased from 3 to 5
+DOWNLOAD_SEMAPHORE = asyncio.Semaphore(int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "3")))  # Increased from 1 to 3
 
 # --- Global FFmpeg/FFprobe Configuration ---
-# Hardcode the path for ffmpeg and ffprobe inside the Docker container
-# This is a more robust solution than relying on environment variables in this case.
-ffmpeg_path = "/usr/bin/ffmpeg"
-ffprobe_path = "/usr/bin/ffprobe"
-
-if os.path.exists(ffmpeg_path):
-    AudioSegment.converter = ffmpeg_path
-    logger.info(f"Hardcoded ffmpeg path to: {ffmpeg_path}")
+if FFMPEG_PATH and os.path.exists(FFMPEG_PATH):
+    AudioSegment.converter = FFMPEG_PATH
+    logger.info(f"Using ffmpeg at: {FFMPEG_PATH}")
 else:
-    logger.error(f"FATAL: ffmpeg executable not found at hardcoded path: {ffmpeg_path}")
+    logger.warning(f"ffmpeg not found at configured path or path not set. Using system default if available.")
 
-if os.path.exists(ffprobe_path):
-    pydub.utils.get_prober_name = lambda: ffprobe_path
-    logger.info(f"Hardcoded ffprobe path to: {ffprobe_path}")
+if FFPROBE_PATH and os.path.exists(FFPROBE_PATH):
+    pydub.utils.get_prober_name = lambda: FFPROBE_PATH
+    logger.info(f"Using ffprobe at: {FFPROBE_PATH}")
 else:
-    logger.error(f"FATAL: ffprobe executable not found at hardcoded path: {ffprobe_path}")
+    logger.warning(f"ffprobe not found at configured path or path not set. Using system default if available.")
 
 
 @contextlib.contextmanager
@@ -81,13 +78,13 @@ class MediaTranscriber:
 
     MAX_RETRIES = 3
     RETRY_DELAY = 5
-    MAX_CHUNK_CONCURRENCY = int(os.getenv("CHUNK_CONCURRENCY", "3"))  # Reduced from 10 to 3
+    MAX_CHUNK_CONCURRENCY = int(os.getenv("CHUNK_CONCURRENCY", "5"))  # Can handle more with FFmpeg streaming
     MAX_SINGLE_CHUNK_DURATION_MINUTES = 59 # Gemini 2.5 has a 1-hour limit per file
     DEFAULT_CHUNK_MINUTES = 45
     DEFAULT_OVERLAP_SECONDS = 30
     MAX_TRANSCRIPT_CHARS_FOR_EMBEDDING = 10000
     MEMORY_AWARE_PROCESSING = os.getenv("MEMORY_AWARE_PROCESSING", "true").lower() == "true"
-    SEQUENTIAL_MEMORY_THRESHOLD = float(os.getenv("SEQUENTIAL_MEMORY_THRESHOLD", "65.0"))  # Lowered to trigger sequential processing earlier
+    SEQUENTIAL_MEMORY_THRESHOLD = float(os.getenv("SEQUENTIAL_MEMORY_THRESHOLD", "80.0"))  # Raised threshold with memory improvements
 
     def __init__(self, api_key: Optional[str] = None):
         self._model: Optional[genai.GenerativeModel] = None
@@ -96,7 +93,7 @@ class MediaTranscriber:
             raise ValueError("GEMINI_API_KEY is required.")
         
         self._openai_service = OpenAIService()
-        self._gemini_api_semaphore = asyncio.Semaphore(int(os.getenv("GEMINI_API_CONCURRENCY", "3")))  # Reduced from 10 to 3
+        self._gemini_api_semaphore = asyncio.Semaphore(int(os.getenv("GEMINI_API_CONCURRENCY", "5")))  # Increased to 5 with memory improvements
         self._setup_gemini_api()
         logger.info("MediaTranscriber initialized.")
 
@@ -289,57 +286,94 @@ class MediaTranscriber:
             logger.error(f"Error refreshing audio URL for episode {episode_id}: {e}", exc_info=True)
             return None
 
-    async def _process_audio_file_for_gemini(self, file_path: str) -> dict:
-        return await asyncio.to_thread(self.__sync_process_audio_file_for_gemini, file_path)
+    async def _upload_audio_file_to_gemini(self, file_path: str):
+        """Upload audio file directly to Gemini API without loading into memory.
 
-    def __sync_process_audio_file_for_gemini(self, file_path: str) -> dict:
+        This is much more memory-efficient than base64 encoding.
+        """
         path = Path(file_path)
         if not path.exists():
             raise FileNotFoundError(f"Audio file not found: {file_path}")
-        
+
         extension = path.suffix.lower()
         mime_map = {'.mp3': 'audio/mp3', '.wav': 'audio/wav', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac'}
-        
-        # Check if we need to convert MP4 to MP3
+
+        # Check if we need to convert MP4 to MP3 using FFmpeg (memory-efficient)
         if extension == '.mp4':
             logger.info(f"Converting MP4 to MP3 for Gemini compatibility: {file_path}")
             try:
-                # Load the MP4 file using pydub
-                audio = AudioSegment.from_file(file_path, format="mp4")
-                
-                # Create a temporary MP3 file
+                # Use FFmpeg for memory-efficient conversion
                 with temp_audio_file(suffix=".mp3") as temp_mp3_path:
-                    # Export as MP3
-                    audio.export(temp_mp3_path, format="mp3")
+                    import subprocess
+                    cmd = [
+                        FFMPEG_PATH or 'ffmpeg',
+                        '-i', file_path,
+                        '-acodec', 'mp3',
+                        '-y',  # Overwrite output
+                        temp_mp3_path
+                    ]
+
+                    result = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True)
+
+                    if result.returncode != 0:
+                        logger.error(f"FFmpeg conversion failed: {result.stderr}")
+                        raise ValueError(f"Failed to convert MP4 to MP3: {result.stderr}")
+
                     logger.info(f"Successfully converted MP4 to MP3: {temp_mp3_path}")
-                    
-                    # Process the converted MP3 file
-                    with open(temp_mp3_path, 'rb') as f:
-                        audio_data = f.read()
-                    
-                    return {"mime_type": "audio/mp3", "data": base64.b64encode(audio_data).decode('utf-8')}
-                    
+
+                    # Upload the converted file
+                    uploaded_file = await asyncio.to_thread(
+                        genai.upload_file,
+                        path=temp_mp3_path,
+                        display_name=f"audio_chunk_{uuid.uuid4().hex[:8]}.mp3"
+                    )
+                    return uploaded_file
+
             except Exception as e:
                 logger.error(f"Failed to convert MP4 to MP3: {e}")
                 raise ValueError(f"Failed to process MP4 file: {e}")
-        
-        # For other supported formats, process normally
+
+        # For other supported formats, upload directly
         mime_type = mime_map.get(extension)
         if not mime_type:
             raise ValueError(f"Unsupported audio format: {extension}")
-        
-        with open(file_path, 'rb') as f:
-            audio_data = f.read()
-        
-        return {"mime_type": mime_type, "data": base64.b64encode(audio_data).decode('utf-8')}
 
-    async def _transcribe_gemini_api_call(self, audio_content: dict, episode_name: Optional[str] = None, chunk_id: Optional[int] = None) -> str:
+        # Upload file directly to Gemini without loading into memory
+        uploaded_file = await asyncio.to_thread(
+            genai.upload_file,
+            path=file_path,
+            display_name=f"audio_{uuid.uuid4().hex[:8]}{extension}"
+        )
+
+        logger.debug(f"Uploaded audio file to Gemini: {uploaded_file.uri}")
+        return uploaded_file
+
+    async def _process_audio_file_for_gemini(self, file_path: str) -> dict:
+        """Legacy method kept for compatibility - redirects to upload method."""
+        # This method is now deprecated but kept for backward compatibility
+        # It uploads the file and returns a reference instead of base64 data
+        uploaded_file = await self._upload_audio_file_to_gemini(file_path)
+        return {"file": uploaded_file}
+
+    async def _transcribe_gemini_api_call(self, audio_content, episode_name: Optional[str] = None, chunk_id: Optional[int] = None) -> str:
         if not self._model:
             raise RuntimeError("Gemini model not initialized.")
-        
+
         chunk_info = f" (chunk {chunk_id})" if chunk_id is not None else ""
         prompt = "Transcribe this podcast with speaker labels and timestamps in [HH:MM:SS] format. If a speaker's name isn't mentioned, label them as 'Host', 'Guest', or 'Speaker 1', 'Speaker 2', etc."
-        
+
+        # Handle both old dict format and new file upload format
+        if isinstance(audio_content, dict):
+            if "file" in audio_content:
+                # New format with uploaded file
+                audio_input = audio_content["file"]
+            else:
+                # Legacy base64 format (shouldn't happen but kept for safety)
+                audio_input = audio_content
+        else:
+            # Direct file object
+            audio_input = audio_content
+
         retry_delay = self.RETRY_DELAY
         for attempt in range(self.MAX_RETRIES):
             try:
@@ -349,7 +383,7 @@ class MediaTranscriber:
                     try:
                         response = await asyncio.wait_for(
                             self._model.generate_content_async(
-                                [audio_content, prompt], 
+                                [audio_input, prompt],
                                 generation_config={"temperature": 0.1}
                             ),
                             timeout=600  # 10 minute timeout for transcription
@@ -394,75 +428,172 @@ class MediaTranscriber:
                 logger.error(f"An unexpected error occurred during Gemini API call{chunk_info}: {e}")
                 raise
 
-    async def _process_audio_chunk(self, chunk_index: int, audio_segment: AudioSegment, total_chunks: int, chunk_length_ms: int, overlap_ms: int, file_suffix: str, episode_name: Optional[str]) -> tuple[int, str]:
+    # Keep old pydub method as fallback
+    async def _process_audio_chunk_pydub(self, chunk_index: int, audio_segment: AudioSegment, total_chunks: int, chunk_length_ms: int, overlap_ms: int, file_suffix: str, episode_name: Optional[str]) -> tuple[int, str]:
+        """Legacy pydub-based chunk processing - kept as fallback."""
         try:
-            logger.info(f"Processing chunk {chunk_index+1} of {total_chunks}")
+            logger.info(f"Processing chunk {chunk_index+1} of {total_chunks} (pydub fallback)")
             start_ms = max(chunk_index * chunk_length_ms - overlap_ms, 0) if chunk_index > 0 else 0
             end_ms = min((chunk_index + 1) * chunk_length_ms, len(audio_segment))
             chunk = audio_segment[start_ms:end_ms]
-            
+
             with temp_audio_file(suffix=file_suffix) as temp_path:
                 await asyncio.to_thread(chunk.export, temp_path, format="mp3")
-                audio_content = await self._process_audio_file_for_gemini(temp_path)
-                chunk_transcript = await self._transcribe_gemini_api_call(audio_content, f"{episode_name} - Part {chunk_index+1}" if episode_name else f"Chunk {chunk_index+1}", chunk_id=chunk_index+1)
+                # Use file upload instead of base64 encoding
+                uploaded_file = await self._upload_audio_file_to_gemini(temp_path)
+                chunk_transcript = await self._transcribe_gemini_api_call(uploaded_file, f"{episode_name} - Part {chunk_index+1}" if episode_name else f"Chunk {chunk_index+1}", chunk_id=chunk_index+1)
                 return chunk_index, chunk_transcript
+        except Exception as e:
+            logger.error(f"Error processing chunk {chunk_index+1}: {e}", exc_info=True)
+            return chunk_index, f"ERROR in chunk {chunk_index+1}: {str(e)}"
+
+    async def _get_audio_duration_ffmpeg(self, file_path: str) -> float:
+        """Get audio duration using FFprobe without loading file into memory."""
+        import subprocess
+        import json
+
+        cmd = [
+            FFPROBE_PATH or 'ffprobe',
+            '-v', 'error',
+            '-show_entries', 'format=duration',
+            '-of', 'json',
+            file_path
+        ]
+
+        result = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True)
+
+        if result.returncode != 0:
+            raise ValueError(f"FFprobe failed: {result.stderr}")
+
+        data = json.loads(result.stdout)
+        duration = float(data['format']['duration'])
+        return duration
+
+    async def _process_audio_chunk_ffmpeg(self, chunk_index: int, input_file: str, start_time: float,
+                                         duration: float, total_chunks: int, episode_name: Optional[str]) -> tuple[int, str]:
+        """Process a single audio chunk using FFmpeg streaming (no memory loading)."""
+        try:
+            logger.info(f"Processing chunk {chunk_index+1} of {total_chunks} using FFmpeg")
+
+            with temp_audio_file(suffix=".mp3") as temp_chunk_path:
+                import subprocess
+
+                # Use FFmpeg to extract the chunk without loading into memory
+                cmd = [
+                    FFMPEG_PATH or 'ffmpeg',
+                    '-ss', str(start_time),  # Start time
+                    '-i', input_file,         # Input file
+                    '-t', str(duration),      # Duration
+                    '-acodec', 'mp3',        # Audio codec
+                    '-ac', '1',              # Mono
+                    '-ar', '16000',          # Sample rate 16kHz
+                    '-b:a', '64k',           # Bitrate
+                    '-y',                    # Overwrite
+                    temp_chunk_path
+                ]
+
+                result = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True)
+
+                if result.returncode != 0:
+                    raise ValueError(f"FFmpeg chunking failed: {result.stderr}")
+
+                # Upload the chunk directly to Gemini
+                uploaded_file = await self._upload_audio_file_to_gemini(temp_chunk_path)
+                chunk_transcript = await self._transcribe_gemini_api_call(
+                    uploaded_file,
+                    f"{episode_name} - Part {chunk_index+1}" if episode_name else f"Chunk {chunk_index+1}",
+                    chunk_id=chunk_index+1
+                )
+                return chunk_index, chunk_transcript
+
         except Exception as e:
             logger.error(f"Error processing chunk {chunk_index+1}: {e}", exc_info=True)
             return chunk_index, f"ERROR in chunk {chunk_index+1}: {str(e)}"
 
     @memory_guard(threshold_percent=50.0, system_threshold=95.0)
     async def _process_long_audio(self, file_path: str, episode_name: Optional[str] = None) -> str:
-        logger.info(f"Processing long audio file: {file_path}")
-        
-        # Force garbage collection before processing to free up memory
-        cleanup_memory()
-        
-        # Log current memory status
-        memory_info = get_memory_info()
-        logger.info(f"Memory before processing: System {memory_info['system_percent']:.1f}%, Process {memory_info['process_percent']:.1f}%")
-        
-        audio = await asyncio.to_thread(AudioSegment.from_file, file_path)
-        chunk_length_ms = self.DEFAULT_CHUNK_MINUTES * 60 * 1000
-        overlap_ms = self.DEFAULT_OVERLAP_SECONDS * 1000
-        total_chunks = -(-len(audio) // chunk_length_ms) # Ceiling division
-        
+        """Process long audio files using FFmpeg streaming to avoid memory issues."""
+        logger.info(f"Processing long audio file with FFmpeg streaming: {file_path}")
+
+        # Get duration without loading file into memory
+        try:
+            total_duration_seconds = await self._get_audio_duration_ffmpeg(file_path)
+        except Exception as e:
+            logger.warning(f"FFprobe failed, falling back to pydub for duration: {e}")
+            # Fallback to pydub only for duration
+            audio = await asyncio.to_thread(AudioSegment.from_file, file_path)
+            total_duration_seconds = len(audio) / 1000
+            del audio  # Free memory immediately
+            cleanup_memory()
+
+        chunk_duration_seconds = self.DEFAULT_CHUNK_MINUTES * 60
+        overlap_seconds = self.DEFAULT_OVERLAP_SECONDS
+        total_chunks = int((total_duration_seconds + chunk_duration_seconds - 1) // chunk_duration_seconds)
+
+        logger.info(f"Audio duration: {total_duration_seconds:.1f}s, will create {total_chunks} chunks")
+
         # Decide whether to process chunks concurrently or sequentially based on memory
         memory_info = get_memory_info()
         use_sequential = False
-        
+
         if self.MEMORY_AWARE_PROCESSING:
-            use_sequential = (memory_info["system_percent"] > self.SEQUENTIAL_MEMORY_THRESHOLD or 
+            use_sequential = (memory_info["system_percent"] > self.SEQUENTIAL_MEMORY_THRESHOLD or
                             memory_info["process_percent"] > 40)
-        
+
+        # Create chunk processing tasks
+        tasks = []
+        for i in range(total_chunks):
+            # Calculate start time with overlap
+            if i == 0:
+                start_time = 0
+            else:
+                start_time = i * chunk_duration_seconds - overlap_seconds
+
+            # Calculate chunk duration
+            if i == total_chunks - 1:
+                # Last chunk: from start_time to end of file
+                chunk_duration = total_duration_seconds - start_time
+            else:
+                chunk_duration = chunk_duration_seconds + (overlap_seconds if i > 0 else 0)
+
+            tasks.append((i, start_time, chunk_duration))
+
         if use_sequential:
-            logger.info(f"Using sequential processing due to memory constraints (system: {memory_info['system_percent']:.1f}%, process: {memory_info['process_percent']:.1f}%)")
+            logger.info(f"Using sequential processing (system: {memory_info['system_percent']:.1f}%, process: {memory_info['process_percent']:.1f}%)")
             results = []
-            for i in range(total_chunks):
-                result = await self._process_audio_chunk(i, audio, total_chunks, chunk_length_ms, overlap_ms, Path(file_path).suffix, episode_name)
+            for i, start_time, chunk_duration in tasks:
+                result = await self._process_audio_chunk_ffmpeg(
+                    i, file_path, start_time, chunk_duration, total_chunks, episode_name
+                )
                 results.append(result)
-                # Clean up after each chunk in sequential mode
                 cleanup_memory()
                 await asyncio.sleep(0.5)  # Brief pause between chunks
         else:
             logger.info(f"Using concurrent processing (system: {memory_info['system_percent']:.1f}%, process: {memory_info['process_percent']:.1f}%)")
-            tasks = [
-                self._process_audio_chunk(i, audio, total_chunks, chunk_length_ms, overlap_ms, Path(file_path).suffix, episode_name)
-                for i in range(total_chunks)
+            chunk_tasks = [
+                self._process_audio_chunk_ffmpeg(i, file_path, start_time, chunk_duration, total_chunks, episode_name)
+                for i, start_time, chunk_duration in tasks
             ]
-            results = await asyncio.gather(*tasks)
-        
+            results = await asyncio.gather(*chunk_tasks)
+
         results.sort(key=lambda x: x[0])
         transcripts = [transcript for _, transcript in results]
-        
-        # Free memory after processing chunks
-        del audio
+
         cleanup_memory()
-        
         return "\n\n".join(transcripts)
 
     async def summarize_transcript(self, transcript: str, episode_title: str = "", podcast_name: str = "", episode_summary: str = "") -> str:
         """Generate a comprehensive AI summary optimized for semantic matching and embeddings."""
         logger.info("Generating comprehensive episode summary (%d chars transcript)", len(transcript))
+
+        # --- START SOLUTION ---
+        # Truncate the transcript to prevent exceeding token limits for summarization.
+        # 30,000 characters is a safe limit that preserves context for a good summary.
+        MAX_CHARS_FOR_SUMMARY = 40000 
+        if len(transcript) > MAX_CHARS_FOR_SUMMARY:
+            logger.warning(f"Transcript too long for summarization ({len(transcript)} chars). Truncating to {MAX_CHARS_FOR_SUMMARY}.")
+            transcript = transcript[:MAX_CHARS_FOR_SUMMARY] + "..."
+        # --- END SOLUTION ---
         
         # Enhanced prompt for better semantic understanding
         prompt = f"""You are an expert podcast content analyst. Create a comprehensive summary that will be used for guest matching and semantic search.
@@ -496,103 +627,74 @@ Provide a comprehensive but concise summary (400-600 words) that captures the ep
         try:
             async with self._gemini_api_semaphore:
                 response = await self._model.generate_content_async(
-                    [prompt],
-                    generation_config={"temperature": 0.3, "max_output_tokens": 2048}
+                    [prompt], 
+                    generation_config={"temperature": 0.3, "max_output_tokens": 4096}
                 )
-
-            # Check if response was blocked by safety filters
-            if not response.parts or not response.text:
-                # Check finish reason (2 = safety filter blocked)
-                if response.candidates and response.candidates[0].finish_reason == 2:
-                    logger.warning(f"Gemini safety filter blocked content for episode: {episode_title}")
-                    # Return a safe fallback summary
-                    return f"Episode: {episode_title}\n\nThis episode discusses professional topics that triggered content moderation. The transcript contains valuable business insights but could not be fully summarized due to safety filters.\n\nKey topics from transcript: {transcript[:500]}..."
-                else:
-                    logger.warning(f"Empty response from Gemini for episode: {episode_title}")
-                    return f"Episode: {episode_title}\n\nSummary unavailable. Transcript excerpt: {transcript[:800]}..."
-
             return response.text
-        except ValueError as e:
-            # Handle the specific "response.text" error
-            if "finish_reason" in str(e) and "is 2" in str(e):
-                logger.warning(f"Gemini safety filter blocked content for episode: {episode_title}")
-                return f"Episode: {episode_title}\n\nThis episode contains content that was flagged by automated safety filters. The discussion covers professional topics that may include sensitive business scenarios.\n\nTranscript excerpt: {transcript[:500]}..."
         except Exception as e:
             logger.error(f"Error generating comprehensive episode summary: {e}", exc_info=True)
             # Fallback to basic summary if AI fails
             return f"Episode: {episode_title}\n\nBasic content from transcript: {transcript[:800]}..."
 
     def compress_audio(self, audio_path: str, target_bitrate: str = "64k") -> str:
-        """Compress audio file to reduce size for processing.
-        
+        """Compress audio file using FFmpeg (memory-efficient streaming).
+
         Args:
             audio_path: Path to the original audio file
             target_bitrate: Target bitrate for compression (default: 64k for mono)
-        
+
         Returns:
             Path to compressed audio file
         """
         try:
-            logger.info(f"Starting audio compression for {audio_path}")
-            
-            # Load the audio file
-            try:
-                logger.info(f"[Compression] Loading audio file into pydub: {audio_path}")
-                audio = AudioSegment.from_file(audio_path)
-                logger.info(f"[Compression] Successfully loaded audio file.")
-            except Exception as pydub_error:
-                logger.error(f"[Compression] Pydub/FFMPEG failed to load audio file {audio_path}. Error: {pydub_error}", exc_info=True)
-                raise pydub_error
-            
-            # Get original file info
+            logger.info(f"Starting audio compression with FFmpeg for {audio_path}")
+
+            # Get original file size
             original_size = os.path.getsize(audio_path) / (1024 * 1024)  # MB
-            original_duration = len(audio) / 1000  # seconds
-            original_channels = audio.channels
-            original_frame_rate = audio.frame_rate
-            
-            logger.info(f"Original: {original_size:.1f}MB, {original_duration:.1f}s, "
-                       f"{original_channels} channels, {original_frame_rate}Hz")
-            
-            # Convert to mono to reduce size
-            if audio.channels > 1:
-                logger.info("Converting to mono...")
-                audio = audio.set_channels(1)
-            
-            # Reduce sample rate if it's very high
-            if audio.frame_rate > 16000:
-                logger.info(f"Reducing sample rate from {audio.frame_rate} to 16000Hz...")
-                audio = audio.set_frame_rate(16000)
-            
+            logger.info(f"Original size: {original_size:.1f}MB")
+
             # Create compressed file path
             compressed_path = audio_path.replace('.mp3', '_compressed.mp3').replace('.mp4', '_compressed.mp3')
             if compressed_path == audio_path:
                 compressed_path = audio_path + '_compressed.mp3'
-            
-            # Export with compression
-            logger.info(f"Exporting compressed audio to {compressed_path} with bitrate {target_bitrate}...")
-            audio.export(
-                compressed_path,
-                format="mp3",
-                bitrate=target_bitrate,
-                parameters=["-ac", "1"]  # Force mono
-            )
-            
+
+            # Use FFmpeg for memory-efficient compression
+            import subprocess
+            cmd = [
+                FFMPEG_PATH or 'ffmpeg',
+                '-i', audio_path,        # Input file
+                '-acodec', 'mp3',        # Audio codec
+                '-ac', '1',              # Convert to mono
+                '-ar', '16000',          # Sample rate 16kHz
+                '-b:a', target_bitrate,  # Bitrate
+                '-y',                    # Overwrite output
+                compressed_path
+            ]
+
+            logger.info(f"Compressing to {compressed_path} with bitrate {target_bitrate}...")
+            result = subprocess.run(cmd, capture_output=True, text=True)
+
+            if result.returncode != 0:
+                logger.error(f"FFmpeg compression failed: {result.stderr}")
+                # Return original path if compression fails
+                return audio_path
+
             # Check compressed size
             compressed_size = os.path.getsize(compressed_path) / (1024 * 1024)  # MB
             compression_ratio = (1 - compressed_size / original_size) * 100
-            
+
             logger.info(f"Compression complete: {compressed_size:.1f}MB "
                        f"({compression_ratio:.1f}% reduction)")
-            
+
             # Clean up original file to save space
             try:
                 os.remove(audio_path)
                 logger.info(f"Removed original file: {audio_path}")
             except Exception as e:
                 logger.warning(f"Could not remove original file {audio_path}: {e}")
-            
+
             return compressed_path
-            
+
         except Exception as e:
             logger.error(f"Error compressing audio {audio_path}: {e}")
             # Return original path if compression fails
@@ -624,21 +726,24 @@ Provide a comprehensive but concise summary (400-600 words) that captures the ep
                     should_cleanup = True
                     logger.debug(f"Audio file {audio_path} is in temp directory, will clean up after processing")
             
+                # Get duration without loading entire file into memory
                 try:
-                    logger.info(f"Loading audio file into pydub: {audio_path}")
+                    duration_seconds = await self._get_audio_duration_ffmpeg(audio_path)
+                    duration_minutes = duration_seconds / 60
+                except Exception as e:
+                    logger.warning(f"FFprobe failed, using pydub for duration: {e}")
+                    # Fallback to pydub only if FFprobe fails
                     audio = await asyncio.to_thread(AudioSegment.from_file, audio_path)
                     duration_minutes = len(audio) / (60 * 1000)
-                    logger.info(f"Successfully loaded audio file. Detected duration: {duration_minutes:.2f} minutes.")
-                except Exception as pydub_error:
-                    logger.error(f"Pydub/FFMPEG failed to load audio file {audio_path}. Error: {pydub_error}", exc_info=True)
-                    # Re-raise the exception to be handled by the main retry loop
-                    raise pydub_error
-                
+                    del audio  # Free memory immediately
+                    cleanup_memory()
+
                 if duration_minutes > self.MAX_SINGLE_CHUNK_DURATION_MINUTES:
                     transcript = await self._process_long_audio(audio_path, episode_name=episode_title)
                 else:
-                    audio_content = await self._process_audio_file_for_gemini(audio_path)
-                    transcript = await self._transcribe_gemini_api_call(audio_content, episode_title)
+                    # Use file upload instead of base64 encoding
+                    uploaded_file = await self._upload_audio_file_to_gemini(audio_path)
+                    transcript = await self._transcribe_gemini_api_call(uploaded_file, episode_title)
 
                 if transcript and "ERROR in chunk" not in transcript:
                     # Create enhanced summary with context
@@ -648,16 +753,8 @@ Provide a comprehensive but concise summary (400-600 words) that captures the ep
                         podcast_name="",  # Could be passed as parameter if needed
                         episode_summary=""  # Could include original Podscan summary if available
                     )
-                    # Use only title + AI summary for embeddings
+                    # Use only title + AI summary for embeddings (no transcript truncation)
                     embedding_text = f"Title: {episode_title or 'Untitled Episode'}\nSummary: {summary}"
-                    
-                    # Truncate embedding_text to fit within the model's context window
-                    # text-embedding-ada-002 has a limit of 8191 tokens. We use a safe character limit.
-                    MAX_EMBEDDING_CHARS = 30000 
-                    if len(embedding_text) > MAX_EMBEDDING_CHARS:
-                        logger.warning(f"Truncating embedding text for episode {episode_id} from {len(embedding_text)} to {MAX_EMBEDDING_CHARS} characters.")
-                        embedding_text = embedding_text[:MAX_EMBEDDING_CHARS]
-
                     embedding = await self._openai_service.get_embedding(text=embedding_text, workflow="episode_embedding", related_ids={"episode_id": episode_id})
             except Exception as e:
                 logger.error(f"Error during transcription process for {audio_path}: {e}", exc_info=True)

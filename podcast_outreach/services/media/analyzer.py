@@ -259,10 +259,12 @@ class MediaAnalyzerService:
             logger.info(f"Sending podcast-level content for media {media_id} to Gemini for analysis.")
             
             # Use a simple text response for podcast-level analysis since it's more complex
+            # Increase timeout to 10 minutes for podcast-level analysis (processing multiple episodes)
             analysis_response = await self.gemini_service.create_message(
                 prompt=prompt_template.format(user_query=user_query, format_instructions="Provide a detailed analysis in structured paragraphs."),
                 workflow="podcast_level_analysis",
-                related_media_id=media_id
+                related_media_id=media_id,
+                timeout=600  # 10 minutes timeout for complex podcast analysis
             )
             
             if not analysis_response:

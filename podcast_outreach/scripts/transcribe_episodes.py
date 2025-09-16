@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import gc
+import aiohttp
 
 # Corrected imports to use the new service class and queries
 from podcast_outreach.services.media.transcriber import MediaTranscriber, AudioNotFoundError
@@ -19,8 +20,199 @@ from podcast_outreach.utils.memory_monitor import cleanup_memory, get_memory_inf
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
-# Reduce batch size to prevent memory issues
-BATCH_SIZE = int(os.getenv("TRANSCRIPTION_BATCH_SIZE", "1"))  # Default to 1 for safety
+# Batch size - can be higher now with memory improvements
+BATCH_SIZE = int(os.getenv("TRANSCRIPTION_BATCH_SIZE", "10"))  # Increased from 1 to 10
+
+async def preflight_url_check(episode, pool_to_use, max_retries=2):
+    """
+    Perform a HEAD request to check if audio URL is valid before processing.
+    Includes retry logic for transient connection issues.
+    Returns True if URL is accessible, False if it should be skipped.
+    """
+    from podcast_outreach.database.queries.episodes import mark_episode_as_failed
+
+    episode_id = episode["episode_id"]
+    audio_url = episode.get("direct_audio_url") or episode.get("episode_url")
+
+    if not audio_url:
+        logger.warning(f"Episode {episode_id} has no audio URL")
+        return False
+
+    # Browser-like headers to avoid bot detection
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+        'Accept': '*/*',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Cache-Control': 'no-cache',
+        'Pragma': 'no-cache'
+    }
+
+    # Try the preflight check with retries for connection issues
+    for attempt in range(max_retries + 1):
+        try:
+            if attempt > 0:
+                # Wait before retry (exponential backoff: 1s, 2s, 4s)
+                wait_time = 2 ** (attempt - 1)
+                logger.info(f"Pre-flight retry {attempt}/{max_retries} for episode {episode_id} after {wait_time}s...")
+                await asyncio.sleep(wait_time)
+
+            timeout = aiohttp.ClientTimeout(total=10)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                # Try HEAD request first with browser headers
+                try:
+                    async with session.head(audio_url, headers=headers, allow_redirects=True) as response:
+                        if response.status == 404:
+                            logger.warning(f"Pre-flight: Episode {episode_id} returns 404 (attempt {attempt + 1}/{max_retries + 1})")
+                            if attempt == max_retries:
+                                # Only fail after all retries
+                                await mark_episode_as_failed(
+                                    episode_id,
+                                    error_type='failed_404',
+                                    error_message=f"Pre-flight: Audio file not found (404) after {max_retries + 1} attempts",
+                                    pool=pool_to_use
+                                )
+                                return False
+                            continue  # Retry
+
+                        elif response.status == 403:
+                            # With proper headers, 403s should be less common, but keep special handling for known services
+                            if 'listennotes.com' in audio_url or 'audio.listennotes.com' in audio_url:
+                                logger.info(f"Pre-flight: Episode {episode_id} from Listen Notes returned 403 despite browser headers - proceeding anyway")
+                                return True  # Listen Notes might still block some requests
+                            else:
+                                logger.warning(f"Pre-flight: Episode {episode_id} returned 403 even with browser headers (attempt {attempt + 1}/{max_retries + 1})")
+                                if attempt == max_retries:
+                                    # Persistent 403 even with browser headers likely means real access denial
+                                    await mark_episode_as_failed(
+                                        episode_id,
+                                        error_type='failed_temp',
+                                        error_message=f"Pre-flight: Access forbidden (403) after {max_retries + 1} attempts with browser headers",
+                                        pool=pool_to_use
+                                    )
+                                    return False
+                                continue  # Retry
+
+                        elif response.status >= 500:
+                            # Server errors might be temporary
+                            logger.warning(f"Pre-flight: Episode {episode_id} server error {response.status} (attempt {attempt + 1})")
+                            if attempt < max_retries:
+                                continue  # Retry
+                            # After all retries for 5xx, mark as failed (server is having issues)
+                            await mark_episode_as_failed(
+                                episode_id,
+                                error_type='failed_temp',
+                                error_message=f"Pre-flight: Server error {response.status} after {max_retries + 1} attempts",
+                                pool=pool_to_use
+                            )
+                            return False
+
+                        elif response.status >= 400:
+                            # Other 4xx errors are likely permanent
+                            logger.warning(f"Pre-flight: Episode {episode_id} error {response.status} (attempt {attempt + 1})")
+                            if attempt == max_retries:
+                                # Persistent 4xx error - fail it
+                                await mark_episode_as_failed(
+                                    episode_id,
+                                    error_type='failed_temp',
+                                    error_message=f"Pre-flight: HTTP error {response.status} after {max_retries + 1} attempts",
+                                    pool=pool_to_use
+                                )
+                                return False
+                            continue  # Retry to be sure
+
+                        else:
+                            # Success!
+                            logger.debug(f"Pre-flight: Episode {episode_id} accessible (status: {response.status})")
+                            return True
+
+                except aiohttp.ClientError as head_error:
+                    # HEAD failed, try a quick GET with minimal data
+                    logger.debug(f"Pre-flight HEAD failed for episode {episode_id}, trying GET: {head_error}")
+                    try:
+                        # Request only first 2 bytes to minimize data transfer
+                        # Combine browser headers with Range header
+                        get_headers = {**headers, 'Range': 'bytes=0-1'}
+                        async with session.get(
+                            audio_url,
+                            allow_redirects=True,
+                            headers=get_headers
+                        ) as response:
+                            if response.status in [200, 206]:  # 206 is partial content
+                                logger.info(f"Pre-flight: Episode {episode_id} accessible via GET")
+                                return True
+                            elif response.status == 404:
+                                if attempt == max_retries:
+                                    await mark_episode_as_failed(
+                                        episode_id,
+                                        error_type='failed_404',
+                                        error_message=f"Pre-flight: 404 on GET after {max_retries + 1} attempts",
+                                        pool=pool_to_use
+                                    )
+                                    return False
+                                continue  # Retry
+                            elif response.status == 403:
+                                # Check if this is Listen Notes
+                                if 'listennotes.com' in audio_url or 'audio.listennotes.com' in audio_url:
+                                    logger.info(f"Pre-flight: Listen Notes returned 403 on GET test - proceeding (full GET usually works)")
+                                    return True
+                                else:
+                                    logger.warning(f"Pre-flight: GET returned 403 for episode {episode_id} (attempt {attempt + 1})")
+                                    if attempt == max_retries:
+                                        await mark_episode_as_failed(
+                                            episode_id,
+                                            error_type='failed_temp',
+                                            error_message=f"Pre-flight: Access forbidden (403) on GET after {max_retries + 1} attempts",
+                                            pool=pool_to_use
+                                        )
+                                        return False
+                                    continue  # Retry
+                            elif response.status >= 400:
+                                logger.warning(f"Pre-flight: GET returned {response.status} for episode {episode_id}")
+                                if attempt == max_retries:
+                                    # Persistent error - fail it
+                                    await mark_episode_as_failed(
+                                        episode_id,
+                                        error_type='failed_temp',
+                                        error_message=f"Pre-flight: HTTP error {response.status} on GET after {max_retries + 1} attempts",
+                                        pool=pool_to_use
+                                    )
+                                    return False
+                                continue  # Retry
+
+                    except Exception as get_error:
+                        logger.debug(f"Pre-flight GET test failed for episode {episode_id}: {get_error}")
+                        if attempt < max_retries:
+                            continue  # Retry
+                        # After all retries, proceed anyway (might be temporary)
+                        return True
+
+        except asyncio.TimeoutError:
+            logger.warning(f"Pre-flight timeout for episode {episode_id} (attempt {attempt + 1})")
+            if attempt < max_retries:
+                continue  # Retry
+            # Don't fail on timeout - might work during actual download
+            return True
+
+        except aiohttp.ClientError as e:
+            # Connection errors (DNS, SSL, etc)
+            error_str = str(e).lower()
+            if 'getaddrinfo failed' in error_str or 'cannot connect' in error_str:
+                logger.warning(f"Pre-flight connection error for episode {episode_id} (attempt {attempt + 1}): {e}")
+                if attempt < max_retries:
+                    continue  # Retry for connection issues
+                # After retries, still proceed (might be temporary network issue)
+                return True
+            else:
+                logger.warning(f"Pre-flight client error for episode {episode_id}: {e}")
+                return True
+
+        except Exception as e:
+            logger.warning(f"Pre-flight unexpected error for episode {episode_id}: {e}")
+            return True
+
+    # Should not reach here, but if we do, proceed with download
+    return True
 
 async def run_transcription_logic(db_service=None):
     """
@@ -44,28 +236,58 @@ async def run_transcription_logic(db_service=None):
         # Process episodes that need transcription
         to_transcribe = await episode_queries.fetch_episodes_for_transcription(BATCH_SIZE, pool_to_use)
         if to_transcribe:
-            logger.info(f"Found {len(to_transcribe)} episodes to transcribe.")
-            for ep in to_transcribe:
-                episode_id = ep["episode_id"]
-                media_id = ep["media_id"]
-                # Check memory before processing
-                memory_info = get_memory_info()
-                if memory_info["process_percent"] > 50:
-                    logger.warning(f"High memory usage ({memory_info['process_percent']:.1f}%), cleaning up before processing episode")
-                    gc.collect()
-                    cleanup_memory()
-                    await asyncio.sleep(2)
-                
-                success = await process_single_episode_with_retry(
-                    ep, transcriber, analyzer, match_creator, quality_service, pool_to_use
-                )
-                if not success:
-                    logger.error(f"Failed to process episode {episode_id} after all retries")
-                
-                # Clean up memory after each episode
-                gc.collect()
-                cleanup_memory()
-                await asyncio.sleep(1)  # Give OS time to reclaim memory
+            logger.info(f"Found {len(to_transcribe)} episodes to transcribe. Running pre-flight URL checks...")
+
+            # Pre-flight check: Filter out episodes with invalid/404 URLs (run checks in parallel)
+            preflight_tasks = [preflight_url_check(ep, pool_to_use) for ep in to_transcribe]
+            preflight_results = await asyncio.gather(*preflight_tasks)
+
+            valid_episodes = []
+            for ep, is_valid in zip(to_transcribe, preflight_results):
+                if is_valid:
+                    valid_episodes.append(ep)
+                else:
+                    logger.info(f"Skipping episode {ep['episode_id']} due to failed pre-flight check")
+
+            if not valid_episodes:
+                logger.info("No episodes passed pre-flight checks.")
+            else:
+                # Can handle more concurrent tasks with memory improvements
+                MAX_CONCURRENT_TASKS = int(os.getenv("MAX_CONCURRENT_TRANSCRIPTIONS", "5"))  # Increased from 2 to 5
+                semaphore = asyncio.Semaphore(MAX_CONCURRENT_TASKS)
+                logger.info(f"{len(valid_episodes)} episodes passed pre-flight checks. Processing up to {MAX_CONCURRENT_TASKS} in parallel.")
+
+                async def process_with_semaphore(ep):
+                    async with semaphore:
+                        # Memory check before processing
+                        memory_info = get_memory_info()
+                        if memory_info["process_percent"] > 50:
+                            logger.warning(f"High memory usage ({memory_info['process_percent']:.1f}%), cleaning up before processing episode")
+                            gc.collect()
+                            cleanup_memory()
+                            await asyncio.sleep(2)
+
+                        success = await process_single_episode_with_retry(
+                            ep, transcriber, analyzer, match_creator, quality_service, pool_to_use
+                        )
+
+                        # Clean up memory after each episode
+                        gc.collect()
+                        cleanup_memory()
+                        await asyncio.sleep(1)  # Give OS time to reclaim memory
+
+                        return ep["episode_id"], success
+
+                tasks = [process_with_semaphore(ep) for ep in valid_episodes]
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+
+            for result in results:
+                if isinstance(result, Exception):
+                    logger.error(f"A task failed with an exception during parallel processing: {result}")
+                else:
+                    episode_id, success = result
+                    if not success:
+                        logger.error(f"Failed to process episode {episode_id} after all retries.")
         else:
             logger.info("No episodes require transcription at this time.")
         
@@ -129,68 +351,38 @@ async def process_single_episode_with_retry(
     media_id = ep["media_id"]
     local_audio_path = None
     
-    # Initial duration check for episodes that have it in the DB
+    # Check duration before processing
     from podcast_outreach.config import MAX_EPISODE_DURATION_SEC
-    duration_sec = ep.get("duration_sec")
+    duration_sec = ep.get("duration_sec", 0)
     if duration_sec and duration_sec > MAX_EPISODE_DURATION_SEC:
-        logger.warning(f"Skipping episode {episode_id} - duration {duration_sec}s from DB exceeds max {MAX_EPISODE_DURATION_SEC}s")
+        logger.warning(f"Skipping episode {episode_id} - duration {duration_sec}s exceeds max {MAX_EPISODE_DURATION_SEC}s")
         from podcast_outreach.database.queries.episodes import mark_episode_as_failed
         await mark_episode_as_failed(
             episode_id,
-            error_type='failed_perm',
+            error_type='failed_temp',
             error_message=f"Episode too long: {duration_sec}s (max: {MAX_EPISODE_DURATION_SEC}s)",
             pool=pool_to_use
         )
         return False
     
-    for attempt in range(max_retries + 1):
+    for attempt in range(max_retries + 1):  # +1 because we want max_retries actual retries
         try:
             if attempt > 0:
                 logger.info(f"--- RETRY {attempt}/{max_retries} for episode {episode_id}: '{ep.get('title')}' ---")
+                # Exponential backoff: wait 2^attempt * 30 seconds
                 wait_time = (2 ** attempt) * 30
                 logger.info(f"Waiting {wait_time} seconds before retry...")
                 await asyncio.sleep(wait_time)
             else:
                 logger.info(f"--- Processing episode {episode_id}: '{ep.get('title')}' ---")
             
+            # Use direct_audio_url if available, otherwise fall back to episode_url
             audio_url = ep.get("direct_audio_url") or ep["episode_url"]
             
             try:
                 download_result = await transcriber.download_audio(audio_url, episode_id=episode_id)
                 if download_result:
                     local_audio_path, needs_compression = download_result
-                    
-                    # If duration was not in DB, get it from the file before memory-intensive operations
-                    if not duration_sec and local_audio_path:
-                        try:
-                            from pydub.utils import mediainfo
-                            logger.info(f"Duration not in DB, checking file metadata for {episode_id}...")
-                            info = await asyncio.to_thread(mediainfo, local_audio_path)
-                            duration_sec = float(info['duration'])
-                            logger.info(f"Got duration from file: {duration_sec}s")
-                        except Exception as info_error:
-                            logger.error(f"Could not get media info from file for episode {episode_id}: {info_error}")
-                            # Mark as failed because we cannot verify its length
-                            from podcast_outreach.database.queries.episodes import mark_episode_as_failed
-                            await mark_episode_as_failed(
-                                episode_id,
-                                error_type='failed_perm',
-                                error_message=f"Could not read media info to verify duration: {info_error}",
-                                pool=pool_to_use
-                            )
-                            return False
-
-                    # Now that we have a duration, perform the safety check again
-                    if duration_sec and duration_sec > MAX_EPISODE_DURATION_SEC:
-                        logger.warning(f"Skipping episode {episode_id} - duration {duration_sec}s from file exceeds max {MAX_EPISODE_DURATION_SEC}s")
-                        from podcast_outreach.database.queries.episodes import mark_episode_as_failed
-                        await mark_episode_as_failed(
-                            episode_id,
-                            error_type='failed_perm',
-                            error_message=f"Episode too long: {duration_sec}s (max: {MAX_EPISODE_DURATION_SEC}s)",
-                            pool=pool_to_use
-                        )
-                        return False
 
                     # Compress if needed
                     if needs_compression:
@@ -218,30 +410,15 @@ async def process_single_episode_with_retry(
                 # Re-raise to be handled by outer exception handler
                 raise
             except AudioNotFoundError as e:
-                # 404 error - audio file doesn't exist, no point retrying
-                logger.error(f"Audio not found (404) for episode {episode_id}: {e}")
-                logger.warning(f"Marking episode {episode_id} as failed due to missing audio file")
-                
-                # Update episode to mark as failed with reason
-                try:
-                    await episode_queries.update_episode_transcription(
-                        episode_id, 
-                        "[AUDIO FILE NOT FOUND - 404 ERROR]", 
-                        "Audio file no longer available at the provided URL", 
-                        None, 
-                        3,  # Mark as processed to avoid retrying
-                        pool_to_use
-                    )
-                except Exception as db_e:
-                    logger.error(f"Failed to update episode {episode_id} after 404 error: {db_e}")
-                return False
+                # Re-raise to be handled at the outer level (no retries for 404s)
+                raise
             except ValueError as e:
                 # Check if it's a file size error (permanent error, no retries)
                 if "File too large" in str(e) or "too large even for compression" in str(e):
                     logger.warning(f"Episode {episode_id} file is too large, skipping retries: {e}")
                     await episode_queries.mark_episode_as_failed(
                         episode_id,
-                        error_type='failed_perm',
+                        error_type='failed_temp',
                         error_message=str(e),
                         pool=pool_to_use
                     )
@@ -373,12 +550,23 @@ async def process_single_episode_with_retry(
             logger.error(f"Memory error processing episode {episode_id}: {e}")
             from podcast_outreach.database.queries.episodes import mark_episode_as_failed
             await mark_episode_as_failed(
-                episode_id, 
+                episode_id,
                 error_type='failed_temp',
                 error_message=f"Memory error: {str(e)}",
                 pool=pool_to_use
             )
             return False  # Don't retry memory errors
+        except AudioNotFoundError as e:
+            # 404 errors should not be retried - mark episode as failed immediately
+            logger.error(f"Audio not found (404) for episode {episode_id}: {e}")
+            from podcast_outreach.database.queries.episodes import mark_episode_as_failed
+            await mark_episode_as_failed(
+                episode_id,
+                error_type='failed_404',
+                error_message=f"Audio file not found (404): {str(e)}",
+                pool=pool_to_use
+            )
+            return False  # Don't retry 404 errors
         except Exception as e:
             if attempt < max_retries:
                 logger.warning(f"Error processing episode {episode_id} (attempt {attempt + 1}): {e}. Will retry.")
@@ -431,11 +619,18 @@ async def generate_embedding_for_existing_episode(ep, transcriber, pool_to_use) 
         
         # Use only title + AI summary for embeddings (semantic-focused)
         if summary_for_embedding:
-            # Ensure summary isn't too long (max ~28000 chars to stay under token limit)
-            if len(summary_for_embedding) > 28000:
-                logger.warning(f"Summary too long for episode {episode_id} ({len(summary_for_embedding)} chars), truncating")
-                summary_for_embedding = summary_for_embedding[:28000] + "..."
+            # Truncate summary to avoid token limit issues
+            MAX_SUMMARY_LENGTH = 20000  # Conservative limit
+            if len(summary_for_embedding) > MAX_SUMMARY_LENGTH:
+                logger.warning(f"Summary too long for episode {episode_id} ({len(summary_for_embedding)} chars), truncating to {MAX_SUMMARY_LENGTH}")
+                summary_for_embedding = summary_for_embedding[:MAX_SUMMARY_LENGTH] + "..."
+
             embedding_text = f"Title: {title}\nSummary: {summary_for_embedding}"
+
+            # Final safety check - ensure total text is under 25000 chars (well under 8192 tokens)
+            if len(embedding_text) > 25000:
+                logger.warning(f"Total embedding text still too long ({len(embedding_text)} chars), truncating further")
+                embedding_text = embedding_text[:25000] + "..."
         else:
             # Fallback: create summary from transcript if no summary exists
             logger.info(f"No summary available for episode {episode_id}, creating one from transcript")
@@ -449,10 +644,18 @@ async def generate_embedding_for_existing_episode(ep, transcriber, pool_to_use) 
                     podcast_name="",  # Could fetch from media table if needed
                     episode_summary=""
                 )
-                # Also truncate generated summary if needed
-                if len(generated_summary) > 28000:
-                    generated_summary = generated_summary[:28000] + "..."
+
+                # Also truncate generated summary
+                MAX_SUMMARY_LENGTH = 20000
+                if len(generated_summary) > MAX_SUMMARY_LENGTH:
+                    logger.warning(f"Generated summary too long for episode {episode_id}, truncating")
+                    generated_summary = generated_summary[:MAX_SUMMARY_LENGTH] + "..."
+
                 embedding_text = f"Title: {title}\nSummary: {generated_summary}"
+
+                # Final safety check
+                if len(embedding_text) > 25000:
+                    embedding_text = embedding_text[:25000] + "..."
             else:
                 embedding_text = f"Title: {title}"
         

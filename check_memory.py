@@ -129,7 +129,6 @@ def main():
     print("-" * 40)
     env_vars = [
         'GEMINI_API_CONCURRENCY',
-        'MAX_BATCH_SIZE',
         'TRANSCRIPTION_BATCH_SIZE',
         'CHUNK_CONCURRENCY',
         'GLOBAL_TRANSCRIPTION_LIMIT',
