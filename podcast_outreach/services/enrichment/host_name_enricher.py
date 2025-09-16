@@ -56,11 +56,12 @@ class HostNameEnricher:
         self.gemini_service = GeminiService()
 
         # Source confidence map (now used as multipliers)
+        # Adjusted to be less punitive - if AI is confident, trust it more
         self.source_confidence_map = {
-            'ai_description': 0.95,  # AI description is most reliable
-            'transcript': 0.9,
-            'description': 0.85,
-            'tavily': 0.7,  # Lower confidence for web search
+            'ai_description': 1.0,   # AI description is most reliable - no penalty
+            'transcript': 0.95,      # Very reliable - minimal penalty
+            'description': 0.8,       # Reliable - small penalty
+            'tavily': 0.7,         
         }
 
     async def enrich_hosts_for_vetting_queue(self, limit: int = 50) -> Dict[str, int]:
@@ -336,11 +337,13 @@ class HostNameEnricher:
                 for host in result.hosts:
                     # Check if the name is reasonable
                     name_parts = host.full_name.split()
+                    # Remove the stupid len(name_parts) >= 2 requirement!
                     if (
-                        len(name_parts) >= 2 and len(name_parts) <= 4 and
+                        len(name_parts) <= 4 and
                         not any(word.lower() in ['podcast', 'show', 'the', 'between', 'with']
                                for word in name_parts) and
-                        host.full_name.lower() not in [podcast_name.lower(), 'unknown', 'host']
+                        host.full_name.lower() not in [podcast_name.lower(), 'unknown', 'host'] and
+                        len(host.full_name.strip()) > 0  # Just ensure it's not empty
                     ):
                         filtered_hosts.append(host)
 
