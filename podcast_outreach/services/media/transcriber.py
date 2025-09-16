@@ -39,8 +39,8 @@ from podcast_outreach.utils.memory_monitor import check_memory_usage, memory_gua
 logger = logging.getLogger(__name__)
 
 # --- Global Concurrency Control ---
-GLOBAL_TRANSCRIPTION_SEMAPHORE = asyncio.Semaphore(int(os.getenv("GLOBAL_TRANSCRIPTION_LIMIT", "5")))  # Increased from 3 to 5
-DOWNLOAD_SEMAPHORE = asyncio.Semaphore(int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "3")))  # Increased from 1 to 3
+GLOBAL_TRANSCRIPTION_SEMAPHORE = asyncio.Semaphore(int(os.getenv("GLOBAL_TRANSCRIPTION_LIMIT", "2")))  # Reduced from 5 to 2 for memory stability
+DOWNLOAD_SEMAPHORE = asyncio.Semaphore(int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "1")))  # Reduced from 3 to 1 to prevent memory spikes
 
 # --- Global FFmpeg/FFprobe Configuration ---
 if FFMPEG_PATH and os.path.exists(FFMPEG_PATH):
@@ -78,13 +78,13 @@ class MediaTranscriber:
 
     MAX_RETRIES = 3
     RETRY_DELAY = 5
-    MAX_CHUNK_CONCURRENCY = int(os.getenv("CHUNK_CONCURRENCY", "5"))  # Can handle more with FFmpeg streaming
+    MAX_CHUNK_CONCURRENCY = int(os.getenv("CHUNK_CONCURRENCY", "2"))  # Reduced from 5 to 2 for memory stability
     MAX_SINGLE_CHUNK_DURATION_MINUTES = 59 # Gemini 2.5 has a 1-hour limit per file
     DEFAULT_CHUNK_MINUTES = 45
     DEFAULT_OVERLAP_SECONDS = 30
     MAX_TRANSCRIPT_CHARS_FOR_EMBEDDING = 10000
     MEMORY_AWARE_PROCESSING = os.getenv("MEMORY_AWARE_PROCESSING", "true").lower() == "true"
-    SEQUENTIAL_MEMORY_THRESHOLD = float(os.getenv("SEQUENTIAL_MEMORY_THRESHOLD", "80.0"))  # Raised threshold with memory improvements
+    SEQUENTIAL_MEMORY_THRESHOLD = float(os.getenv("SEQUENTIAL_MEMORY_THRESHOLD", "70.0"))  # Lowered from 80 to 70 for earlier sequential processing
 
     def __init__(self, api_key: Optional[str] = None):
         self._model: Optional[genai.GenerativeModel] = None
@@ -93,7 +93,7 @@ class MediaTranscriber:
             raise ValueError("GEMINI_API_KEY is required.")
         
         self._openai_service = OpenAIService()
-        self._gemini_api_semaphore = asyncio.Semaphore(int(os.getenv("GEMINI_API_CONCURRENCY", "5")))  # Increased to 5 with memory improvements
+        self._gemini_api_semaphore = asyncio.Semaphore(int(os.getenv("GEMINI_API_CONCURRENCY", "2")))  # Reduced from 5 to 2 for memory stability
         self._setup_gemini_api()
         logger.info("MediaTranscriber initialized.")
 

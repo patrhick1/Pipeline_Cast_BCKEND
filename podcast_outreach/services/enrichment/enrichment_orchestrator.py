@@ -205,7 +205,7 @@ class EnrichmentOrchestrator:
                 cleaned_media_data = self._clean_media_data_for_validation(media_data)
                 profile = EnrichedPodcastProfile(**cleaned_media_data)
                 
-                quality_score_val, score_components = self.quality_service.calculate_podcast_quality_score(profile)
+                quality_score_val, score_components = await self.quality_service.calculate_podcast_quality_score(profile, media_id=media_id)
                 
                 if quality_score_val is not None:
                     # Use update_media_quality_score which also compiles episode summaries
@@ -273,7 +273,7 @@ class EnrichmentOrchestrator:
                     logger.error(f"Could not construct EnrichedPodcastProfile for media_id {media_id} from DB data for quality scoring: {val_err}")
                     return
 
-                quality_score_val, score_components = self.quality_service.calculate_podcast_quality_score(profile_for_scoring)
+                quality_score_val, score_components = await self.quality_service.calculate_podcast_quality_score(profile_for_scoring, media_id=media_id)
                 
                 if quality_score_val is not None:
                     # Use update_media_quality_score which also compiles episode summaries
@@ -388,7 +388,7 @@ class EnrichmentOrchestrator:
                     # Clean data and calculate quality score
                     cleaned_media_data = self._clean_media_data_for_validation(media_data)
                     profile = EnrichedPodcastProfile(**cleaned_media_data)
-                    quality_score_val, _ = self.quality_service.calculate_podcast_quality_score(profile)
+                    quality_score_val, _ = await self.quality_service.calculate_podcast_quality_score(profile, media_id=media_id)
                     
                     if quality_score_val is not None:
                         # Use update_media_quality_score which also compiles episode summaries

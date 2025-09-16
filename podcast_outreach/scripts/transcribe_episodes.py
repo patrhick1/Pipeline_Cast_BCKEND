@@ -20,8 +20,8 @@ from podcast_outreach.utils.memory_monitor import cleanup_memory, get_memory_inf
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
-# Batch size - can be higher now with memory improvements
-BATCH_SIZE = int(os.getenv("TRANSCRIPTION_BATCH_SIZE", "10"))  # Increased from 1 to 10
+# Batch size - reduced to prevent memory exhaustion
+BATCH_SIZE = int(os.getenv("TRANSCRIPTION_BATCH_SIZE", "4"))  # Reduced from 10 to 4 for memory stability
 
 async def preflight_url_check(episode, pool_to_use, max_retries=2):
     """
@@ -252,8 +252,8 @@ async def run_transcription_logic(db_service=None):
             if not valid_episodes:
                 logger.info("No episodes passed pre-flight checks.")
             else:
-                # Can handle more concurrent tasks with memory improvements
-                MAX_CONCURRENT_TASKS = int(os.getenv("MAX_CONCURRENT_TRANSCRIPTIONS", "5"))  # Increased from 2 to 5
+                # Limit concurrent tasks to prevent memory exhaustion
+                MAX_CONCURRENT_TASKS = int(os.getenv("MAX_CONCURRENT_TRANSCRIPTIONS", "2"))  # Reduced from 5 to 2 for memory stability
                 semaphore = asyncio.Semaphore(MAX_CONCURRENT_TASKS)
                 logger.info(f"{len(valid_episodes)} episodes passed pre-flight checks. Processing up to {MAX_CONCURRENT_TASKS} in parallel.")
 
@@ -537,10 +537,10 @@ async def process_single_episode_with_retry(
                             from datetime import datetime, timezone
                             media_data['last_enriched_timestamp'] = datetime.now(timezone.utc)
                         profile = EnrichedPodcastProfile(**media_data)
-                        score, components = quality_service.calculate_podcast_quality_score(profile)
+                        score, components = await quality_service.calculate_podcast_quality_score(profile, media_id=media_id)
                         if score is not None:
                             await media_queries.update_media_quality_score(media_id, score)
-                            logger.info(f"Updated quality score for media {media_id} to {score}.")
+                            logger.info(f"Updated quality score for media {media_id} to {score:.2f}. Components: {components}")
             
             # Success - episode processed successfully
             return True

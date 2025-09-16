@@ -30,9 +30,9 @@ QUALITY_CONFIG = {
         "audience_size_weight": 0.3,     # Direct audience size
         "itunes_rating_weight": 0.2,     # Combined iTunes rating and count
         "spotify_rating_weight": 0.2,    # Combined Spotify rating and count
-        # Normalization thresholds (examples, need tuning based on typical data ranges)
-        "listen_score_norm_max": 60,     # Assume Listen Score rarely exceeds this for normalization
-        "audience_size_norm_high": 5000, # Example: 5k listeners is high
+        # Normalization thresholds (adjusted for more realistic podcast metrics)
+        "listen_score_norm_max": 30,     # Listen Score of 30 is already quite good for most podcasts
+        "audience_size_norm_high": 3000, # 3k listeners is a solid audience for typical podcasts
         "rating_count_norm_high": 500    # Example: 500 ratings is high
     },
     "social_metrics": {
@@ -100,6 +100,52 @@ class QualityService:
                     return 0.0, days_since_last # Very stale
         return 0.0, days_since_last # No date available
 
+    async def _calculate_frequency_from_episodes(self, media_id: int) -> Optional[float]:
+        """Calculate publishing frequency from recent episodes in the episodes table."""
+        try:
+            from podcast_outreach.database.connection import get_db_pool
+            from podcast_outreach.database.queries import episodes as episode_queries
+
+            pool = await get_db_pool()
+
+            # Get recent episodes for this media
+            query = """
+                SELECT publish_date
+                FROM episodes
+                WHERE media_id = $1
+                    AND publish_date IS NOT NULL
+                ORDER BY publish_date DESC
+                LIMIT 10
+            """
+
+            async with pool.acquire() as conn:
+                rows = await conn.fetch(query, media_id)
+
+                if len(rows) < 2:
+                    return None  # Need at least 2 episodes to calculate frequency
+
+                # Convert to dates and calculate intervals
+                dates = sorted([row['publish_date'] for row in rows])
+
+                # Calculate average days between episodes
+                intervals = []
+                for i in range(1, len(dates)):
+                    interval = (dates[i] - dates[i-1]).days
+                    if interval > 0:  # Only count positive intervals
+                        intervals.append(interval)
+
+                if intervals:
+                    # Use median instead of mean to handle outliers better
+                    import statistics
+                    avg_freq_days = statistics.median(intervals)
+                    return avg_freq_days
+
+                return None
+
+        except Exception as e:
+            logger.error(f"Error calculating frequency from episodes for media {media_id}: {e}")
+            return None
+
     def _calculate_frequency_score(self, profile: EnrichedPodcastProfile) -> Tuple[float, Optional[float]]:
         """Calculates frequency score (0-1) and average frequency in days."""
         avg_freq_days: Optional[float] = None
@@ -108,7 +154,7 @@ class QualityService:
             avg_freq_days = float(profile.publishing_frequency_days)
         elif profile.total_episodes and profile.first_episode_date and profile.latest_episode_date and \
              profile.total_episodes >= QUALITY_CONFIG["frequency_min_episodes_for_calc"]:
-            
+
             first_date = profile.first_episode_date
             last_date = profile.latest_episode_date
 
@@ -121,7 +167,7 @@ class QualityService:
                 duration_days = (last_date - first_date).days
                 if duration_days > 0 and profile.total_episodes > 1:
                     avg_freq_days = duration_days / (profile.total_episodes - 1)
-        
+
         if avg_freq_days is not None:
             # Ensure avg_freq_days is a float (might be Decimal from database)
             avg_freq_days = float(avg_freq_days)
@@ -210,14 +256,16 @@ class QualityService:
         
         return max(0.0, min(normalized_score, 1.0))
 
-    def calculate_podcast_quality_score(
-        self, 
-        profile: EnrichedPodcastProfile
+    async def calculate_podcast_quality_score(
+        self,
+        profile: EnrichedPodcastProfile,
+        media_id: Optional[int] = None
     ) -> Tuple[Optional[float], Dict[str, Any]]:
         """Calculates the overall quantitative quality score (0-100) for a podcast profile.
 
         Args:
             profile: The EnrichedPodcastProfile of the podcast.
+            media_id: Optional media_id to fetch episode data for frequency calculation.
 
         Returns:
             A tuple: (overall_quality_score, detailed_metrics_dict).
@@ -232,6 +280,27 @@ class QualityService:
 
         recency_score, days_since_last = self._calculate_recency_score(profile)
         frequency_score, avg_freq_days = self._calculate_frequency_score(profile)
+
+        # If frequency score is 0 and we have a media_id, try calculating from episodes
+        if frequency_score == 0.0 and media_id:
+            logger.info(f"Frequency score is 0, attempting to calculate from episodes for media_id {media_id}")
+            episode_freq = await self._calculate_frequency_from_episodes(media_id)
+            if episode_freq is not None:
+                # Recalculate frequency score with episode data
+                avg_freq_days = episode_freq
+                if avg_freq_days <= QUALITY_CONFIG["frequency_ideal_days"]:
+                    frequency_score = 1.0
+                elif avg_freq_days <= QUALITY_CONFIG["frequency_good_days"]:
+                    frequency_score = 1.0 - 0.5 * ((avg_freq_days - QUALITY_CONFIG["frequency_ideal_days"]) /
+                                        (QUALITY_CONFIG["frequency_good_days"] - QUALITY_CONFIG["frequency_ideal_days"]))
+                    frequency_score = max(0.5, frequency_score)
+                else:
+                    stale_frequency_threshold = QUALITY_CONFIG["frequency_good_days"] * 2.5
+                    frequency_score = 0.5 * (1 - ((avg_freq_days - QUALITY_CONFIG["frequency_good_days"]) /
+                                          (stale_frequency_threshold - QUALITY_CONFIG["frequency_good_days"])))
+                    frequency_score = max(0.0, frequency_score)
+                logger.info(f"Calculated frequency from episodes: {avg_freq_days:.1f} days, score: {frequency_score:.2f}")
+
         audience_score = self._calculate_audience_score(profile)
         social_score = self._calculate_social_score(profile)
 
