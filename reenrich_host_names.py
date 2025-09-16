@@ -367,13 +367,13 @@ async def main():
         await init_db_pool()
         
         # Step 1: Fix existing confidence scores
-        await fix_existing_confidence_scores()
+        #await fix_existing_confidence_scores()
         
         # Step 2: Re-enrich media without host names
         await reenrich_missing_hosts()
         
         # Step 3: Verify improvements
-        await verify_improvements()
+        #await verify_improvements()
         
     except Exception as e:
         print(f"\nError during re-enrichment: {e}")

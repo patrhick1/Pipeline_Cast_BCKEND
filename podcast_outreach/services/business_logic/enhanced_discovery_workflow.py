@@ -26,7 +26,7 @@ from podcast_outreach.database.queries import review_tasks as review_task_querie
 from podcast_outreach.services.matches.enhanced_vetting_agent import EnhancedVettingAgent
 from podcast_outreach.services.enrichment.enrichment_orchestrator import EnrichmentOrchestrator
 from podcast_outreach.services.enrichment.host_confidence_verifier import HostConfidenceVerifier
-from podcast_outreach.services.media.batch_transcriber import BatchTranscriptionService
+from podcast_outreach.services.media.transcriber import MediaTranscriber
 from podcast_outreach.services.ai.gemini_client import GeminiService
 from podcast_outreach.services.enrichment.data_merger import DataMergerService
 from podcast_outreach.services.enrichment.quality_score import QualityService
@@ -45,7 +45,7 @@ class EnhancedDiscoveryWorkflow:
     def __init__(self):
         # Initialize all required services
         self.vetting_agent = EnhancedVettingAgent()
-        self.batch_transcriber = BatchTranscriptionService()
+        self.media_transcriber = MediaTranscriber()
         self.host_verifier = HostConfidenceVerifier()
         self.media_analyzer = MediaAnalyzerService()
         
@@ -217,42 +217,93 @@ class EnhancedDiscoveryWorkflow:
                         logger.info(f"Skipping episode {ep['episode_id']} due to URL status: {url_status}")
             
             if episodes_to_transcribe:
-                logger.info(f"Creating batch for {len(episodes_to_transcribe)} episodes")
-                
-                # Create transcription batch
-                episode_ids = [ep['episode_id'] for ep in episodes_to_transcribe]
-                batch_info = await self.batch_transcriber.create_transcription_batch(
-                    episode_ids,
-                    discovery["campaign_id"]
-                )
-                
-                if batch_info['status'] == 'created':
-                    # Process the batch
-                    batch_results = await self.batch_transcriber.process_batch(
-                        batch_info['batch_id']
-                    )
-                    
-                    result["improvements"].append({
-                        "type": "batch_transcription",
-                        "batch_id": batch_info['batch_id'],
-                        "episodes_processed": batch_results['summary']['total'],
-                        "episodes_completed": batch_results['summary']['completed'],
-                        "episodes_failed": batch_results['summary']['failed']
-                    })
-                    
-                    # Analyze transcribed episodes
-                    for episode_result in batch_results['results']:
-                        if episode_result['status'] == 'completed':
-                            try:
-                                analysis_result = await self.media_analyzer.analyze_episode(
-                                    episode_result['episode_id']
+                logger.info(f"Processing {len(episodes_to_transcribe)} episodes for transcription")
+
+                # Process episodes for transcription
+                transcription_results = {
+                    'total': len(episodes_to_transcribe),
+                    'completed': 0,
+                    'failed': 0,
+                    'results': []
+                }
+
+                # Process episodes concurrently but with limits
+                for episode in episodes_to_transcribe:
+                    try:
+                        episode_id = episode['episode_id']
+                        audio_url = episode.get('direct_audio_url')
+
+                        if not audio_url:
+                            logger.warning(f"Episode {episode_id} has no audio URL")
+                            transcription_results['failed'] += 1
+                            continue
+
+                        # Download and transcribe audio
+                        try:
+                            # Download audio file
+                            download_result = await self.media_transcriber.download_audio(audio_url, episode_id)
+                            if download_result:
+                                audio_path, needs_compression = download_result
+
+                                # Transcribe the audio
+                                transcript, summary, embedding = await self.media_transcriber.transcribe_audio(
+                                    audio_path,
+                                    episode_id,
+                                    episode.get('title')
                                 )
-                                if analysis_result["status"] == "success":
-                                    logger.info(f"Episode {episode_result['episode_id']} analyzed successfully")
-                            except Exception as e:
-                                logger.error(f"Error analyzing episode {episode_result['episode_id']}: {e}")
-                    
-                    result["steps_completed"].append("batch_transcription_completed")
+
+                                if transcript:
+                                    # Save transcript to database
+                                    await episode_queries.update_episode_transcript(episode_id, transcript, summary)
+                                    transcription_results['completed'] += 1
+                                    transcription_results['results'].append({
+                                        'episode_id': episode_id,
+                                        'status': 'completed'
+                                    })
+
+                                    # Analyze transcribed episode
+                                    try:
+                                        analysis_result = await self.media_analyzer.analyze_episode(episode_id)
+                                        if analysis_result["status"] == "success":
+                                            logger.info(f"Episode {episode_id} analyzed successfully")
+                                    except Exception as e:
+                                        logger.error(f"Error analyzing episode {episode_id}: {e}")
+                                else:
+                                    transcription_results['failed'] += 1
+                                    transcription_results['results'].append({
+                                        'episode_id': episode_id,
+                                        'status': 'failed',
+                                        'error': 'Empty transcript'
+                                    })
+                            else:
+                                transcription_results['failed'] += 1
+                                transcription_results['results'].append({
+                                    'episode_id': episode_id,
+                                    'status': 'failed',
+                                    'error': 'Download failed'
+                                })
+                        except Exception as e:
+                            logger.error(f"Error processing episode {episode_id}: {e}")
+                            transcription_results['failed'] += 1
+                            transcription_results['results'].append({
+                                'episode_id': episode_id,
+                                'status': 'failed',
+                                'error': str(e)
+                            })
+
+                    except Exception as e:
+                        logger.error(f"Error in transcription loop: {e}")
+                        transcription_results['failed'] += 1
+
+                result["improvements"].append({
+                    "type": "transcription",
+                    "episodes_processed": transcription_results['total'],
+                    "episodes_completed": transcription_results['completed'],
+                    "episodes_failed": transcription_results['failed']
+                })
+
+                if transcription_results['completed'] > 0:
+                    result["steps_completed"].append("transcription_completed")
             
             # Step 3: Generate AI description for podcast
             media_data = await media_queries.get_media_by_id_from_db(media_id)

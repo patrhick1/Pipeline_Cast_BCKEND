@@ -10,6 +10,7 @@ from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.database.queries import media as media_queries
 from podcast_outreach.database.queries import match_suggestions as match_queries
 from podcast_outreach.database.queries import review_tasks as review_task_queries
+from podcast_outreach.services.enrichment.host_name_enricher import HostNameEnricher
 from .enhanced_vetting_agent import EnhancedVettingAgent
 from .episode_matcher import EpisodeMatcher
 
@@ -25,6 +26,7 @@ class EnhancedVettingOrchestrator:
     def __init__(self):
         self.vetting_agent = EnhancedVettingAgent()
         self.episode_matcher = EpisodeMatcher()
+        self.host_enricher = HostNameEnricher()
         logger.info("EnhancedVettingOrchestrator initialized.")
 
     async def run_vetting_pipeline(self, batch_size: int = 10):
@@ -37,12 +39,25 @@ class EnhancedVettingOrchestrator:
         - campaign has ideal_podcast_description
         """
         logger.info("Starting enhanced vetting pipeline run...")
-        
-        # First, clean up any stale vetting locks from previous runs
+
+        # First, enrich any missing host names for media waiting to be vetted
+        logger.info("Checking for media needing host name enrichment...")
+        try:
+            enrichment_results = await self.host_enricher.enrich_hosts_for_vetting_queue(limit=20)
+            if enrichment_results['enriched'] > 0:
+                logger.info(
+                    f"Enriched host names for {enrichment_results['enriched']} media items "
+                    f"(out of {enrichment_results['total']} that needed it)"
+                )
+        except Exception as e:
+            logger.error(f"Error during host name enrichment: {e}")
+            # Continue with vetting even if enrichment fails
+
+        # Clean up any stale vetting locks from previous runs
         cleaned = await cmd_queries.cleanup_stale_vetting_locks(stale_minutes=60)
         if cleaned > 0:
             logger.info(f"Cleaned up {cleaned} stale vetting locks")
-        
+
         # Get discoveries ready for vetting
         # Use atomic work acquisition to prevent race conditions
         discoveries_to_vet = await cmd_queries.acquire_vetting_work_batch(limit=batch_size)
