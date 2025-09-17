@@ -3,27 +3,33 @@
 from fastapi import APIRouter, HTTPException, Depends, Query, Form, File, UploadFile
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timedelta, timezone
-from pydantic import BaseModel, EmailStr
 import json
 
 from podcast_outreach.database.connection import get_db_async
 from podcast_outreach.services.inbox.booking_assistant import BookingAssistantService
 from podcast_outreach.api.routers.nylas_webhooks import store_email_classification
 from podcast_outreach.api.dependencies import get_current_user
+from podcast_outreach.api.schemas.inbox_schemas import (
+    SendEmailRequest,
+    ReplyMessageRequest,
+    SendEmailResponse,
+    NylasStatusResponse,
+    InboxMessagesResponse,
+    ThreadDetailsResponse,
+    ThreadsResponse,
+    ClassificationSummaryResponse,
+    ReviewTasksResponse,
+    SmartRepliesResponse,
+    NylasConnectResponse,
+    NylasCallbackResponse,
+    SyncInboxResponse,
+    GenericMessageResponse
+)
 from podcast_outreach.logging_config import get_logger
 
 logger = get_logger(__name__)
 
 router = APIRouter(prefix="/inbox", tags=["Inbox"])
-
-# Request models
-class SendEmailRequest(BaseModel):
-    to: List[EmailStr]
-    subject: str
-    body: str
-    cc: Optional[List[EmailStr]] = None
-    bcc: Optional[List[EmailStr]] = None
-    grant_id: Optional[str] = None
 
 
 @router.get("/nylas-status")
@@ -1452,42 +1458,41 @@ async def send_email(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/messages/{message_id}/reply")
+@router.post("/messages/{message_id}/reply", response_model=SendEmailResponse)
 async def reply_to_message(
     message_id: str,
-    body: str,
-    reply_all: bool = False
+    request: ReplyMessageRequest
 ):
     """Reply to a specific message."""
-    
+
     async with get_db_async() as db:
         # Get original message details
         message = await db.fetch_one("""
-            SELECT * FROM inbox_messages 
+            SELECT * FROM inbox_messages
             WHERE message_id = $1
         """, message_id)
-        
+
     if not message:
         raise HTTPException(status_code=404, detail="Message not found")
-    
+
     from podcast_outreach.integrations.nylas import NylasAPIClient
     client = NylasAPIClient(grant_id=message["grant_id"])
-    
+
     # Prepare recipients
     to_emails = [message["from_email"]]
     cc_emails = []
-    
-    if reply_all and message.get("to_json"):
+
+    if request.reply_all and message.get("to_json"):
         import json
         original_recipients = json.loads(message["to_json"]) if isinstance(message["to_json"], str) else message["to_json"]
         cc_emails = [email for email in original_recipients if email != message["from_email"]]
-    
+
     try:
         result = client.send_email(
             to_emails=to_emails,
-            cc_emails=cc_emails if reply_all else None,
+            cc_emails=cc_emails if request.reply_all else None,
             subject=f"Re: {message['subject']}",
-            body=body,
+            body=request.body,
             thread_id=message["thread_id"]
         )
         
