@@ -345,9 +345,10 @@ class AutomatedDiscoveryService:
                 return results
             
             # STEP 2: Process in batches with progressive discovery creation
+            logger.info(f"=== STARTING PHASE 2: Creating campaign_media_discoveries records for {len(all_discovered_media)} discovered media ===")
             batch_size = 10  # Further reduced to minimize memory usage
             processed_media_ids = set()
-            
+
             while results["matches"] < remaining_matches and len(processed_media_ids) < len(all_discovered_media):
                 # Get next batch of media to process
                 batch_to_process = []
@@ -362,7 +363,7 @@ class AutomatedDiscoveryService:
                     break
                 
                 logger.info(f"Creating {len(batch_to_process)} discovery records for campaign {campaign_id}")
-                
+
                 # Create discovery records for this batch
                 discovery_results = []
                 # Get background pool for queries
@@ -371,13 +372,19 @@ class AutomatedDiscoveryService:
                     # Check if discovery already exists
                     exists = await media_queries.check_campaign_media_discovery_exists(campaign_id, media_id, pool=bg_pool)
                     if not exists:
+                        logger.debug(f"Creating discovery record for campaign {campaign_id}, media {media_id}, keyword '{keyword}'")
                         discovery_created = await media_queries.track_campaign_media_discovery(campaign_id, media_id, keyword, pool=bg_pool)
                         if discovery_created:
                             discovery_results.append((media_id, keyword))
                             results["discoveries_created"] += 1
+                            logger.info(f"Successfully created discovery record for media {media_id}")
+                        else:
+                            logger.warning(f"Failed to create discovery record for media {media_id}")
+                    else:
+                        logger.debug(f"Discovery record already exists for campaign {campaign_id}, media {media_id}")
                     processed_media_ids.add(media_id)
-                
-                logger.info(f"Created {len(discovery_results)} new discovery records")
+
+                logger.info(f"Created {len(discovery_results)} new discovery records out of {len(batch_to_process)} attempted")
                 
                 # Update progress for discovery creation
                 bg_pool = await get_background_task_pool()
@@ -521,11 +528,13 @@ class AutomatedDiscoveryService:
                 
                 try:
                     logger.info(f"Fetching podcasts for keyword '{keyword}' for campaign {campaign_id}")
-                    
+
                     # Generate category IDs for better search results
                     listennotes_genre_ids = await media_fetcher._generate_genre_ids_async(keyword, str(campaign_id))
                     podscan_category_ids = await media_fetcher._generate_podscan_category_ids_async(keyword, str(campaign_id))
-                    
+
+                    keyword_media_ids = []
+
                     # Search ListenNotes (no limits)
                     ln_media = await media_fetcher._search_and_track_discoveries(
                         'ListenNotes', keyword, campaign_id, processed_identifiers,
@@ -533,6 +542,7 @@ class AutomatedDiscoveryService:
                     )
                     if ln_media:  # Check if ln_media is not None
                         for media_id, _, _ in ln_media:
+                            keyword_media_ids.append(media_id)
                             all_media.append((media_id, keyword))
                     else:
                         logger.warning(f"ListenNotes search returned None for keyword '{keyword}'")
@@ -544,13 +554,37 @@ class AutomatedDiscoveryService:
                     )
                     if ps_media:  # Check if ps_media is not None
                         for media_id, _, _ in ps_media:
+                            keyword_media_ids.append(media_id)
                             all_media.append((media_id, keyword))
                     else:
                         logger.warning(f"Podscan search returned None for keyword '{keyword}'")
-                    
+
                     ln_count = len(ln_media) if ln_media else 0
                     ps_count = len(ps_media) if ps_media else 0
                     logger.info(f"Found {ln_count + ps_count} podcasts for keyword '{keyword}'")
+
+                    # IMMEDIATELY CREATE DISCOVERY RECORDS for this keyword
+                    if keyword_media_ids:
+                        logger.info(f"Creating discovery records for {len(keyword_media_ids)} podcasts from keyword '{keyword}'")
+                        discoveries_created = 0
+
+                        for media_id in keyword_media_ids:
+                            try:
+                                # Check if discovery already exists
+                                exists = await media_queries.check_campaign_media_discovery_exists(campaign_id, media_id, pool=bg_pool)
+                                if not exists:
+                                    discovery_created = await media_queries.track_campaign_media_discovery(campaign_id, media_id, keyword, pool=bg_pool)
+                                    if discovery_created:
+                                        discoveries_created += 1
+                                        logger.debug(f"Created discovery record for media {media_id}, keyword '{keyword}'")
+                                    else:
+                                        logger.warning(f"Failed to create discovery record for media {media_id}")
+                                else:
+                                    logger.debug(f"Discovery already exists for media {media_id}, campaign {campaign_id}")
+                            except Exception as e:
+                                logger.error(f"Error creating discovery record for media {media_id}: {e}")
+
+                        logger.info(f"Created {discoveries_created} new discovery records for keyword '{keyword}'")
 
                     # Mark keyword as discovered
                     discovered_keywords.add(keyword)
