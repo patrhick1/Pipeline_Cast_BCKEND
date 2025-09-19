@@ -268,17 +268,68 @@ async def update_media_latest_episode_date(media_id: int) -> Optional[Dict[str, 
             logger.exception(f"Error updating media {media_id} latest_episode_date: {e}")
             raise
 
-async def get_media_to_sync_episodes(interval_hours: int = 24) -> List[Dict[str, Any]]:
+async def update_media_api_source(media_id: int, source_api: str, api_id: str) -> Optional[Dict[str, Any]]:
     """
-    Fetches media items that need their episodes synced.
-    Criteria: last_fetched_at is NULL OR last_fetched_at is older than interval_hours.
+    Updates a media item's source_api and api_id when we discover it on a new platform.
+    This is used when we find an Airtable podcast on Podscan or ListenNotes.
     """
     query = """
+    UPDATE media
+    SET source_api = $2, api_id = $3
+    WHERE media_id = $1
+    RETURNING *;
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            row = await conn.fetchrow(query, media_id, source_api, api_id)
+            if row:
+                logger.info(f"Media {media_id} updated: source_api={source_api}, api_id={api_id}")
+                return dict(row)
+            logger.warning(f"Media {media_id} not found for API source update.")
+            return None
+        except Exception as e:
+            logger.exception(f"Error updating media {media_id} API source: {e}")
+            raise
+
+async def get_media_to_sync_episodes(interval_hours: int = 2160) -> List[Dict[str, Any]]:
+    """
+    Fetches media items that need their episodes synced with priority scoring.
+    Default interval: 2160 hours (90 days) for cost efficiency.
+    Active campaigns get monthly updates (720 hours).
+    New podcasts (never synced) get immediate priority.
+    """
+    query = """
+    WITH prioritized_media AS (
+        SELECT
+            m.media_id,
+            m.name,
+            m.rss_url,
+            m.api_id,
+            m.source_api,
+            m.last_fetched_at,
+            CASE
+                -- Priority 1: Never synced (new podcasts)
+                WHEN m.last_fetched_at IS NULL THEN 1
+                -- Priority 2: Active campaign podcasts (sync monthly)
+                WHEN EXISTS (
+                    SELECT 1 FROM campaign_media_discoveries cmd
+                    JOIN campaigns c ON cmd.campaign_id = c.campaign_id
+                    WHERE cmd.media_id = m.media_id
+                    AND c.auto_discovery_enabled = true
+                    AND cmd.created_at > NOW() - INTERVAL '30 days'
+                ) AND m.last_fetched_at < NOW() - INTERVAL '30 days' THEN 2
+                -- Priority 3: Everything else (sync quarterly)
+                WHEN m.last_fetched_at < NOW() - make_interval(hours => $1) THEN 3
+                ELSE 4  -- Don't sync yet
+            END as priority
+        FROM media m
+    )
     SELECT media_id, name, rss_url, api_id, source_api
-    FROM media
-    WHERE last_fetched_at IS NULL OR last_fetched_at < NOW() - make_interval(hours => $1)
-    ORDER BY last_fetched_at ASC NULLS FIRST
-    LIMIT 50; -- Limit to a reasonable batch size
+    FROM prioritized_media
+    WHERE priority <= 3
+    ORDER BY priority, last_fetched_at ASC NULLS FIRST
+    LIMIT 1000; -- Process 1000 podcasts daily (handles 30k/month)
     """
     pool = await get_db_pool()
     async with pool.acquire() as conn:

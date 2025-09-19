@@ -86,7 +86,8 @@ class TaskScheduler:
             interval_seconds=15 * 60  # 15 minutes
         ))
         
-        # Episode sync - daily at 02:00
+        # Episode sync - daily at 02:00 (priority query handles frequency per podcast)
+        # With priority scoring: new podcasts (immediate), active campaigns (monthly), others (quarterly)
         self.register_task(ScheduledTask(
             name="episode_sync",
             task_function=self._run_episode_sync,

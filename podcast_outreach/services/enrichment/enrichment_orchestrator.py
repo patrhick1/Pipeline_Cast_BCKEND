@@ -19,7 +19,7 @@ from podcast_outreach.database.models.media_models import EnrichedPodcastProfile
 from .enrichment_agent import EnrichmentAgent
 from .quality_score import QualityService
 from .social_scraper import SocialDiscoveryService
-from .host_confidence_verifier import HostConfidenceVerifier
+from .host_name_enricher import HostNameEnricher
 
 # Import modular DB connection for main execution block
 from podcast_outreach.database.connection import init_db_pool, close_db_pool 
@@ -34,12 +34,12 @@ class EnrichmentOrchestrator:
                  enrichment_agent: EnrichmentAgent,
                  quality_service: QualityService,
                  social_discovery_service: SocialDiscoveryService,
-                 host_verifier: Optional[HostConfidenceVerifier] = None):
+                 host_enricher: Optional[HostNameEnricher] = None):
         self.enrichment_agent = enrichment_agent
         self.quality_service = quality_service
         self.social_discovery_service = social_discovery_service
-        self.host_verifier = host_verifier or HostConfidenceVerifier()
-        logger.info("EnrichmentOrchestrator initialized with EnrichmentAgent, QualityService, SocialDiscoveryService, and HostConfidenceVerifier.")
+        self.host_enricher = host_enricher or HostNameEnricher()
+        logger.info("EnrichmentOrchestrator initialized with EnrichmentAgent, QualityService, SocialDiscoveryService, and HostNameEnricher.")
 
     def _clean_media_data_for_validation(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Clean media data to fix common validation issues (same logic as data_merger)."""
@@ -178,15 +178,14 @@ class EnrichmentOrchestrator:
         logger.info("Core details enrichment batch finished.")
 
     async def run_host_verification_batch(self, batch_size: int = 20):
-        """Run host name verification for media needing verification."""
-        logger.info("Starting host name verification batch...")
-        
-        # Run the verification batch
-        results = await self.host_verifier.run_verification_batch(batch_size)
-        
-        # Count successful verifications
-        successful = sum(1 for r in results if r.get("status") == "success")
-        logger.info(f"Host verification batch completed: {successful}/{len(results)} successful")
+        """Run host name enrichment for media needing host names."""
+        logger.info("Starting host name enrichment batch...")
+
+        # Run the enrichment batch for media waiting in vetting queue
+        results = await self.host_enricher.enrich_hosts_for_vetting_queue(limit=batch_size)
+
+        # Report results
+        logger.info(f"Host enrichment batch completed: {results.get('enriched', 0)}/{results.get('total', 0)} enriched, {results.get('failed', 0)} failed")
         
     async def run_quality_score_updates(self, batch_size: int = 20):
         """Refreshes quality scores for records where the score is stale."""
@@ -357,9 +356,22 @@ class EnrichmentOrchestrator:
                 await media_queries.update_media_enrichment_data(media_id, update_data)
                 logger.info(f"Core enrichment completed for media_id: {media_id}")
             
-            # 2. Verify and enhance host names with confidence scores
-            logger.info(f"Verifying host names for media_id: {media_id}")
-            await self.host_verifier.verify_host_names(media_id)
+            # 2. Discover and enhance host names with confidence scores
+            logger.info(f"Discovering host names for media_id: {media_id}")
+            # Get fresh media data for host discovery
+            media_data = await media_queries.get_media_by_id_from_db(media_id)
+            if media_data:
+                # Use the more robust HostNameEnricher for discovery
+                host_result = await self.host_enricher._discover_host_names(media_id, media_data)
+                if host_result and host_result.get('host_names'):
+                    # Update the media record with discovered host names
+                    from podcast_outreach.database.connection import get_db_pool
+                    pool = await get_db_pool()
+                    async with pool.acquire() as conn:
+                        await self.host_enricher._update_media_host_names(conn, media_id, host_result)
+                    logger.info(f"Host names discovered for media_id {media_id}: {host_result['host_names']}")
+                else:
+                    logger.info(f"No host names discovered for media_id: {media_id}")
             
             # 3. Generate AI description if missing
             media_data = await media_queries.get_media_by_id_from_db(media_id)
@@ -455,9 +467,9 @@ if __name__ == '__main__':
             
             enrichment_agent = EnrichmentAgent(gemini_service, social_discovery_service, data_merger)
             quality_service = QualityService()
-            host_verifier = HostConfidenceVerifier()
-            
-            orchestrator = EnrichmentOrchestrator(enrichment_agent, quality_service, social_discovery_service, host_verifier)
+            host_enricher = HostNameEnricher()
+
+            orchestrator = EnrichmentOrchestrator(enrichment_agent, quality_service, social_discovery_service, host_enricher)
             
             await orchestrator.run_pipeline_once()
             

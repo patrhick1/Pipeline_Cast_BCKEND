@@ -91,6 +91,10 @@ class PodcastAPIClient(abc.ABC):
                 retries += 1
                 backoff *= 2
             except RateLimitError as e:
+                # If retry_after is too long (> 5 minutes), don't wait - just fail
+                if e.retry_after > 300:  # 5 minutes
+                    logger.error(f"Rate limit requires waiting {e.retry_after} seconds (too long). Failing request.")
+                    raise  # Re-raise the rate limit error instead of waiting
                 logger.warning(f"Rate limit hit. Retrying after {e.retry_after} seconds...")
                 time.sleep(e.retry_after)
                 retries += 1 # Consuming a retry attempt after waiting

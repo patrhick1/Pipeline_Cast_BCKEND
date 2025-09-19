@@ -535,15 +535,20 @@ class AutomatedDiscoveryService:
 
                     keyword_media_ids = []
 
+                    # Track new media for immediate episode sync
+                    newly_discovered_media_ids = []
+
                     # Search ListenNotes (no limits)
                     ln_media = await media_fetcher._search_and_track_discoveries(
                         'ListenNotes', keyword, campaign_id, processed_identifiers,
                         listennotes_genre_ids=listennotes_genre_ids
                     )
                     if ln_media:  # Check if ln_media is not None
-                        for media_id, _, _ in ln_media:
+                        for media_id, _, is_new in ln_media:
                             keyword_media_ids.append(media_id)
                             all_media.append((media_id, keyword))
+                            if is_new:
+                                newly_discovered_media_ids.append(media_id)
                     else:
                         logger.warning(f"ListenNotes search returned None for keyword '{keyword}'")
 
@@ -553,9 +558,11 @@ class AutomatedDiscoveryService:
                         podscan_category_ids=podscan_category_ids
                     )
                     if ps_media:  # Check if ps_media is not None
-                        for media_id, _, _ in ps_media:
+                        for media_id, _, is_new in ps_media:
                             keyword_media_ids.append(media_id)
                             all_media.append((media_id, keyword))
+                            if is_new:
+                                newly_discovered_media_ids.append(media_id)
                     else:
                         logger.warning(f"Podscan search returned None for keyword '{keyword}'")
 
@@ -567,6 +574,7 @@ class AutomatedDiscoveryService:
                     if keyword_media_ids:
                         logger.info(f"Creating discovery records for {len(keyword_media_ids)} podcasts from keyword '{keyword}'")
                         discoveries_created = 0
+                        new_media_ids = []  # Track new media for immediate episode sync
 
                         for media_id in keyword_media_ids:
                             try:
@@ -585,6 +593,11 @@ class AutomatedDiscoveryService:
                                 logger.error(f"Error creating discovery record for media {media_id}: {e}")
 
                         logger.info(f"Created {discoveries_created} new discovery records for keyword '{keyword}'")
+
+                    # Immediate episode sync for NEW media only (cost-efficient)
+                    if newly_discovered_media_ids:
+                        logger.info(f"🆕 Triggering immediate episode sync for {len(newly_discovered_media_ids)} NEW podcasts")
+                        await self._trigger_immediate_episode_sync(newly_discovered_media_ids, bg_pool)
 
                     # Mark keyword as discovered
                     discovered_keywords.add(keyword)
@@ -612,6 +625,63 @@ class AutomatedDiscoveryService:
         logger.info(f"Total unique podcasts found for campaign {campaign_id}: {len(unique_media)}")
         return unique_media
     
+    async def _trigger_immediate_episode_sync(self, media_ids: List[int], pool) -> None:
+        """
+        Trigger immediate episode sync for newly discovered podcasts.
+        This ensures new podcasts have episodes available immediately instead of waiting 90 days.
+        Uses the same episode sync logic but only for new media.
+        """
+        if not media_ids:
+            return
+
+        try:
+            from podcast_outreach.services.media.episode_sync import MediaFetcher
+            import aiohttp
+
+            logger.info(f"Starting immediate episode sync for {len(media_ids)} new podcasts")
+
+            # Get media details for syncing
+            query = """
+            SELECT media_id, name, rss_url, api_id, source_api
+            FROM media
+            WHERE media_id = ANY($1)
+            """
+            async with pool.acquire() as conn:
+                media_to_sync = await conn.fetch(query, media_ids)
+
+            if not media_to_sync:
+                logger.warning("No media found for immediate episode sync")
+                return
+
+            # Initialize MediaFetcher for episode syncing
+            media_fetcher = MediaFetcher()
+            sync_semaphore = asyncio.Semaphore(5)  # Limited concurrency for immediate sync
+
+            async with aiohttp.ClientSession() as http_session:
+                tasks = []
+                for media_item in media_to_sync:
+                    task = media_fetcher.sync_episodes_for_media(
+                        dict(media_item),
+                        http_session,
+                        sync_semaphore
+                    )
+                    tasks.append(task)
+
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+
+                success_count = 0
+                for i, result in enumerate(results):
+                    if isinstance(result, Exception):
+                        media_name = media_to_sync[i].get('name', f"Media ID {media_to_sync[i]['media_id']}")
+                        logger.error(f"Error syncing episodes for new media '{media_name}': {result}")
+                    else:
+                        success_count += 1
+
+            logger.info(f"✅ Immediate episode sync completed: {success_count}/{len(media_ids)} successful")
+
+        except Exception as e:
+            logger.error(f"Error in immediate episode sync: {e}", exc_info=True)
+
     async def _increment_match_count(self, person_id: int, count: int):
         """
         DEPRECATED: Match counting is now handled by database trigger.

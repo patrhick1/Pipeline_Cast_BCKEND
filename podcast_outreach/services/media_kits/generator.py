@@ -553,7 +553,7 @@ Please provide only the questions, one per line. Do not include numbering, bulle
         logger.info(f"Processed {len(appearances)} media appearances")
         return appearances[:10]  # Limit to 10 appearances
 
-    async def _generate_testimonials_section(self, questionnaire_content: str, questionnaire_data: Dict[str, Any], campaign_id: uuid.UUID) -> str:
+    async def _generate_testimonials_section(self, questionnaire_content: str, questionnaire_data: Dict[str, Any], campaign_id: uuid.UUID, bio_content: str = "") -> str:
         """Generate testimonials and social proof section using LLM."""
         try:
             # Extract any existing testimonials from questionnaire
@@ -584,17 +584,21 @@ Existing Testimonials:
 Provide *only* the final, well-formatted testimonials/social proof section content below, with no introductory phrases, concluding remarks, or conversational text. Do not use asterisks for emphasis unless it's part of a direct quote from a testimonial.
 """
             else:
+                # Use bio content if questionnaire content is minimal
+                content_for_testimonials = bio_content if bio_content and len(bio_content) > len(questionnaire_content) else questionnaire_content
                 prompt = f"""
-Based on the following client questionnaire data, create a compelling social proof section for their media kit. Since there are no existing testimonials, focus on:
-- Their credentials and qualifications
-- Notable achievements or recognition
-- Professional authority indicators
-- Industry standing or reputation markers
+Based on the following professional bio, create a compelling social proof section for their media kit. Since there are no existing testimonials, create a professional credibility statement that highlights:
+- Their specific credentials and qualifications
+- Concrete achievements or recognition
+- Professional authority and expertise
+- Impact and value they bring to audiences
 
-Questionnaire Data:
-{questionnaire_content}
+IMPORTANT: Use ACTUAL information from the bio below. Do NOT use placeholders like [Number], [Industry], [Institution], etc. Extract real details from the bio and create concrete statements.
 
-Provide *only* the final, professional social proof section content below, with no introductory phrases, concluding remarks, or conversational text. Do not use asterisks for emphasis.
+Professional Bio:
+{content_for_testimonials}
+
+Provide a 2-3 paragraph professional credibility statement that podcast hosts can use to understand why this guest is worth interviewing. Write in third person. Do not include any placeholders, brackets, or template language - only concrete, specific information based on the bio provided.
 """
             
             response = await self.gemini_service.create_message(
@@ -951,8 +955,14 @@ Provide *only* the final, professional social proof section content below, with 
             # Process media appearances
             media_appearances = await self._process_media_appearances(questionnaire_content, questionnaire_responses)
             
-            # Generate testimonials section
-            testimonials_section = await self._generate_testimonials_section(questionnaire_content, questionnaire_responses, campaign_id)
+            # Generate testimonials section (pass bio content for better context)
+            bio_content_for_testimonials = bio_sections.get("long_bio", "") or gdoc_bio_content_str or questionnaire_content
+            testimonials_section = await self._generate_testimonials_section(
+                questionnaire_content,
+                questionnaire_responses,
+                campaign_id,
+                bio_content=bio_content_for_testimonials
+            )
             
             # Format contact information
             contact_details_processed = await self._format_contact_information(questionnaire_responses)

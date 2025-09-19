@@ -396,6 +396,11 @@ def create_episodes_table(conn):
         transcribe BOOLEAN,
         downloaded BOOLEAN,
         guest_names TEXT,
+        guest_contacts JSONB DEFAULT '[]'::jsonb,
+        guest_enrichment_attempts INTEGER DEFAULT 0,
+        guest_enrichment_status VARCHAR(50) DEFAULT 'pending',
+        ADD COLUMN IF NOT EXISTS guest_enrichment_last_attempt TIMESTAMPTZ,
+        guest_enrichment_error TEXT,
         host_names TEXT[],
         source_api TEXT,
         api_episode_id TEXT,
@@ -420,6 +425,8 @@ def create_episodes_table(conn):
     CREATE INDEX IF NOT EXISTS idx_episodes_audio_url_status ON episodes (audio_url_status);
     CREATE INDEX IF NOT EXISTS idx_episodes_audio_url_last_checked ON episodes (audio_url_last_checked);
     CREATE INDEX IF NOT EXISTS idx_episodes_transcription_batch_id ON episodes (transcription_batch_id);
+    CREATE INDEX IF NOT EXISTS idx_episodes_guest_enrichment_status ON episodes(guest_enrichment_status) WHERE guest_enrichment_status IN ('pending', 'in_progress');
+    CREATE INDEX IF NOT EXISTS idx_episodes_guest_enrichment_attempts ON episodes(guest_enrichment_attempts) WHERE guest_enrichment_attempts < 2;
     """
     execute_sql(conn, sql_statement)
     print("Table EPISODES created/ensured.")

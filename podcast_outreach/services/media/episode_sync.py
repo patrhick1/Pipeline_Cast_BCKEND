@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+import ssl
 from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Any, Optional, Set
 
@@ -15,6 +16,7 @@ from podcast_outreach.database.queries import media as media_queries # Use modul
 from podcast_outreach.database.queries import episodes as episode_queries # Use modular query
 from podcast_outreach.database.connection import get_db_pool, close_db_pool, get_background_task_pool # Use modular connection
 from podcast_outreach.integrations.podscan import PodscanAPIClient # Use new integration path
+from podcast_outreach.integrations.listen_notes import ListenNotesAPIClient # Add ListenNotes support
 from podcast_outreach.utils.exceptions import APIClientError # Use new utils path
 from podcast_outreach.utils.data_processor import parse_date as fallback_parse_date # Use new utils path
 from podcast_outreach.services.media.episode_handler import EpisodeHandlerService
@@ -26,13 +28,13 @@ logger = logging.getLogger(__name__)
 
 # --- Constants ---
 # Max number of concurrent podcast processing tasks
-MAX_CONCURRENT_PODCAST_SYNC_TASKS: int = int(os.getenv("EPISODE_SYNC_MAX_CONCURRENT_TASKS", "10"))
+MAX_CONCURRENT_PODCAST_SYNC_TASKS: int = int(os.getenv("EPISODE_SYNC_MAX_CONCURRENT_TASKS", "30"))
 # Max number of episodes to keep per podcast
 EPISODES_TO_KEEP_PER_PODCAST: int = 10
 # Number of most recent episodes to flag for transcription
 EPISODES_TO_FLAG_FOR_TRANSCRIPTION: int = 4
 # How often to check podcasts for new episodes (in hours)
-DEFAULT_SYNC_INTERVAL_HOURS: int = 24
+DEFAULT_SYNC_INTERVAL_HOURS: int = 2160  # 90 days (cost-efficient)
 # HTTP request timeout
 HTTP_REQUEST_TIMEOUT: int = 20 # seconds
 # Custom headers for fetching RSS
@@ -49,6 +51,13 @@ try:
 except APIClientError as e: # Assuming APIClientError can be raised on init if key is missing
     logger.warning(f"PodscanAPIClient could not be initialized: {e}. Podscan features will be unavailable.")
     podscan_client = None
+
+# Initialize ListenNotes Client (PAID - can fetch episodes)
+try:
+    listennotes_client = ListenNotesAPIClient()
+except Exception as e:
+    logger.warning(f"ListenNotesAPIClient could not be initialized: {e}. ListenNotes episode fetching will be unavailable.")
+    listennotes_client = None
 
 
 def robust_parse_rss_date(date_string: Optional[str]) -> Optional[datetime]:
@@ -85,7 +94,12 @@ async def fetch_episodes_from_rss_async(
     logger.debug(f"Attempting to fetch episodes from RSS: {rss_url}")
     raw_episodes = []
     try:
-        async with http_session.get(rss_url, headers=RSS_FETCH_HEADERS, timeout=HTTP_REQUEST_TIMEOUT) as response:
+        # Create SSL context that doesn't verify certificates (for problematic hosts)
+        ssl_context = ssl.create_default_context()
+        ssl_context.check_hostname = False
+        ssl_context.verify_mode = ssl.CERT_NONE
+
+        async with http_session.get(rss_url, headers=RSS_FETCH_HEADERS, timeout=HTTP_REQUEST_TIMEOUT, ssl=ssl_context) as response:
             response.raise_for_status()
             content = await response.text()
 
@@ -99,9 +113,11 @@ async def fetch_episodes_from_rss_async(
         logger.debug(f"Found {len(items)} items in RSS feed: {rss_url}")
 
         for item in items[:max_episodes_to_parse * 2]: # Parse more to allow for date issues or future-dated items
-            pub_date = robust_parse_rss_date(item.findtext('pubDate'))
+            pub_date_elem = item.find('pubDate')
+            pub_date_text = pub_date_elem.text if pub_date_elem else None
+            pub_date = robust_parse_rss_date(pub_date_text)
             if not pub_date:
-                logger.warning(f"Skipping episode in {rss_url} due to unparsable pubDate: {item.findtext('pubDate')}")
+                logger.warning(f"Skipping episode in {rss_url} due to unparsable pubDate: {pub_date_text}")
                 continue
 
             audio_url = None
@@ -109,26 +125,32 @@ async def fetch_episodes_from_rss_async(
             if enclosure and enclosure.get('url'):
                 audio_url = enclosure['url']
             # Basic check if guid might be an audio url
-            elif item.find('guid') and item.findtext('guid', '').startswith(('http://', 'https://')):
-                    guid_text = item.findtext('guid')
-                    if any(guid_text.lower().endswith(ext) for ext in ['.mp3', '.m4a', '.ogg', '.wav', '.aac']):
-                        audio_url = guid_text
-            
-            api_episode_id_from_rss = item.findtext('guid') # Store GUID as potential API ID
+            guid_elem = item.find('guid')
+            if guid_elem and guid_elem.text and guid_elem.text.startswith(('http://', 'https://')):
+                guid_text = guid_elem.text
+                if any(guid_text.lower().endswith(ext) for ext in ['.mp3', '.m4a', '.ogg', '.wav', '.aac']):
+                    audio_url = guid_text
+
+            api_episode_id_from_rss = guid_elem.text if guid_elem else None # Store GUID as potential API ID
 
             if not audio_url: # Skip if no audio URL, as it's key for uniqueness & playback
-                logger.debug(f"Skipping episode '{item.findtext('title')}' from {rss_url} due to missing audio URL.")
+                title_elem = item.find('title')
+                title_text = title_elem.text if title_elem else 'Unknown'
+                logger.debug(f"Skipping episode '{title_text}' from {rss_url} due to missing audio URL.")
                 continue
 
-            description_text = item.findtext('description') or item.findtext('content:encoded') or item.findtext('itunes:summary')
+            description_elem = item.find('description') or item.find('content:encoded') or item.find('itunes:summary')
+            description_text = description_elem.text if description_elem else None
             # Strip HTML from description if necessary (using a simple approach or a library)
             if description_text:
                     desc_soup = BeautifulSoup(description_text, 'html.parser')
                     description_text = desc_soup.get_text(separator='\n', strip=True)
 
 
+            title_elem = item.find('title')
+            title_text = title_elem.text if title_elem else 'No Title'
             raw_episodes.append({
-                "title": item.findtext('title') or 'No Title',
+                "title": title_text,
                 "publish_date": pub_date, # datetime object
                 "episode_url": audio_url, # This is the audio file URL
                 "episode_summary": description_text,
@@ -155,6 +177,7 @@ async def fetch_episodes_from_rss_async(
 class MediaFetcher: # Renamed from original fetch_episodes_to_pg.py's implicit scope
     def __init__(self):
         self.podscan_client = podscan_client # Use the globally initialized client
+        self.listennotes_client = listennotes_client # Use the globally initialized ListenNotes client
 
     async def sync_episodes_for_media(
         self,
@@ -167,6 +190,37 @@ class MediaFetcher: # Renamed from original fetch_episodes_to_pg.py's implicit s
             media_id = media_item['media_id']
             media_name = media_item.get('name', f'Media ID {media_id}')
             rss_url = media_item.get('rss_url')
+
+            # For Airtable sources, try to find them on Podscan first (unless rate limited)
+            if media_item.get('source_api') == 'Airtable' and rss_url and self.podscan_client:
+                # Check if we should skip Podscan due to rate limiting
+                if hasattr(self.podscan_client, '_rate_limited') and self.podscan_client._rate_limited:
+                    logger.debug(f"[{media_name}] Skipping Podscan search due to rate limit")
+                else:
+                    logger.info(f"[{media_name}] Airtable source detected. Searching Podscan by RSS: {rss_url}")
+                    try:
+                        podcast_data = self.podscan_client.search_podcast_by_rss(rss_url)
+                        if podcast_data and podcast_data.get('podcast_id'):
+                            # Found on Podscan! Update the media record
+                            new_podscan_id = podcast_data['podcast_id']
+                            logger.info(f"[{media_name}] ✅ Found on Podscan with ID: {new_podscan_id}. Updating media record.")
+
+                            # Update media record with Podscan info
+                            await media_queries.update_media_api_source(media_id, 'PodscanFM', new_podscan_id)
+
+                            # Update local item for immediate use
+                            media_item['source_api'] = 'PodscanFM'
+                            media_item['api_id'] = new_podscan_id
+                    except Exception as e:
+                        # Check if it's a rate limit error
+                        if 'Rate limit' in str(e) or '429' in str(e):
+                            logger.warning(f"[{media_name}] Podscan rate limit hit. Skipping further Podscan calls.")
+                            # Mark the client as rate limited to skip future calls
+                            if hasattr(self.podscan_client, '_rate_limited'):
+                                self.podscan_client._rate_limited = True
+                        else:
+                            logger.debug(f"[{media_name}] Podscan RSS search failed: {e}")
+
             # Podscan ID is assumed to be in 'api_id' if 'source_api' indicates Podscan
             podscan_api_id = media_item.get('api_id') if media_item.get('source_api') == 'PodscanFM' else None
 
@@ -174,15 +228,17 @@ class MediaFetcher: # Renamed from original fetch_episodes_to_pg.py's implicit s
 
             raw_episodes_from_source: List[Dict[str, Any]] = []
             source_used = "None"
-            
+
             # 1. Fetch episodes from external source (Podscan prioritized)
-            if podscan_api_id and self.podscan_client:
+            # Skip if rate limited
+            if podscan_api_id and self.podscan_client and not getattr(self.podscan_client, '_rate_limited', False):
                 logger.info(f"[{media_name}] Attempting to fetch episodes from Podscan (ID: {podscan_api_id})")
                 try:
                     loop = asyncio.get_running_loop()
                     # Podscan client's get_podcast_episodes is synchronous
+                    # Use lambda to pass keyword arguments properly
                     podscan_raw_data = await loop.run_in_executor(
-                        None, self.podscan_client.get_podcast_episodes, podscan_api_id, per_page=20 # Fetch a bit more
+                        None, lambda: self.podscan_client.get_podcast_episodes(podscan_api_id, per_page=20)
                     )
                     if podscan_raw_data:
                         source_used = "Podscan"
@@ -201,19 +257,68 @@ class MediaFetcher: # Renamed from original fetch_episodes_to_pg.py's implicit s
                                 "duration_sec": None, # Podscan schema doesn't explicitly state duration
                                 "guest_names": None,
                             })
-                        logger.info(f"[{media_name}] Fetched {len(raw_episodes_from_source)} episodes from Podscan.")
+                        logger.info(f"[{media_name}] ✓ Fetched {len(raw_episodes_from_source)} episodes from Podscan API.")
                     else:
-                        logger.info(f"[{media_name}] Podscan returned no episodes. Will try RSS if available.")
+                        logger.info(f"[{media_name}] Podscan returned no episodes. Will try ListenNotes next.")
                 except APIClientError as e: # Catch API specific errors from Podscan client
-                        logger.warning(f"[{media_name}] Podscan API client error for ID {podscan_api_id}: {e}. Trying RSS.")
+                        # Check if it's a rate limit error
+                        if 'Rate limit' in str(e) or '429' in str(e):
+                            logger.warning(f"[{media_name}] Podscan rate limit hit for ID {podscan_api_id}. Marking client as rate limited.")
+                            self.podscan_client._rate_limited = True
+                        else:
+                            logger.warning(f"[{media_name}] Podscan API client error for ID {podscan_api_id}: {e}. Trying ListenNotes.")
                 except Exception as e:
-                    logger.warning(f"[{media_name}] Error fetching from Podscan for ID {podscan_api_id}: {e}. Trying RSS.")
-            
-            if not raw_episodes_from_source and rss_url: # Fallback to RSS or if Podscan wasn't attempted
-                logger.info(f"[{media_name}] Fetching episodes from RSS feed: {rss_url}")
+                    # Check for rate limit in general exceptions too
+                    if 'Rate limit' in str(e) or '429' in str(e):
+                        logger.warning(f"[{media_name}] Podscan rate limit hit. Marking client as rate limited.")
+                        self.podscan_client._rate_limited = True
+                    else:
+                        logger.warning(f"[{media_name}] Error fetching from Podscan for ID {podscan_api_id}: {e}. Trying ListenNotes.")
+
+            # 2. Try ListenNotes API (PAID - better than RSS)
+            listennotes_api_id = media_item.get('api_id') if media_item.get('source_api') == 'ListenNotes' else None
+            if not raw_episodes_from_source and listennotes_api_id and self.listennotes_client:
+                logger.info(f"[{media_name}] Attempting to fetch episodes from ListenNotes API (ID: {listennotes_api_id})")
+                try:
+                    loop = asyncio.get_running_loop()
+                    # ListenNotes client's get_podcast_episodes is synchronous
+                    ln_episodes = await loop.run_in_executor(
+                        None, self.listennotes_client.get_podcast_episodes, listennotes_api_id, 'recent_first'
+                    )
+                    if ln_episodes:
+                        source_used = "ListenNotes"
+                        for ep_data in ln_episodes:
+                            # ListenNotes returns pub_date_ms in milliseconds
+                            pub_date_ms = ep_data.get("pub_date_ms")
+                            if pub_date_ms:
+                                pub_date = datetime.fromtimestamp(pub_date_ms / 1000, tz=timezone.utc)
+                            else:
+                                continue  # Skip if no valid date
+
+                            raw_episodes_from_source.append({
+                                "title": ep_data.get("title"),
+                                "publish_date": pub_date,
+                                "episode_url": ep_data.get("audio"),  # ListenNotes uses 'audio' field
+                                "episode_summary": ep_data.get("description"),
+                                "transcript": None,  # ListenNotes doesn't provide transcripts
+                                "downloaded": False,
+                                "api_episode_id": ep_data.get("id"),  # ListenNotes episode ID
+                                "duration_sec": ep_data.get("audio_length_sec"),  # ListenNotes provides duration
+                                "guest_names": None,
+                            })
+                        logger.info(f"[{media_name}] ✓ Fetched {len(raw_episodes_from_source)} episodes from ListenNotes API (avoiding RSS!).")
+                    else:
+                        logger.info(f"[{media_name}] ListenNotes returned no episodes. Will try RSS if available.")
+                except Exception as e:
+                    logger.warning(f"[{media_name}] Error fetching from ListenNotes for ID {listennotes_api_id}: {e}. Trying RSS.")
+
+            # 3. Last resort: RSS (expensive, avoid if possible)
+            if not raw_episodes_from_source and rss_url:
+                logger.warning(f"[{media_name}] ⚠️ Falling back to EXPENSIVE RSS parsing - {rss_url}")
                 raw_episodes_from_source = await fetch_episodes_from_rss_async(rss_url, http_session)
                 if raw_episodes_from_source:
                     source_used = "RSS"
+                    logger.info(f"[{media_name}] Fetched {len(raw_episodes_from_source)} episodes from RSS (expensive method).")
             
             if not raw_episodes_from_source:
                 logger.info(f"[{media_name}] No episodes found from any source. Updating last_fetched_at.")
