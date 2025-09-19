@@ -16,7 +16,7 @@ from podcast_outreach.database.queries import review_tasks as review_task_querie
 from podcast_outreach.database.connection import get_db_pool
 from podcast_outreach.services.matches.enhanced_vetting_agent import EnhancedVettingAgent
 from podcast_outreach.services.enrichment.enrichment_orchestrator import EnrichmentOrchestrator
-from podcast_outreach.services.enrichment.host_confidence_verifier import HostConfidenceVerifier
+from podcast_outreach.services.enrichment.host_name_enricher import HostNameEnricher
 from podcast_outreach.services.events.event_bus import get_event_bus, Event, EventType
 from podcast_outreach.services.ai.gemini_client import GeminiService
 from podcast_outreach.services.enrichment.enrichment_agent import EnrichmentAgent
@@ -75,9 +75,9 @@ async def process_discovery_workflow(
             data_merger = DataMergerService()
             enrichment_agent = EnrichmentAgent(gemini_service, social_discovery_service, data_merger)
             quality_service = QualityService()
-            host_verifier = HostConfidenceVerifier()
-            
-            enrichment_orchestrator = EnrichmentOrchestrator(enrichment_agent, quality_service, social_discovery_service, host_verifier)
+            host_enricher = HostNameEnricher()
+
+            enrichment_orchestrator = EnrichmentOrchestrator(enrichment_agent, quality_service, social_discovery_service, host_enricher)
             enrichment_success = await enrichment_orchestrator.enrich_media(media_id)
             
             if enrichment_success:
@@ -342,9 +342,9 @@ async def run_enrichment_pipeline() -> bool:
         data_merger = DataMergerService()
         enrichment_agent = EnrichmentAgent(gemini_service, social_discovery_service, data_merger)
         quality_service = QualityService()
-        host_verifier = HostConfidenceVerifier()
-        
-        enrichment_orchestrator = EnrichmentOrchestrator(enrichment_agent, quality_service, social_discovery_service, host_verifier)
+        host_enricher = HostNameEnricher()
+
+        enrichment_orchestrator = EnrichmentOrchestrator(enrichment_agent, quality_service, social_discovery_service, host_enricher)
         
         for discovery in discoveries:
             try:
