@@ -25,7 +25,7 @@ from podcast_outreach.database.queries import match_suggestions as match_queries
 from podcast_outreach.database.queries import review_tasks as review_task_queries
 from podcast_outreach.services.matches.enhanced_vetting_agent import EnhancedVettingAgent
 from podcast_outreach.services.enrichment.enrichment_orchestrator import EnrichmentOrchestrator
-from podcast_outreach.services.enrichment.host_confidence_verifier import HostConfidenceVerifier
+from podcast_outreach.services.enrichment.host_name_enricher import HostNameEnricher
 from podcast_outreach.services.media.transcriber import MediaTranscriber
 from podcast_outreach.services.ai.gemini_client import GeminiService
 from podcast_outreach.services.enrichment.data_merger import DataMergerService
@@ -46,7 +46,7 @@ class EnhancedDiscoveryWorkflow:
         # Initialize all required services
         self.vetting_agent = EnhancedVettingAgent()
         self.media_transcriber = MediaTranscriber()
-        self.host_verifier = HostConfidenceVerifier()
+        self.host_enricher = HostNameEnricher()
         self.media_analyzer = MediaAnalyzerService()
         
         # Initialize enrichment orchestrator with dependencies
@@ -254,7 +254,7 @@ class EnhancedDiscoveryWorkflow:
 
                                 if transcript:
                                     # Save transcript to database
-                                    await episode_queries.update_episode_transcript(episode_id, transcript, summary)
+                                    await episode_queries.update_episode_transcription(episode_id, transcript, summary)
                                     transcription_results['completed'] += 1
                                     transcription_results['results'].append({
                                         'episode_id': episode_id,
@@ -341,7 +341,21 @@ class EnhancedDiscoveryWorkflow:
         Verify host names and return verification results.
         """
         try:
-            verification_result = await self.host_verifier.verify_host_names(media_id)
+            # Use the more robust HostNameEnricher for discovery
+            media_data = await media_queries.get_media_by_id_from_db(media_id)
+            verification_result = None
+            if media_data:
+                host_result = await self.host_enricher._discover_host_names(media_id, media_data)
+                if host_result and host_result.get('host_names'):
+                    # Update the media record
+                    from podcast_outreach.database.connection import get_db_pool
+                    pool = await get_db_pool()
+                    async with pool.acquire() as conn:
+                        await self.host_enricher._update_media_host_names(conn, media_id, host_result)
+                    verification_result = {
+                        "verified_hosts": host_result['host_names'],
+                        "low_confidence_hosts": [h for h, conf in host_result.get('host_names_discovery_confidence', {}).items() if conf < 0.7]
+                    }
             
             if verification_result and verification_result.get("low_confidence_hosts"):
                 logger.warning(f"Found {len(verification_result['low_confidence_hosts'])} "
@@ -604,14 +618,15 @@ class EnhancedDiscoveryWorkflow:
         logger.info("Starting periodic host name verifications")
         
         try:
-            results = await self.host_verifier.run_verification_batch(batch_size=50)
+            results = await self.host_enricher.enrich_hosts_for_vetting_queue(limit=50)
             
-            # Log summary
-            successful = sum(1 for r in results if r["status"] == "success")
-            low_confidence_total = sum(r.get("low_confidence_count", 0) for r in results)
-            
-            logger.info(f"Periodic verification completed: {successful} media verified, "
-                       f"{low_confidence_total} low-confidence hosts found")
+            # Log summary - results is now a dict with 'enriched', 'failed', 'total' keys
+            successful = results.get('enriched', 0)
+            failed = results.get('failed', 0)
+            total = results.get('total', 0)
+
+            logger.info(f"Periodic host enrichment completed: {successful}/{total} media enriched, "
+                       f"{failed} failed")
             
         except Exception as e:
             logger.error(f"Error in periodic verifications: {e}", exc_info=True)
