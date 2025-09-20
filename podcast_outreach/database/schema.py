@@ -531,7 +531,7 @@ def create_match_tracking_functions_and_triggers(conn):
     execute_sql(conn, trigger_sql)
     print("Trigger quality_match_counter created on match_suggestions.")
     
-    # Create the weekly reset function
+    # Create the weekly reset function (runs daily to reset any profile after 7 days)
     reset_function_sql = """
     CREATE OR REPLACE FUNCTION reset_all_weekly_counts()
     RETURNS TABLE(
@@ -544,16 +544,16 @@ def create_match_tracking_functions_and_triggers(conn):
     BEGIN
         RETURN QUERY
         UPDATE client_profiles cp
-        SET 
+        SET
             current_weekly_matches = 0,
             last_weekly_match_reset = NOW(),
             last_auto_discovery_reset = NOW(),
             updated_at = NOW()
-        WHERE 
-            -- Reset if it's been more than 6 days since last reset
-            (last_weekly_match_reset IS NULL 
-             OR last_weekly_match_reset < NOW() - INTERVAL '6 days')
-        RETURNING 
+        WHERE
+            -- Reset if it's been 7 days or more since last reset
+            (last_weekly_match_reset IS NULL
+             OR last_weekly_match_reset <= NOW() - INTERVAL '7 days')
+        RETURNING
             cp.person_id,
             cp.plan_type,
             cp.current_weekly_matches as prev_weekly_matches,

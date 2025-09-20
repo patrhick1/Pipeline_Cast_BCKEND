@@ -58,6 +58,8 @@ from podcast_outreach.api.routers import oauth
 # Add Nylas-related routers
 from podcast_outreach.api.routers import nylas_webhooks, inbox, drafts, metrics
 from podcast_outreach.api.routers import discovery as discovery_router, health
+# Add admin router
+from podcast_outreach.api.routers import admin
 
 setup_logging()
 logger = get_logger(__name__)
@@ -293,6 +295,7 @@ app.include_router(inbox.router)
 app.include_router(drafts.router)
 app.include_router(metrics.router)
 app.include_router(discovery_router.router)
+app.include_router(admin.router)
 
 
 @app.get("/login")

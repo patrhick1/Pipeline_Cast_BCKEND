@@ -718,7 +718,8 @@ class AutomatedDiscoveryService:
     
     async def reset_all_weekly_counts(self) -> Dict[str, Any]:
         """
-        Reset weekly counts for ALL users (free and paid).
+        Reset weekly counts for ALL users (free and paid) whose last reset was 7+ days ago.
+        This runs daily and resets any profile that has reached its 7-day cycle.
         Returns detailed information about what was reset.
         """
         query = "SELECT * FROM reset_all_weekly_counts();"

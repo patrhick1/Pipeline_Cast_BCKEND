@@ -135,13 +135,12 @@ class TaskScheduler:
             interval_seconds=30 * 60  # 30 minutes
         ))
         
-        # Weekly reset of ALL counts (free and paid users) - Mondays at 00:00
+        # Daily reset of weekly counts - checks and resets any profile older than 7 days
         self.register_task(ScheduledTask(
             name="reset_all_weekly_counts",
             task_function=self._reset_all_weekly_counts,
-            schedule_type=ScheduleType.WEEKLY,
-            day_of_week=0,  # Monday
-            time_of_day="00:00"
+            schedule_type=ScheduleType.DAILY,
+            time_of_day="00:00"  # Run at midnight daily
         ))
         
         # Daily health check for weekly reset system
@@ -382,7 +381,7 @@ class TaskScheduler:
         self.task_manager.run_automated_discovery(task_id)
     
     async def _reset_all_weekly_counts(self):
-        """Reset weekly counts for ALL users (free and paid)"""
+        """Daily check to reset weekly counts for users whose 7-day cycle has completed"""
         task_id = f"scheduled_weekly_reset_{int(datetime.now().timestamp())}"
         self.task_manager.start_task(task_id, "scheduled_weekly_reset")
         self.task_manager.reset_all_weekly_counts(task_id)

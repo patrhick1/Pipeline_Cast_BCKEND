@@ -497,7 +497,7 @@ class TaskManager:
             return self._executor.submit(asyncio.run, _cleanup_wrapper())
     
     def reset_all_weekly_counts(self, task_id: str):
-        """Reset weekly counts for ALL users (free and paid)"""
+        """Daily check to reset weekly counts for users whose 7-day cycle has completed"""
         async def _cleanup_wrapper():
             try:
                 from podcast_outreach.services.discovery.automated_discovery_service import AutomatedDiscoveryService

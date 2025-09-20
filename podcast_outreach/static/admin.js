@@ -70,16 +70,34 @@ async function apiCall(url, options = {}) {
     }
 }
 
+// Global variables for server-side pagination
+let currentServerPage = 1;
+let serverItemsPerPage = 100;
+let totalMediaCount = 0;
+let serverSearchTerm = '';
+
 // Load Media Management
-async function loadMediaManagement() {
+async function loadMediaManagement(page = 1, search = '') {
     setActiveNav(document.querySelector('[onclick="loadMediaManagement()"]'));
     showLoading();
-    
+
     try {
-        // Load with a reasonable limit for performance (5000 for admins)
-        const data = await apiCall('/media?limit=5000');
+        currentServerPage = page;
+        serverSearchTerm = search;
+        const skip = (page - 1) * serverItemsPerPage;
+
+        // Load data with server-side pagination
+        let url = `/api/admin/media?skip=${skip}&limit=${serverItemsPerPage}`;
+        if (search) {
+            url += `&search=${encodeURIComponent(search)}`;
+        }
+
+        const data = await apiCall(url);
         currentData = data;
         currentEditType = 'media';
+
+        // Estimate total count
+        totalMediaCount = search ? (data.length < serverItemsPerPage ? skip + data.length : 1000) : 50000;
         
         const content = `
             <div class="data-table-container">
@@ -87,8 +105,9 @@ async function loadMediaManagement() {
                     <h2 class="table-title">Media Management (${data.length} records loaded)</h2>
                     <div class="table-controls">
                         <div class="search-box">
-                            <input type="text" id="mediaSearchInput" placeholder="Search by name or ID..." onkeyup="searchTable(this.value)">
-                            <button onclick="serverSearch()" class="btn btn-sm">Server Search</button>
+                            <input type="text" id="mediaSearchInput" placeholder="Search by name or ID..." onkeyup="performServerSearch()" onchange="performServerSearch()">
+                            <button onclick="performServerSearch()" class="btn btn-sm">Search</button>
+                            <button onclick="clearServerSearch()" class="btn btn-sm">Clear</button>
                         </div>
                         <select class="filter-select" onchange="filterByConfidence(this.value)">
                             <option value="">All Confidence Levels</option>
@@ -121,12 +140,12 @@ async function loadMediaManagement() {
                         </tbody>
                     </table>
                 </div>
-                <div class="pagination" id="pagination"></div>
+                <div class="pagination" id="pagination">${renderServerPagination()}</div>
             </div>
         `;
-        
+
         document.getElementById('mainContent').innerHTML = content;
-        updatePagination();
+        // Using server-side pagination for media
     } catch (error) {
         console.error('Error loading media:', error);
     } finally {
@@ -140,7 +159,7 @@ async function loadPeopleManagement() {
     showLoading();
     
     try {
-        const data = await apiCall('/people?limit=1000');
+        const data = await apiCall('/api/admin/people?limit=1000');
         currentData = data;
         currentEditType = 'people';
         
@@ -200,7 +219,7 @@ async function loadMediaPeopleRelations() {
     
     try {
         // First get all media
-        const mediaData = await apiCall('/media?limit=1000');
+        const mediaData = await apiCall('/api/admin/media?limit=1000');
         currentData = mediaData;
         currentEditType = 'relations';
         
@@ -480,7 +499,7 @@ async function serverSearch() {
     
     showLoading();
     try {
-        const data = await apiCall(`/media?search=${encodeURIComponent(searchTerm)}&limit=100`);
+        const data = await apiCall(`/api/admin/media?search=${encodeURIComponent(searchTerm)}&limit=100`);
         currentData = data;
         
         if (data.length === 0) {
@@ -766,7 +785,7 @@ async function quickEdit(id, field, currentValue) {
 async function updateMedia(mediaId, updateData) {
     showLoading();
     try {
-        await apiCall(`/media/${mediaId}`, {
+        await apiCall(`/api/admin/media/${mediaId}`, {
             method: 'PUT',
             body: JSON.stringify(updateData)
         });
@@ -784,7 +803,7 @@ async function updateMedia(mediaId, updateData) {
 async function updatePerson(personId, updateData) {
     showLoading();
     try {
-        await apiCall(`/people/${personId}`, {
+        await apiCall(`/api/admin/people/${personId}`, {
             method: 'PUT',
             body: JSON.stringify(updateData)
         });
@@ -805,7 +824,7 @@ async function enrichSingleMedia(mediaId) {
     
     showLoading();
     try {
-        await apiCall(`/media/${mediaId}/enrich`, {
+        await apiCall(`/api/admin/media/${mediaId}/enrich`, {
             method: 'POST'
         });
         
@@ -888,7 +907,7 @@ async function verifyAllHostNames() {
 // Load enrichment statistics
 async function loadEnrichmentStats() {
     try {
-        const media = await apiCall('/media?limit=1000');
+        const media = await apiCall('/api/admin/media?limit=1000');
         
         const stats = {
             total: media.length,
@@ -983,7 +1002,7 @@ function showAddMediaForm() {
         
         showLoading();
         try {
-            await apiCall('/media', {
+            await apiCall('/api/admin/media', {
                 method: 'POST',
                 body: JSON.stringify(mediaData)
             });
@@ -1033,7 +1052,7 @@ function showAddPersonForm() {
         
         showLoading();
         try {
-            await apiCall('/people', {
+            await apiCall('/api/admin/people', {
                 method: 'POST',
                 body: JSON.stringify(personData)
             });
@@ -1047,4 +1066,73 @@ function showAddPersonForm() {
             closeModal();
         }
     });
+}
+
+// Server-side pagination for media management
+function renderServerPagination() {
+    const totalPages = Math.ceil(totalMediaCount / serverItemsPerPage);
+
+    if (totalPages <= 1) return '';
+
+    let paginationHTML = '<div class="pagination-controls">';
+
+    // Previous button
+    if (currentServerPage > 1) {
+        paginationHTML += `<button onclick="loadMediaManagement(${currentServerPage - 1}, '${serverSearchTerm}')" class="btn btn-sm">Previous</button>`;
+    }
+
+    // Page numbers
+    let startPage = Math.max(1, currentServerPage - 2);
+    let endPage = Math.min(totalPages, currentServerPage + 2);
+
+    if (startPage > 1) {
+        paginationHTML += `<button onclick="loadMediaManagement(1, '${serverSearchTerm}')" class="btn btn-sm">1</button>`;
+        if (startPage > 2) {
+            paginationHTML += '<span>...</span>';
+        }
+    }
+
+    for (let i = startPage; i <= endPage; i++) {
+        const activeClass = i === currentServerPage ? 'active' : '';
+        paginationHTML += `<button onclick="loadMediaManagement(${i}, '${serverSearchTerm}')" class="btn btn-sm ${activeClass}">${i}</button>`;
+    }
+
+    if (endPage < totalPages) {
+        if (endPage < totalPages - 1) {
+            paginationHTML += '<span>...</span>';
+        }
+        paginationHTML += `<button onclick="loadMediaManagement(${totalPages}, '${serverSearchTerm}')" class="btn btn-sm">${totalPages}</button>`;
+    }
+
+    // Next button
+    if (currentServerPage < totalPages) {
+        paginationHTML += `<button onclick="loadMediaManagement(${currentServerPage + 1}, '${serverSearchTerm}')" class="btn btn-sm">Next</button>`;
+    }
+
+    paginationHTML += '</div>';
+    return paginationHTML;
+}
+
+// Enhanced server search with proper input handling
+async function performServerSearch() {
+    const searchInput = document.getElementById('mediaSearchInput');
+    const searchTerm = searchInput.value.trim();
+
+    if (!searchTerm) {
+        // Clear search and load all media
+        await loadMediaManagement(1, '');
+        return;
+    }
+
+    // Load media with search term
+    await loadMediaManagement(1, searchTerm);
+}
+
+// Clear server search
+async function clearServerSearch() {
+    const searchInput = document.getElementById('mediaSearchInput');
+    if (searchInput) {
+        searchInput.value = '';
+    }
+    await loadMediaManagement(1, '');
 }
