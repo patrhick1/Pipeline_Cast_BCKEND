@@ -1,6 +1,6 @@
 # podcast_outreach/api/routers/auth.py
 
-from fastapi import APIRouter, Depends, HTTPException, status, Response, Request, Form, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, status, Response, Request, BackgroundTasks, Form
 from fastapi.security import OAuth2PasswordRequestForm
 from typing import Dict, Any, Optional
 import uuid
@@ -31,10 +31,13 @@ class UserRegistration(BaseModel):
     full_name: str = Field(..., min_length=2)
     email: EmailStr
     password: str = Field(..., min_length=8)
-    
+
     # Optional fields - ONLY needed when converting a prospect (from lead magnet signup)
     prospect_person_id: Optional[int] = Field(None, description="ONLY for lead magnet conversions: ID of existing prospect person to convert to client.")
     prospect_campaign_id: Optional[uuid.UUID] = Field(None, description="ONLY for lead magnet conversions: ID of existing prospect campaign to update.")
+
+class ResendVerificationRequest(BaseModel):
+    email: EmailStr
 
 @router.post("/register", status_code=status.HTTP_201_CREATED, summary="Register New User or Convert Prospect")
 async def register_user(registration_data: UserRegistration):
@@ -428,12 +431,12 @@ async def verify_email_with_token(
 @router.post("/resend-verification", status_code=status.HTTP_202_ACCEPTED, summary="Resend Email Verification")
 async def resend_verification_email(
     request: Request,
-    email: EmailStr = Form(...)
+    data: ResendVerificationRequest
 ):
     """Resend email verification link to user"""
     try:
         # Get user by email
-        user = await people_queries.get_person_by_email_from_db(email)
+        user = await people_queries.get_person_by_email_from_db(data.email)
         
         if not user:
             # Don't reveal if email exists
@@ -469,9 +472,9 @@ async def resend_verification_email(
             )
             
             if email_sent:
-                logger.info(f"Verification email resent to {email}")
+                logger.info(f"Verification email resent to {data.email}")
             else:
-                logger.error(f"Failed to resend verification email to {email}")
+                logger.error(f"Failed to resend verification email to {data.email}")
         
         # Always return success for security
         return {
