@@ -30,14 +30,19 @@ class DataMergerService:
     def _clean_initial_data(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Clean initial data to fix common validation issues."""
         cleaned_data = data.copy()
-        
+
+        # Remove None value for last_enriched_timestamp to let default factory handle it
+        if 'last_enriched_timestamp' in cleaned_data and cleaned_data['last_enriched_timestamp'] is None:
+            del cleaned_data['last_enriched_timestamp']
+            logger.debug("Removed None value for last_enriched_timestamp, will use default factory")
+
         # Fix emails being stored in URL fields
         url_fields = [
             'podcast_twitter_url', 'podcast_linkedin_url', 'podcast_instagram_url',
             'podcast_facebook_url', 'podcast_youtube_url', 'podcast_tiktok_url',
             'podcast_other_social_url', 'website', 'image_url', 'rss_feed_url'
         ]
-        
+
         for field in url_fields:
             if field in cleaned_data and cleaned_data[field]:
                 value = str(cleaned_data[field]).strip()
@@ -49,7 +54,7 @@ class DataMergerService:
                         cleaned_data['primary_email'] = value
                     # Clear the URL field
                     cleaned_data[field] = None
-        
+
         return cleaned_data
 
     def _normalize_url(self, url: Optional[str]) -> Optional[HttpUrl]:
