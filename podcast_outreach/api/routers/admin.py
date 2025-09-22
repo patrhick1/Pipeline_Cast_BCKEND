@@ -189,7 +189,7 @@ async def get_media_count(search: Optional[str] = Query(None)):
 @router.get("/sending-accounts/nylas/authorize", summary="Initiate Nylas Auth for Admin Account")
 async def admin_nylas_authorize(
     request: Request,
-    provider: str = Query("google", description="Email provider (google, microsoft, etc.)"),
+    provider: Optional[str] = Query(None, description="Email provider (google, microsoft, etc.) - optional, Nylas can auto-detect"),
     login_hint: Optional[str] = Query(None, description="Admin's email to pre-fill")
 ):
     """
@@ -225,19 +225,21 @@ async def admin_nylas_authorize(
         # But the frontend should redirect to our callback endpoint at /api/admin/oauth/nylas/callback
         redirect_uri = f"{FRONTEND_ORIGIN}/nylas/callback"
 
-        # Build OAuth URL with proper parameters for Nylas v3
+        # Build OAuth URL with proper parameters for Nylas v3 Hosted Authentication
         oauth_params = {
             "client_id": NYLAS_CLIENT_ID,
-            "provider": provider,
             "redirect_uri": redirect_uri,
             "response_type": "code",
-            "access_type": "online",
-            "state": state
+            "access_type": "offline",  # Use offline for refresh tokens
+            "state": state,
+            # IMPORTANT: With Nylas Hosted Auth, we DO specify the scopes we need
+            "scope": "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.modify"
         }
 
-        # Add Gmail-specific scopes if provider is Google
-        if provider == "google":
-            oauth_params["scope"] = "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.modify"
+        # DO NOT add provider parameter - let Nylas handle provider detection
+        # Adding provider parameter causes "integration_not_found" errors
+        # if provider and provider != "detect":
+        #     oauth_params["provider"] = provider
 
         # Add login hint if provided
         if login_hint:
@@ -280,7 +282,7 @@ async def admin_nylas_callback(request: Request, code: str = Query(...), state: 
         # Verify this is an admin flow
         if state_data.get('flow') != 'admin':
             logger.warning(f"Invalid flow type in state: {state_data.get('flow')}")
-            error_url = f"{FRONTEND_ORIGIN}/admin/dashboard?error=invalid_flow"
+            error_url = f"{FRONTEND_ORIGIN}/admin/sending-accounts?error=invalid_flow"
             return RedirectResponse(url=error_url)
 
     except Exception as e:
@@ -288,7 +290,7 @@ async def admin_nylas_callback(request: Request, code: str = Query(...), state: 
         # For backward compatibility, check session state as fallback
         session_state = request.session.pop('oauth_state', None)
         if not session_state or session_state != state:
-            error_url = f"{FRONTEND_ORIGIN}/admin/dashboard?error=invalid_state"
+            error_url = f"{FRONTEND_ORIGIN}/admin/sending-accounts?error=invalid_state"
             return RedirectResponse(url=error_url)
 
     if not NYLAS_API_KEY:
@@ -317,7 +319,7 @@ async def admin_nylas_callback(request: Request, code: str = Query(...), state: 
                 response.raise_for_status()
             except httpx.HTTPStatusError as e:
                 logger.error(f"Nylas token exchange failed: {e.response.text}")
-                error_url = f"{FRONTEND_ORIGIN}/admin/dashboard?error=token_exchange_failed"
+                error_url = f"{FRONTEND_ORIGIN}/admin/sending-accounts?error=token_exchange_failed"
                 return RedirectResponse(url=error_url)
 
         token_data = response.json()
@@ -331,7 +333,7 @@ async def admin_nylas_callback(request: Request, code: str = Query(...), state: 
         existing_account = await admin_account_queries.get_admin_sending_account_by_grant_id(grant_id)
         if existing_account:
             # Redirect back with an error message
-            error_url = f"{FRONTEND_ORIGIN}/admin/dashboard?error=account_exists"
+            error_url = f"{FRONTEND_ORIGIN}/admin/sending-accounts?error=account_exists"
             return RedirectResponse(url=error_url)
 
         # Create the new admin sending account
@@ -343,8 +345,8 @@ async def admin_nylas_callback(request: Request, code: str = Query(...), state: 
         }
         await admin_account_queries.create_admin_sending_account(account_data)
 
-        # Redirect to the admin dashboard with a success message
-        success_url = f"{FRONTEND_ORIGIN}/admin/dashboard?new_account={email_address}"
+        # Redirect to the admin sending accounts page with a success message
+        success_url = f"{FRONTEND_ORIGIN}/admin/sending-accounts?new_account={email_address}"
         return RedirectResponse(url=success_url)
 
     except HTTPException:
@@ -352,7 +354,7 @@ async def admin_nylas_callback(request: Request, code: str = Query(...), state: 
     except Exception as e:
         logger.error(f"Error in admin Nylas OAuth callback: {e}")
         # Redirect back with a generic error
-        error_url = f"{FRONTEND_ORIGIN}/admin/dashboard?error=oauth_failed"
+        error_url = f"{FRONTEND_ORIGIN}/admin/sending-accounts?error=oauth_failed"
         return RedirectResponse(url=error_url)
 
 

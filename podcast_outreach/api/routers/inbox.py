@@ -768,7 +768,7 @@ async def get_smart_replies(thread_id: str):
 
 @router.post("/nylas/connect")
 async def connect_nylas_account(
-    provider: str = Query("google", description="Email provider (google, microsoft, etc.)"),
+    provider: Optional[str] = Query(None, description="Email provider (optional - Nylas can auto-detect)"),
     login_hint: Optional[str] = Query(None, description="User's email to pre-fill"),
     state: Optional[str] = Query(None, description="CSRF/session token"),
     current_user: dict = Depends(get_current_user)
@@ -789,20 +789,22 @@ async def connect_nylas_account(
     
     redirect_uri = f"{FRONTEND_ORIGIN}/nylas/callback"
     
-    # Build OAuth URL with proper parameters
+    # Build OAuth URL with proper parameters for Nylas v3 Hosted Authentication
     oauth_params = {
         "client_id": NYLAS_CLIENT_ID,
-        "provider": provider,
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "access_type": "online",
-        "state": state
+        "access_type": "offline",  # Use offline for refresh tokens
+        "state": state,
+        # IMPORTANT: With Nylas Hosted Auth, we DO specify the scopes we need
+        "scope": "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.modify"
     }
-    
-    # Add Gmail-specific scopes if provider is Google
-    if provider == "google":
-        oauth_params["scope"] = "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.modify"
-    
+
+    # DO NOT add provider parameter - let Nylas handle provider detection
+    # Adding provider parameter causes "integration_not_found" errors
+    # if provider and provider != "detect":
+    #     oauth_params["provider"] = provider
+
     # Add login hint if provided
     if login_hint:
         oauth_params["login_hint"] = login_hint
