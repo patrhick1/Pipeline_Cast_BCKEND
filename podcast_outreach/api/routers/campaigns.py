@@ -67,6 +67,7 @@ async def create_campaign_api(
 ):
     """
     Creates a new campaign record. Admin access required.
+    Campaigns can only be created for client users, not for admin or staff.
     Also sends onboarding invitation email to the client.
     """
     campaign_dict = campaign.model_dump()
@@ -75,6 +76,14 @@ async def create_campaign_api(
         person_exists = await people_queries.get_person_by_id_from_db(campaign.person_id)
         if not person_exists:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Person with ID {campaign.person_id} does not exist.")
+
+        # Ensure campaigns can only be created for client users
+        person_role = person_exists.get("role")
+        if person_role in ["admin", "staff"]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Cannot create campaigns for {person_role} users. Campaigns can only be created for client users."
+            )
 
         created_db_campaign = await campaign_queries.create_campaign_in_db(campaign_dict)
         if not created_db_campaign:

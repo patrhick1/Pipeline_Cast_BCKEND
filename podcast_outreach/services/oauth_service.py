@@ -39,6 +39,14 @@ class OAuthService:
                 "userinfo_url": "https://www.googleapis.com/oauth2/v2/userinfo",
                 "scopes": ["openid", "email", "profile"],
                 "redirect_uri": f"{BACKEND_URL}/auth/oauth/google/callback"
+            },
+            "nylas": {
+                "client_id": os.getenv("NYLAS_CLIENT_ID"),
+                "client_secret": os.getenv("NYLAS_API_KEY"),  # Nylas uses API_KEY as client secret
+                "authorize_url": "https://api.us.nylas.com/v3/connect/auth",
+                "token_url": "https://api.us.nylas.com/v3/connect/token",
+                "scopes": ["email", "calendar", "contacts"],
+                "redirect_uri": f"{BACKEND_URL}/api/admin/sending-accounts/nylas/callback"
             }
         }
         
@@ -66,7 +74,7 @@ class OAuthService:
             return None
         return self.cipher.decrypt(encrypted_token.encode()).decode()
     
-    async def get_authorization_url(self, provider: str, person_id: Optional[int] = None, is_linking: bool = False) -> Tuple[str, str]:
+    async def get_authorization_url(self, provider: str, person_id: Optional[int] = None, is_linking: bool = False, is_admin_flow: bool = False) -> Tuple[str, str]:
         """Generate OAuth authorization URL with state parameter"""
         if provider not in self.providers:
             raise ValueError(f"Unsupported OAuth provider: {provider}")
@@ -82,7 +90,8 @@ class OAuthService:
             provider=provider,
             redirect_uri=config["redirect_uri"],
             person_id=person_id,
-            is_linking=is_linking
+            is_linking=is_linking,
+            is_admin_flow=is_admin_flow
         )
         
         # Build authorization URL
@@ -92,9 +101,11 @@ class OAuthService:
             "response_type": "code",
             "scope": " ".join(config["scopes"]),
             "state": state,
-            "access_type": "offline",  # Request refresh token
-            "prompt": "select_account"  # Always show account selection
         }
+
+        if provider == 'google':
+            params["access_type"] = "offline"
+            params["prompt"] = "select_account"
         
         auth_url = f"{config['authorize_url']}?{urlencode(params)}"
         return auth_url, state
@@ -293,21 +304,14 @@ class OAuthService:
             "role": "client",
             "oauth_provider": provider,
             "oauth_provider_id": user_info["provider_id"],
-            "oauth_email_verified": user_info["email_verified"],
-            "oauth_refresh_token": encrypted_refresh,
-            "oauth_access_token_expires": token_expires_at,
-            "last_oauth_login": datetime.utcnow(),
-            "profile_image_url": user_info.get("picture"),
-            # OAuth users are automatically email verified
-            "email_verified": True,
-            "email_verified_at": datetime.utcnow()
+            "oauth_email_verified": user_info.get("email_verified", True)
         }
-        
+
         created_person = await people_queries.create_person_in_db(person_data)
-        
+
         if not created_person:
             raise ValueError("Failed to create user account")
-        
+
         # Create OAuth connection record
         await oauth_queries.create_oauth_connection(
             person_id=created_person["person_id"],

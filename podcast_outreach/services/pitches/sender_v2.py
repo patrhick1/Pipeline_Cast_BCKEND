@@ -21,6 +21,8 @@ from podcast_outreach.database.queries import pitches as pitch_queries
 from podcast_outreach.database.queries import pitch_generations as pitch_gen_queries
 from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.database.queries import media as media_queries
+from podcast_outreach.database.queries import client_profiles as client_profile_queries
+from podcast_outreach.database.queries import admin_sending_accounts as admin_account_queries
 from podcast_outreach.services.scheduler.scheduling_utils import schedule_next_pitch_in_sequence
 
 logger = get_logger(__name__)
@@ -48,8 +50,57 @@ class PitchSenderServiceV2:
         if grant_id not in self.nylas_clients:
             self.nylas_clients[grant_id] = NylasAPIClient(grant_id=grant_id)
         return self.nylas_clients[grant_id]
+
+    async def _determine_nylas_grant_id(self,
+                                      campaign_data: Dict[str, Any],
+                                      current_user: Optional[Dict[str, Any]] = None) -> Optional[Any]:
+        """
+        Determine which Nylas grant ID to use for sending.
+
+        For admin/staff sending for paid_premium clients:
+        - Select from the admin sending accounts pool
+
+        For all other cases:
+        - Use the campaign's configured grant_id
+
+        Args:
+            campaign_data: Campaign information
+            current_user: Current user context (optional)
+
+        Returns:
+            Either a string grant_id or a dict with admin account info, or None
+        """
+        # Check if we should use an admin sending account
+        use_admin_account = False
+
+        if current_user:
+            user_role = current_user.get('role')
+
+            # Check if user is admin or staff
+            if user_role in ['admin', 'staff']:
+                # Get the client's plan type
+                person_id = campaign_data.get('person_id')
+                if person_id:
+                    client_profile = await client_profile_queries.get_client_profile_by_person_id(person_id)
+                    if client_profile and client_profile.get('plan_type') == 'paid_premium':
+                        use_admin_account = True
+                        logger.info(f"Admin/staff {current_user.get('email')} sending for premium client")
+
+        if use_admin_account:
+            # Get an available admin sending account
+            admin_account = await admin_account_queries.get_available_admin_sending_account()
+            if admin_account:
+                # Return the full account object so we can track usage
+                return admin_account
+            else:
+                logger.warning("No available admin sending accounts, falling back to campaign grant_id")
+                # Fall back to campaign's grant_id if no admin accounts available
+                return campaign_data.get('nylas_grant_id')
+
+        # Default: Use the campaign's grant_id
+        return campaign_data.get('nylas_grant_id')
     
-    async def send_pitch(self, pitch_gen_id: int) -> Dict[str, Any]:
+    async def send_pitch(self, pitch_gen_id: int, current_user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
         Send a pitch using the appropriate email provider.
         
@@ -108,7 +159,7 @@ class PitchSenderServiceV2:
             # Send using appropriate provider
             if email_provider == EmailProvider.NYLAS:
                 result = await self._send_via_nylas(
-                    pitch_gen, pitch_record, campaign_data, media_data
+                    pitch_gen, pitch_record, campaign_data, media_data, current_user
                 )
             else:
                 result = await self._send_via_instantly(
@@ -121,18 +172,29 @@ class PitchSenderServiceV2:
         
         return result
     
-    async def _send_via_nylas(self, 
+    async def _send_via_nylas(self,
                              pitch_gen: Dict[str, Any],
                              pitch_record: Dict[str, Any],
                              campaign_data: Dict[str, Any],
-                             media_data: Dict[str, Any]) -> Dict[str, Any]:
+                             media_data: Dict[str, Any],
+                             current_user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Send pitch using Nylas to all available emails."""
         result = {"success": False, "message": "", "provider": "nylas", "sent_to": [], "failed": []}
-        
-        # Get Nylas grant ID
-        grant_id = campaign_data.get('nylas_grant_id')
+        admin_account_used = None
+
+        # Determine which Nylas grant ID to use
+        grant_id = await self._determine_nylas_grant_id(
+            campaign_data, current_user
+        )
+
+        if isinstance(grant_id, dict):
+            # Admin account was selected
+            admin_account_used = grant_id
+            grant_id = admin_account_used['nylas_grant_id']
+            logger.info(f"Using admin sending account: {admin_account_used['email_address']}")
+
         if not grant_id:
-            result["message"] = "No Nylas grant ID configured for campaign"
+            result["message"] = "No Nylas grant ID available for sending"
             return result
         
         # Get recipient email - prefer pitch record's recipient_email, fallback to media contact_email
@@ -239,7 +301,7 @@ class PitchSenderServiceV2:
             # Update pitch record with tracking info and all emails used
             # Store all emails that were successfully sent to
             successful_emails = ', '.join(result["sent_to"])
-            
+
             update_data = {
                 "send_ts": datetime.now(timezone.utc),
                 "pitch_state": "sent",
@@ -251,6 +313,99 @@ class PitchSenderServiceV2:
                 "recipient_email": successful_emails  # Store all successful emails
             }
             await pitch_queries.update_pitch_in_db(pitch_record['pitch_id'], update_data)
+
+            # Record usage if admin account was used
+            if admin_account_used:
+                await admin_account_queries.record_admin_account_send(admin_account_used['id'])
+                logger.info(f"Recorded send for admin account {admin_account_used['id']}")
+
+            # --- SAVE TO EMAIL_MESSAGES TABLE ---
+            # This is crucial for inbox functionality and proper tracking
+            if message_ids and thread_id:
+                try:
+                    from podcast_outreach.database.connection import get_db_async
+                    import uuid
+
+                    async with get_db_async() as db:
+                        # First ensure thread exists in email_threads table
+                        thread_record = await db.fetch_one(
+                            "SELECT thread_id FROM email_threads WHERE nylas_thread_id = $1",
+                            thread_id
+                        )
+
+                        if not thread_record:
+                            # Create new thread
+                            all_participants = result["sent_to"] + [sender_email]
+                            insert_result = await db.fetch_one(
+                                """
+                                INSERT INTO email_threads (
+                                    nylas_thread_id, subject, participant_emails,
+                                    message_count, last_message_at, thread_status,
+                                    pitch_id, campaign_id, created_at, updated_at
+                                ) VALUES ($1, $2, $3, 1, NOW(), 'active', $4, $5, NOW(), NOW())
+                                RETURNING thread_id
+                                """,
+                                thread_id,
+                                subject,
+                                all_participants,
+                                pitch_record.get('pitch_id'),
+                                campaign_data.get('campaign_id')
+                            )
+                            internal_thread_id = insert_result["thread_id"] if insert_result else None
+                            logger.info(f"Created new email_thread {internal_thread_id} for nylas_thread_id {thread_id}")
+                        else:
+                            internal_thread_id = thread_record["thread_id"]
+                            # Update existing thread
+                            await db.execute(
+                                """
+                                UPDATE email_threads
+                                SET message_count = message_count + 1,
+                                    last_message_at = NOW(),
+                                    updated_at = NOW()
+                                WHERE thread_id = $1
+                                """,
+                                internal_thread_id
+                            )
+                            logger.info(f"Updated existing email_thread {internal_thread_id}")
+
+                        if internal_thread_id:
+                            # Save the sent message to email_messages table
+                            # This is what was missing and causing the issue!
+                            await db.execute(
+                                """
+                                INSERT INTO email_messages (
+                                    nylas_message_id, thread_id, sender_email, sender_name,
+                                    recipient_emails, cc_emails, bcc_emails, subject,
+                                    body_html, body_text, snippet, message_date, direction,
+                                    is_reply, grant_id, folder, unread, starred
+                                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(),
+                                         'outbound', $12, $13, 'sent', false, false)
+                                ON CONFLICT (nylas_message_id) DO NOTHING
+                                """,
+                                message_ids[0],  # Primary message ID
+                                internal_thread_id,
+                                sender_email,
+                                sender_name,
+                                result["sent_to"],  # recipient_emails as array
+                                [],  # cc_emails
+                                [],  # bcc_emails
+                                subject,
+                                body,  # body_html
+                                body,  # body_text (could be improved with HTML-to-text)
+                                body[:200] if body else '',  # snippet
+                                pitch_gen.get('pitch_type') != 'initial',  # is_reply
+                                grant_id  # The Nylas grant_id used
+                            )
+                            logger.info(f"Successfully saved sent message {message_ids[0]} to email_messages table")
+                        else:
+                            logger.error(f"Failed to get internal_thread_id for saving message to email_messages")
+
+                except Exception as e:
+                    # Don't fail the whole send operation if saving to email_messages fails
+                    logger.error(f"Failed to save sent message to email_messages table: {e}")
+                    # But log it prominently so it can be fixed
+                    logger.error(f"Message {message_ids[0]} was sent but not saved to database!")
+            # --- END: SAVE TO EMAIL_MESSAGES TABLE ---
 
             # --- NEW: Schedule next follow-up if this was the initial pitch ---
             if pitch_gen.get('pitch_type') == 'initial':

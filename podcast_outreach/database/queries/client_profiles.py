@@ -6,7 +6,7 @@ Handles fetching user plan information (free/paid) and related profile data.
 """
 
 import logging
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from podcast_outreach.database.connection import get_db_pool
 
 logger = logging.getLogger(__name__)
@@ -155,3 +155,41 @@ async def ensure_client_profile_exists(person_id: int) -> Optional[Dict[str, Any
     # Create a new profile with default 'free' plan
     logger.info(f"Creating new client profile for person_id {person_id}")
     return await create_client_profile(person_id, 'free')
+
+
+async def get_client_profiles_by_subscription_level(subscription_level: str) -> List[Dict[str, Any]]:
+    """
+    Get all client profiles with a specific subscription level.
+
+    Args:
+        subscription_level: The subscription level to filter by (e.g., 'paid_premium', 'paid_basic', 'free')
+
+    Returns:
+        List of dictionaries containing client profiles with the specified subscription level
+    """
+    query = """
+    SELECT
+        client_profile_id,
+        person_id,
+        plan_type,
+        weekly_match_allowance,
+        current_weekly_matches,
+        last_weekly_match_reset,
+        match_notification_enabled,
+        match_notification_threshold,
+        subscription_status,
+        subscription_ends_at,
+        created_at,
+        updated_at
+    FROM client_profiles
+    WHERE plan_type = $1
+    """
+
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            rows = await conn.fetch(query, subscription_level)
+            return [dict(row) for row in rows]
+        except Exception as e:
+            logger.exception(f"Error fetching client profiles for subscription level {subscription_level}: {e}")
+            return []

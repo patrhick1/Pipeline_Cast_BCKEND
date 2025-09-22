@@ -983,6 +983,51 @@ def create_password_reset_tokens_table(conn):
         ON password_reset_tokens(expires_at);
     """)
 
+def create_admin_sending_accounts_table(conn):
+    """Creates the admin_sending_accounts table for shared Nylas accounts."""
+    sql_statement = """
+    CREATE TABLE IF NOT EXISTS admin_sending_accounts (
+        id SERIAL PRIMARY KEY,
+        email_address VARCHAR(255) UNIQUE NOT NULL,
+        sending_name VARCHAR(255) NOT NULL,
+        nylas_grant_id VARCHAR(255) UNIQUE NOT NULL,
+        is_active BOOLEAN DEFAULT TRUE,
+        daily_send_limit INTEGER DEFAULT 25,
+        sends_today INTEGER DEFAULT 0,
+        last_used_at TIMESTAMPTZ,
+        last_reset_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        notes TEXT,
+        provider_info JSONB DEFAULT '{}'::jsonb
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_admin_sending_accounts_active
+        ON admin_sending_accounts(is_active)
+        WHERE is_active = TRUE;
+
+    CREATE INDEX IF NOT EXISTS idx_admin_sending_accounts_usage
+        ON admin_sending_accounts(sends_today, daily_send_limit, is_active)
+        WHERE is_active = TRUE;
+
+    CREATE INDEX IF NOT EXISTS idx_admin_sending_accounts_last_used
+        ON admin_sending_accounts(last_used_at)
+        WHERE is_active = TRUE;
+
+    CREATE INDEX IF NOT EXISTS idx_admin_sending_accounts_reset
+        ON admin_sending_accounts(last_reset_at);
+
+    COMMENT ON TABLE admin_sending_accounts IS 'Manages shared Nylas email accounts for admin/staff pitch sending';
+    COMMENT ON COLUMN admin_sending_accounts.email_address IS 'Email address of the shared sending account';
+    COMMENT ON COLUMN admin_sending_accounts.sending_name IS 'Display name for email signature';
+    COMMENT ON COLUMN admin_sending_accounts.nylas_grant_id IS 'Nylas API grant ID for authentication';
+    COMMENT ON COLUMN admin_sending_accounts.daily_send_limit IS 'Maximum emails this account can send per day';
+    COMMENT ON COLUMN admin_sending_accounts.sends_today IS 'Number of emails sent today (reset daily)';
+    """
+    execute_sql(conn, sql_statement)
+    print("Table ADMIN_SENDING_ACCOUNTS created/ensured.")
+    apply_timestamp_update_trigger(conn, "admin_sending_accounts")
+
 def create_subscription_history_table(conn):
     """Create subscription_history table for tracking subscription changes"""
     sql_statement = """
@@ -1456,6 +1501,8 @@ def create_all_tables():
         create_media_kits_table(conn) # ADDED: Depends on CAMPAIGNS, PEOPLE
         create_campaign_media_discoveries(conn) # WORKFLOW OPTIMIZATION: Depends on CAMPAIGNS, MEDIA
         create_password_reset_tokens_table(conn)
+        # Create admin sending accounts table
+        create_admin_sending_accounts_table(conn)
         # Create Stripe-related tables
         create_subscription_history_table(conn)
         create_price_products_table(conn)

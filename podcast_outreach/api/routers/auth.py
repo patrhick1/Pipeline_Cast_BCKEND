@@ -554,8 +554,17 @@ async def complete_onboarding(
     """
     Mark onboarding as completed for the current user.
     Called when user finishes the onboarding flow.
+    Only available for client users - admin and staff cannot use onboarding.
     """
     try:
+        # Check user role - only clients can complete onboarding
+        user_role = current_user.get("role")
+        if user_role in ["admin", "staff"]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Admin and staff users cannot use the onboarding system. Onboarding is for clients only."
+            )
+
         person_id = current_user.get("person_id")
         
         if not person_id:
@@ -692,8 +701,17 @@ async def request_onboarding(
     """
     Request an onboarding link for the current user.
     Creates a new token if none exists or if the existing one is expired.
+    Only available for client users - admin and staff cannot use onboarding.
     """
     try:
+        # Check user role - only clients can request onboarding
+        user_role = current_user.get("role")
+        if user_role in ["admin", "staff"]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Admin and staff users cannot use the onboarding system. Onboarding is for clients only."
+            )
+
         person_id = current_user.get("person_id")
         if not person_id:
             raise HTTPException(

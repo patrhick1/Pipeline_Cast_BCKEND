@@ -687,7 +687,7 @@ async def send_pitch_via_nylas(
         campaign_data['email_provider'] = 'nylas'
         
         # Send the pitch using the V2 service (which will use Nylas)
-        result = await sender_service_v2.send_pitch(pitch_gen_id=pitch_gen_id)
+        result = await sender_service_v2.send_pitch(pitch_gen_id=pitch_gen_id, current_user=user)
         
         if not result.get("success"):
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=result.get("message"))
@@ -744,7 +744,7 @@ async def send_pitch_via_instantly(
         campaign_data['email_provider'] = 'instantly'
         
         # Send the pitch using the V2 service (which will use Instantly)
-        result = await sender_service_v2.send_pitch(pitch_gen_id=pitch_gen_id)
+        result = await sender_service_v2.send_pitch(pitch_gen_id=pitch_gen_id, current_user=user)
         
         if not result.get("success"):
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=result.get("message"))
@@ -827,7 +827,7 @@ async def send_pitches_batch_nylas(
             campaign_data['email_provider'] = 'nylas'
             
             # Send the pitch using the V2 service
-            result = await sender_service_v2.send_pitch(pitch_gen_id=pitch_gen_id)
+            result = await sender_service_v2.send_pitch(pitch_gen_id=pitch_gen_id, current_user=user)
             
             if result.get("success"):
                 results["successful"].append({
@@ -914,7 +914,7 @@ async def send_pitches_batch_instantly(
             campaign_data['email_provider'] = 'instantly'
             
             # Send the pitch using the V2 service
-            result = await sender_service_v2.send_pitch(pitch_gen_id=pitch_gen_id)
+            result = await sender_service_v2.send_pitch(pitch_gen_id=pitch_gen_id, current_user=user)
             
             if result.get("success"):
                 results["successful"].append({
@@ -1010,7 +1010,7 @@ async def send_pitch_sequence(
         
         # 7. Send the initial pitch
         sender_service = PitchSenderServiceV2()
-        send_result = await sender_service.send_pitch(initial_pitch['pitch_gen_id'])
+        send_result = await sender_service.send_pitch(initial_pitch['pitch_gen_id'], current_user=user)
         
         if not send_result.get("success"):
             raise HTTPException(
@@ -1408,7 +1408,7 @@ async def generate_followup_pitch(
     user: dict = Depends(get_current_user)
 ):
     """
-    Generate a follow-up pitch for a match. 
+    Generate a follow-up pitch for a match.
     Automatically determines the next pitch type (follow_up_1, follow_up_2, etc.)
     based on existing pitches for the match.
     """
@@ -1419,27 +1419,27 @@ async def generate_followup_pitch(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="AI pitch generation is available for Premium users. Upgrade to access this feature."
         )
-    
+
     # Verify user owns the match
     if not await validate_match_ownership(match_id, user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You don't have permission to generate pitches for this match"
         )
-    
+
     try:
         # Get existing pitches for the match
         existing_pitches = await pitch_gen_queries.get_pitch_generations_by_match(match_id)
-        
+
         if not existing_pitches:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="No initial pitch found for this match. Please generate an initial pitch first."
             )
-        
+
         # Find the last pitch and determine next type
         last_pitch = max(existing_pitches, key=lambda x: x['sequence_number'])
-        
+
         # Determine next pitch type
         if last_pitch['pitch_type'] == 'initial':
             next_type = 'follow_up_1'
@@ -1449,7 +1449,7 @@ async def generate_followup_pitch(
             next_type = 'follow_up_3'
         else:
             next_type = 'custom'
-        
+
         # Generate the follow-up
         generator_service = PitchGeneratorService()
         result = await generator_service.generate_pitch_for_match(
@@ -1458,15 +1458,15 @@ async def generate_followup_pitch(
             pitch_type=next_type,
             parent_pitch_gen_id=last_pitch['pitch_gen_id']
         )
-        
+
         if result.get("status") == "failed":
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=result.get("message")
             )
-        
+
         return PitchGenerationResponse(**result)
-        
+
     except HTTPException:
         raise
     except Exception as e:
@@ -1474,4 +1474,178 @@ async def generate_followup_pitch(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to generate follow-up: {str(e)}"
+        )
+
+@router.post("/campaign/{campaign_id}/generate-followups-bulk", status_code=status.HTTP_202_ACCEPTED, summary="Bulk Generate Follow-ups for Campaign")
+async def generate_followups_bulk_for_campaign(
+    campaign_id: uuid.UUID,
+    template_id: Optional[str] = Query(None, description="Template ID to use for all follow-ups. If not provided, uses default template."),
+    pitch_type_filter: Optional[str] = Query("initial", description="Generate follow-ups for pitches of this type (e.g., 'initial' to generate follow_up_1)"),
+    limit: int = Query(50, ge=1, le=100, description="Maximum number of follow-ups to generate"),
+    user: dict = Depends(get_current_user)
+):
+    """
+    Bulk generate follow-up pitches for all AI-generated initial pitches in a campaign that are awaiting review.
+
+    This endpoint:
+    1. Finds all AI-generated pitches of the specified type (default: initial) in the campaign
+    2. Checks which ones don't have follow-ups yet
+    3. Generates the appropriate follow-up for each (e.g., follow_up_1 for initial pitches)
+    4. Returns a summary of successful and failed generations
+
+    Available to paid users and admin/staff only.
+    """
+    # Check if user has access to AI pitch generation
+    has_ai_access = await check_pitch_generation_access(user)
+    if not has_ai_access:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="AI pitch generation is available for Premium users. Upgrade to access this feature."
+        )
+
+    # Verify campaign ownership
+    if not await validate_campaign_ownership(campaign_id, user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have permission to generate pitches for this campaign"
+        )
+
+    try:
+        # Get all matches with approved status in this campaign
+        matches = await match_queries.get_all_match_suggestions_enriched(
+            campaign_id=campaign_id,
+            status="client_approved"
+        )
+
+        if not matches:
+            return {
+                "status": "completed",
+                "message": "No approved matches found in this campaign",
+                "results": {"successful": [], "failed": [], "skipped": []}
+            }
+
+        generator_service = PitchGeneratorService()
+        results = {"successful": [], "failed": [], "skipped": []}
+        generated_count = 0
+
+        for match in matches:
+            # Stop if we've reached the limit
+            if generated_count >= limit:
+                break
+
+            match_id = match.get('match_id')
+
+            try:
+                # Get existing pitches for this match
+                existing_pitches = await pitch_gen_queries.get_pitch_generations_by_match(match_id)
+
+                if not existing_pitches:
+                    results["skipped"].append({
+                        "match_id": match_id,
+                        "reason": "No initial pitch found"
+                    })
+                    continue
+
+                # Check if the match has pitches of the specified type
+                pitches_of_type = [p for p in existing_pitches if p.get('pitch_type') == pitch_type_filter]
+
+                if not pitches_of_type:
+                    results["skipped"].append({
+                        "match_id": match_id,
+                        "reason": f"No {pitch_type_filter} pitch found"
+                    })
+                    continue
+
+                # Get the most recent pitch of the specified type
+                last_pitch_of_type = max(pitches_of_type, key=lambda x: x.get('sequence_number', 0))
+
+                # Determine the next pitch type
+                next_pitch_type = None
+                if pitch_type_filter == 'initial':
+                    next_pitch_type = 'follow_up_1'
+                elif pitch_type_filter == 'follow_up_1':
+                    next_pitch_type = 'follow_up_2'
+                elif pitch_type_filter == 'follow_up_2':
+                    next_pitch_type = 'follow_up_3'
+                elif pitch_type_filter == 'follow_up_3':
+                    next_pitch_type = 'follow_up_breakup'
+
+                if not next_pitch_type:
+                    results["skipped"].append({
+                        "match_id": match_id,
+                        "reason": f"No follow-up type defined for {pitch_type_filter}"
+                    })
+                    continue
+
+                # Check if this follow-up already exists
+                existing_followup = [p for p in existing_pitches if p.get('pitch_type') == next_pitch_type]
+                if existing_followup:
+                    results["skipped"].append({
+                        "match_id": match_id,
+                        "reason": f"{next_pitch_type} already exists"
+                    })
+                    continue
+
+                # Only generate if the parent pitch is AI-generated (not manual)
+                if last_pitch_of_type.get('ai_model_used') == 'manual':
+                    results["skipped"].append({
+                        "match_id": match_id,
+                        "reason": f"Parent {pitch_type_filter} pitch is manual, not AI-generated"
+                    })
+                    continue
+
+                # Check if the parent pitch is approved/ready
+                if not last_pitch_of_type.get('send_ready_bool'):
+                    results["skipped"].append({
+                        "match_id": match_id,
+                        "reason": f"Parent {pitch_type_filter} pitch not approved yet"
+                    })
+                    continue
+
+                # Generate the follow-up
+                result = await generator_service.generate_pitch_for_match(
+                    match_id=match_id,
+                    pitch_template_id=template_id,  # Use provided template or None for default
+                    pitch_type=next_pitch_type,
+                    parent_pitch_gen_id=last_pitch_of_type['pitch_gen_id'],
+                    follow_up_delay_days=7  # Default delay
+                )
+
+                if result.get("status") == "success":
+                    results["successful"].append({
+                        "match_id": match_id,
+                        "pitch_gen_id": result.get("pitch_gen_id"),
+                        "pitch_type": next_pitch_type,
+                        "parent_pitch_id": last_pitch_of_type['pitch_gen_id']
+                    })
+                    generated_count += 1
+                else:
+                    results["failed"].append({
+                        "match_id": match_id,
+                        "error": result.get("message", "Unknown error")
+                    })
+
+            except Exception as e:
+                logger.error(f"Error generating follow-up for match {match_id}: {e}")
+                results["failed"].append({
+                    "match_id": match_id,
+                    "error": str(e)
+                })
+
+        return {
+            "status": "completed",
+            "message": f"Bulk follow-up generation completed. Generated: {len(results['successful'])}, Failed: {len(results['failed'])}, Skipped: {len(results['skipped'])}",
+            "campaign_id": str(campaign_id),
+            "pitch_type_processed": pitch_type_filter,
+            "next_pitch_type_generated": next_pitch_type if 'next_pitch_type' in locals() else None,
+            "results": results
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error in bulk follow-up generation for campaign {campaign_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to generate follow-ups: {str(e)}"
         )

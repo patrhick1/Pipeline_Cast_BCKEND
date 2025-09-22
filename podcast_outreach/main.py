@@ -59,7 +59,7 @@ from podcast_outreach.api.routers import oauth
 from podcast_outreach.api.routers import nylas_webhooks, inbox, drafts, metrics
 from podcast_outreach.api.routers import discovery as discovery_router, health
 # Add admin router
-from podcast_outreach.api.routers import admin
+from podcast_outreach.api.routers import admin, admin_inbox
 
 setup_logging()
 logger = get_logger(__name__)
@@ -296,6 +296,8 @@ app.include_router(drafts.router)
 app.include_router(metrics.router)
 app.include_router(discovery_router.router)
 app.include_router(admin.router)
+app.include_router(admin.callback_router)  # OAuth callbacks don't need authentication
+app.include_router(admin_inbox.router)  # Admin inbox for managing shared account emails
 
 
 @app.get("/login")

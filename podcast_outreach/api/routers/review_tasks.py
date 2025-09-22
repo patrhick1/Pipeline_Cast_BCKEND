@@ -156,8 +156,52 @@ async def get_enhanced_review_tasks(
                 # Return empty list if they're trying to access a campaign they don't own
                 return []
         
+        # For admin/staff users, filter to only show tasks from paid_premium client profiles
+        if current_user.get("role") in ["admin", "staff"] and task_type == "match_suggestion":
+            # Get all paid_premium client profiles
+            from podcast_outreach.database.queries import client_profiles as client_profile_queries
+
+            paid_premium_profiles = await client_profile_queries.get_client_profiles_by_subscription_level("paid_premium")
+            paid_premium_person_ids = [profile["person_id"] for profile in paid_premium_profiles if profile.get("person_id")]
+
+            # Get campaigns for these paid_premium clients
+            paid_premium_campaign_ids = []
+            for person_id in paid_premium_person_ids:
+                person_campaigns = await campaign_queries.get_campaigns_by_person_id(person_id)
+                paid_premium_campaign_ids.extend([str(c["campaign_id"]) for c in person_campaigns])
+
+            # If a specific campaign_id is provided, check if it belongs to a paid_premium client
+            if campaign_id:
+                if campaign_id not in paid_premium_campaign_ids:
+                    # Return empty list if the campaign doesn't belong to a paid_premium client
+                    return []
+
+            # Fetch tasks only from paid_premium campaigns
+            all_tasks = []
+            for camp_id in paid_premium_campaign_ids:
+                camp_tasks, camp_total = await review_task_queries.get_all_review_tasks_paginated(
+                    task_type=task_type,
+                    status=status,
+                    page=1,
+                    size=99999,  # Very high limit to get all tasks
+                    campaign_id=camp_id
+                )
+                all_tasks.extend(camp_tasks)
+
+            # Sort by vetting_score (highest first), then by match_score, then by creation date
+            all_tasks.sort(
+                key=lambda x: (
+                    x.get('vetting_score', 0) or 0,  # Primary sort by vetting_score
+                    x.get('match_score', 0) or 0,    # Secondary sort by match_score
+                    x.get('created_at', '')          # Tertiary sort by creation date
+                ),
+                reverse=True
+            )
+
+            tasks = all_tasks
+
         # Get ALL tasks without pagination (database already sorts by vetting_score DESC)
-        if client_campaign_ids and not campaign_id:
+        elif client_campaign_ids and not campaign_id:
             # Fetch ALL tasks for all client's campaigns
             all_tasks = []
             for camp_id in client_campaign_ids:
@@ -169,17 +213,17 @@ async def get_enhanced_review_tasks(
                     campaign_id=camp_id
                 )
                 all_tasks.extend(camp_tasks)
-            
+
             # Sort by vetting_score (highest first), then by match_score, then by creation date
             all_tasks.sort(
                 key=lambda x: (
                     x.get('vetting_score', 0) or 0,  # Primary sort by vetting_score
                     x.get('match_score', 0) or 0,    # Secondary sort by match_score
                     x.get('created_at', '')          # Tertiary sort by creation date
-                ), 
+                ),
                 reverse=True
             )
-            
+
             tasks = all_tasks
         else:
             # Standard query for non-clients or when campaign_id is specified
