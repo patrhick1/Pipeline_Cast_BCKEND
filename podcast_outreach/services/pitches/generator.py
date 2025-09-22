@@ -51,9 +51,9 @@ class PitchGeneratorService:
         # Google Docs service no longer needed - content now stored directly in database
         # self.google_docs_service = google_docs_integration.GoogleDocsService()
  
-        # Using Gemini 2.5 Flash for maximum cost savings (98% cheaper than Claude 3.5 Sonnet)
-        # Gemini 2.5 Flash: $0.30/$2.50 per 1M tokens vs Claude: $3/$15 per 1M tokens
-        self.model_name = "gemini-2.5-flash"  # Changed from gpt-5-mini-2025-08-07
+        # Using Claude 3.5 Sonnet for high-quality pitch generation
+        # Claude 3.5 Sonnet provides superior writing quality and context understanding
+        self.model_name = "claude-3-5-sonnet-20241022"  # Latest Claude 3.5 Sonnet model
         self.llm = self._get_llm_client(self.model_name)
  
         self.anthropic_client = None
@@ -410,7 +410,7 @@ class PitchGeneratorService:
         generated_email_body = None
         generated_subject_line = None
 
-        if "gemini" in self.model_name.lower():
+        if "claude" in self.model_name.lower() or "gemini" in self.model_name.lower():
             system_message = """You are an expert podcast pitch writer. Generate a compelling, personalized pitch email based on the template and information provided. 
             
             IMPORTANT: Return ONLY the email body text, without any JSON formatting, field names, or metadata. The email should be ready to send as-is."""
@@ -505,7 +505,7 @@ class PitchGeneratorService:
                 "ai_summary": (episode_data.get('ai_episode_summary') or '')[:500]
             }
             # Use appropriate method for subject line generation based on model
-            if "gemini" in self.model_name.lower():
+            if "claude" in self.model_name.lower() or "gemini" in self.model_name.lower():
                 # Convert template for Gemini compatibility
                 subject_line_template_content = self._convert_template_format(db_subject_template['prompt_body'])
                 
@@ -526,8 +526,8 @@ class PitchGeneratorService:
                     total_token_usage["input_tokens"] += prompt_tokens
                     total_token_usage["output_tokens"] += completion_tokens
                 except Exception as e:
-                    self.logger.error(f"Error generating subject line with Gemini: {str(e)}")
-                    generated_subject_line = f"Podcast Guest Opportunity - {client_data.get('name', 'Your Expertise')}"
+                    logger.error(f"Error generating subject line: {str(e)}")
+                    generated_subject_line = f"Podcast Guest Opportunity - {campaign_data.get('campaign_name', 'Your Expertise')}"
                     prompt_tokens = 0
                     completion_tokens = 0
             else:
