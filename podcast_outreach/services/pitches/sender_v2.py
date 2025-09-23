@@ -136,7 +136,22 @@ class PitchSenderServiceV2:
                 return result
             
             # Determine email provider
-            email_provider = EmailProvider(campaign_data.get('email_provider', 'instantly'))
+            # For admin/staff users sending for premium clients, always use Nylas
+            if current_user and current_user.get('role') in ['admin', 'staff']:
+                person_id = campaign_data.get('person_id')
+                if person_id:
+                    client_profile = await client_profile_queries.get_client_profile_by_person_id(person_id)
+                    if client_profile and client_profile.get('plan_type') == 'paid_premium':
+                        # Override to use Nylas for admin sending
+                        email_provider = EmailProvider.NYLAS
+                        logger.info(f"Overriding email provider to Nylas for admin sending to premium client")
+                    else:
+                        email_provider = EmailProvider(campaign_data.get('email_provider', 'instantly'))
+                else:
+                    email_provider = EmailProvider(campaign_data.get('email_provider', 'instantly'))
+            else:
+                email_provider = EmailProvider(campaign_data.get('email_provider', 'instantly'))
+
             result["provider"] = email_provider.value
             
             # Get or create pitch record
