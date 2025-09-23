@@ -87,14 +87,15 @@ async def update_client_plan_type(person_id: int, plan_type: str) -> bool:
             return False
 
 
-async def create_client_profile(person_id: int, plan_type: str = 'free') -> Optional[Dict[str, Any]]:
+async def create_client_profile(person_id: int, plan_type: str = 'free', match_notification_enabled: bool = True) -> Optional[Dict[str, Any]]:
     """
     Create a new client profile if one doesn't exist.
-    
+
     Args:
         person_id: The ID of the person to create profile for
         plan_type: The initial plan type (default: 'free')
-        
+        match_notification_enabled: Whether to enable match notifications (default: True)
+
     Returns:
         Dictionary containing the created client profile, or None if creation failed
     """
@@ -105,17 +106,19 @@ async def create_client_profile(person_id: int, plan_type: str = 'free') -> Opti
         weekly_match_allowance,
         current_weekly_matches,
         last_weekly_match_reset,
+        match_notification_enabled,
         created_at,
         updated_at
     ) VALUES (
         $1, $2::VARCHAR(50),
-        CASE 
+        CASE
             WHEN $2::VARCHAR(50) = 'paid_premium' THEN 500
             WHEN $2::VARCHAR(50) = 'paid_basic' THEN 200
-            ELSE 50 
+            ELSE 50
         END,  -- Set allowance based on plan
         0,
         CURRENT_TIMESTAMP,
+        $3,
         CURRENT_TIMESTAMP,
         CURRENT_TIMESTAMP
     )
@@ -127,7 +130,7 @@ async def create_client_profile(person_id: int, plan_type: str = 'free') -> Opti
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         try:
-            row = await conn.fetchrow(query, person_id, plan_type)
+            row = await conn.fetchrow(query, person_id, plan_type, match_notification_enabled)
             if row:
                 return dict(row)
             return None

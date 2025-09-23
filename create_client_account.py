@@ -190,8 +190,13 @@ async def ensure_client_profile(person_id, selected_plan):
                 return await client_profile_queries.get_client_profile_by_person_id(person_id)
             return existing_profile
         else:
-            # Create new profile - the function handles all the defaults
-            new_profile = await client_profile_queries.create_client_profile(person_id, selected_plan['type'])
+            # Create new profile with notifications disabled for manually created accounts
+            # This prevents sending notifications to clients before they're properly onboarded
+            new_profile = await client_profile_queries.create_client_profile(
+                person_id,
+                selected_plan['type'],
+                match_notification_enabled=False  # Disable notifications for manually created accounts
+            )
             return new_profile
 
     except Exception as e:

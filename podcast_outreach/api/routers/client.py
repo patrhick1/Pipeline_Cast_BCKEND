@@ -54,12 +54,12 @@ async def get_client_discovery_status(current_user: dict = Depends(get_current_u
     person_id = current_user["person_id"]
     profile = await client_profile_queries.reset_discovery_counts_if_needed(person_id) # Resets counts if day/week changed
     if not profile:
-        default_weekly = _get_plan_limits('free')
-        profile_data_to_create = {
-            "plan_type": "free",
-            "weekly_discovery_allowance": default_weekly,
-        }
-        profile = await client_profile_queries.create_client_profile(person_id, profile_data_to_create)
+        # This endpoint is called by already authenticated clients, enable notifications by default
+        profile = await client_profile_queries.create_client_profile(
+            person_id,
+            plan_type="free",
+            match_notification_enabled=True  # Enable for authenticated clients
+        )
         if not profile:
              raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Could not retrieve or create client profile.")
 

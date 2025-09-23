@@ -334,11 +334,12 @@ class OAuthService:
         created_campaign = await campaign_queries.create_campaign_in_db(campaign_data)
         
         # Create client profile
-        profile_data = {
-            "plan_type": "free",
-            "weekly_discovery_allowance": FREE_PLAN_WEEKLY_DISCOVERY_LIMIT,
-        }
-        await client_profile_queries.create_client_profile(created_person["person_id"], profile_data)
+        # OAuth signups get notifications enabled by default (they're self-registering)
+        await client_profile_queries.create_client_profile(
+            created_person["person_id"],
+            plan_type="free",
+            match_notification_enabled=True  # Enable for OAuth/self-registered users
+        )
         
         # Send onboarding invitation email for OAuth users (they skip email verification but still need onboarding)
         try:

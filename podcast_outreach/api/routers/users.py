@@ -472,9 +472,14 @@ async def admin_create_client_profile(
     if existing_profile:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Client profile already exists for this person.")
 
-    # Use profile_data_in directly as it should match the structure needed by create_client_profile
-    # The query function will handle default allowances based on plan_type.
-    created_profile = await client_profile_queries.create_client_profile(person_id, profile_data_in.model_dump())
+    # Extract plan_type from profile data and create profile
+    # When admin creates a client profile, disable notifications by default
+    plan_type = profile_data_in.model_dump().get('plan_type', 'free')
+    created_profile = await client_profile_queries.create_client_profile(
+        person_id,
+        plan_type,
+        match_notification_enabled=False  # Disable notifications for admin-created profiles
+    )
     if not created_profile:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to create client profile.")
     return client_profile_schemas.ClientProfileInDB(**created_profile)

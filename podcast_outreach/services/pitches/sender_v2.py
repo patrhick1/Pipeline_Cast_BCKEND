@@ -181,6 +181,8 @@ class PitchSenderServiceV2:
         """Send pitch using Nylas to all available emails."""
         result = {"success": False, "message": "", "provider": "nylas", "sent_to": [], "failed": []}
         admin_account_used = None
+        sender_email = None  # Initialize sender_email
+        sender_name = None   # Initialize sender_name
 
         # Determine which Nylas grant ID to use
         grant_id = await self._determine_nylas_grant_id(
@@ -191,7 +193,39 @@ class PitchSenderServiceV2:
             # Admin account was selected
             admin_account_used = grant_id
             grant_id = admin_account_used['nylas_grant_id']
-            logger.info(f"Using admin sending account: {admin_account_used['email_address']}")
+            sender_email = admin_account_used['email_address']  # Set sender_email from admin account
+            sender_name = admin_account_used.get('sending_name', admin_account_used['email_address'])  # Set sender_name
+            logger.info(f"Using admin sending account: {sender_email}")
+        else:
+            # Using campaign's own Nylas grant
+            # Try to get email from campaign_email_accounts table or use a default
+            try:
+                from podcast_outreach.database.connection import get_db_async
+                async with get_db_async() as db:
+                    # Try to get email from campaign_email_accounts
+                    email_account = await db.fetch_one(
+                        """
+                        SELECT email_address, display_name
+                        FROM campaign_email_accounts
+                        WHERE campaign_id = $1 AND nylas_grant_id = $2
+                        LIMIT 1
+                        """,
+                        campaign_data.get('campaign_id'),
+                        grant_id
+                    )
+                    if email_account:
+                        sender_email = email_account['email_address']
+                        sender_name = email_account.get('display_name', email_account['email_address'])
+                        logger.info(f"Using campaign email account: {sender_email}")
+                    else:
+                        # Fallback - use campaign name or a default
+                        sender_email = campaign_data.get('campaign_email') or f"noreply@{campaign_data.get('campaign_id', 'system')}.podcastguestlaunch.com"
+                        sender_name = campaign_data.get('campaign_name', 'Podcast Guest Launch')
+                        logger.warning(f"No campaign email found, using fallback: {sender_email}")
+            except Exception as e:
+                logger.warning(f"Error getting campaign email: {e}, using fallback")
+                sender_email = f"noreply@{campaign_data.get('campaign_id', 'system')}.podcastguestlaunch.com"
+                sender_name = campaign_data.get('campaign_name', 'Podcast Guest Launch')
 
         if not grant_id:
             result["message"] = "No Nylas grant ID available for sending"
