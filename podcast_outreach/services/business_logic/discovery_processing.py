@@ -464,49 +464,24 @@ def cosine_similarity(vec1: np.ndarray, vec2: np.ndarray) -> float:
         return 0.0
 
 async def _find_best_matching_episode(
-    campaign_id: uuid.UUID, 
+    campaign_id: uuid.UUID,
     media_id: int
 ) -> Optional[int]:
-    """Find the best matching episode for a campaign and media pair."""
+    """Find the best matching episode for a campaign and media pair using chunked embeddings."""
     try:
-        # Get campaign embedding
-        campaign = await campaign_queries.get_campaign_by_id(campaign_id)
-        if not campaign or not campaign.get('embedding'):
-            logger.warning(f"Campaign {campaign_id} has no embedding")
-            return None
-        
-        campaign_embedding = parse_embedding(campaign['embedding'])
-        if campaign_embedding is None:
-            logger.warning(f"Could not parse campaign embedding for {campaign_id}")
-            return None
-        
-        # Get episodes with embeddings for this media
-        episodes = await episode_queries.get_episodes_for_media_with_embeddings(media_id, limit=20)
-        
-        if not episodes:
-            logger.info(f"No episodes with embeddings found for media {media_id}")
-            return None
-        
-        # Find best match
-        best_episode_id = None
-        best_similarity = -1.0
-        
-        for episode in episodes:
-            episode_embedding_raw = episode.get('embedding')
-            if episode_embedding_raw is not None:
-                episode_embedding = parse_embedding(episode_embedding_raw)
-                if episode_embedding is not None:
-                    similarity = cosine_similarity(campaign_embedding, episode_embedding)
-                    
-                    if similarity > best_similarity:
-                        best_similarity = similarity
-                        best_episode_id = episode['episode_id']
-        
-        if best_episode_id and best_similarity > 0:
-            logger.info(f"Found best episode {best_episode_id} for campaign {campaign_id} and media {media_id} with similarity {best_similarity:.3f}")
-        
+        # Use the new EpisodeMatcher that supports chunked embeddings
+        from podcast_outreach.services.matches.episode_matcher import EpisodeMatcher
+
+        matcher = EpisodeMatcher()
+        best_episode_id = await matcher.find_best_matching_episode(str(campaign_id), media_id)
+
+        if best_episode_id:
+            logger.info(f"Found best episode {best_episode_id} for campaign {campaign_id} and media {media_id} using chunked embeddings")
+        else:
+            logger.info(f"No matching episode found for campaign {campaign_id} and media {media_id}")
+
         return best_episode_id
-        
+
     except Exception as e:
         logger.error(f"Error finding best episode: {e}", exc_info=True)
         return None

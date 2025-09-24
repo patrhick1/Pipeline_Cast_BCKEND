@@ -99,8 +99,8 @@ class MediaTranscriber:
 
     def _setup_gemini_api(self):
         genai.configure(api_key=self._api_key)
-        self._model = genai.GenerativeModel('gemini-2.5-flash')
-        logger.info("Gemini API configured for MediaTranscriber.")
+        self._model = genai.GenerativeModel('gemini-2.0-flash')
+        logger.info("Gemini 2.0 Flash configured for MediaTranscriber.")
 
     async def download_audio(self, url: str, episode_id: Optional[int] = None) -> Optional[Tuple[str, bool]]:
         """Download audio file from URL using a fallback approach.
@@ -586,14 +586,16 @@ class MediaTranscriber:
         """Generate a comprehensive AI summary optimized for semantic matching and embeddings."""
         logger.info("Generating comprehensive episode summary (%d chars transcript)", len(transcript))
 
-        # --- START SOLUTION ---
-        # Truncate the transcript to prevent exceeding token limits for summarization.
-        # 30,000 characters is a safe limit that preserves context for a good summary.
-        MAX_CHARS_FOR_SUMMARY = 40000 
+        # --- UPDATED FOR GEMINI 2.0 FLASH ---
+        # Gemini 2.0 Flash supports 1M tokens (~4M characters)
+        # We'll use a conservative 800k char limit to leave room for prompt and response
+        MAX_CHARS_FOR_SUMMARY = 800000  # ~200k tokens, well within Gemini's 1M token limit
         if len(transcript) > MAX_CHARS_FOR_SUMMARY:
-            logger.warning(f"Transcript too long for summarization ({len(transcript)} chars). Truncating to {MAX_CHARS_FOR_SUMMARY}.")
+            logger.warning(f"Transcript exceeds maximum length ({len(transcript)} chars). Truncating to {MAX_CHARS_FOR_SUMMARY}.")
             transcript = transcript[:MAX_CHARS_FOR_SUMMARY] + "..."
-        # --- END SOLUTION ---
+        else:
+            logger.info(f"Processing full transcript ({len(transcript)} chars) - within Gemini 2.0 Flash limits")
+        # --- END UPDATED ---
         
         # Enhanced prompt for better semantic understanding
         prompt = f"""You are an expert podcast content analyst. Create a comprehensive summary that will be used for guest matching and semantic search.

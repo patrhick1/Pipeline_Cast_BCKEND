@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 from typing import Optional
 import json
 
-from podcast_outreach.services.pitches.sender import PitchSenderService
 from podcast_outreach.services.email.monitor import NylasEmailMonitor
 from podcast_outreach.services.events.processor import event_processor
 from podcast_outreach.services.inbox.booking_assistant import BookingAssistantService, map_classification

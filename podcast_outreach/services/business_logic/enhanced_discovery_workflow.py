@@ -304,7 +304,23 @@ class EnhancedDiscoveryWorkflow:
 
                 if transcription_results['completed'] > 0:
                     result["steps_completed"].append("transcription_completed")
-            
+
+            # Step 2.5: Process existing transcripts that lack AI summaries and embeddings
+            # This handles episodes that were imported with transcripts but never processed
+            try:
+                process_results = await self._process_existing_transcripts(media_id)
+                if process_results['processed'] > 0:
+                    result["improvements"].append({
+                        "type": "existing_transcript_processing",
+                        "episodes_processed": process_results['processed'],
+                        "episodes_failed": process_results['failed']
+                    })
+                    result["steps_completed"].append("existing_transcripts_processed")
+                    logger.info(f"Processed {process_results['processed']} existing transcripts for media {media_id}")
+            except Exception as e:
+                logger.error(f"Error processing existing transcripts for media {media_id}: {e}")
+                result["errors"].append(f"Failed to process existing transcripts: {str(e)}")
+
             # Step 3: Generate AI description for podcast
             media_data = await media_queries.get_media_by_id_from_db(media_id)
             if media_data and not media_data.get('ai_description'):
@@ -367,6 +383,141 @@ class EnhancedDiscoveryWorkflow:
             logger.error(f"Error verifying host names for media {media_id}: {e}")
             return None
     
+    async def _process_existing_transcripts(self, media_id: int) -> Dict[str, Any]:
+        """
+        Process episodes that have transcripts but lack AI summaries and embeddings.
+        This handles episodes imported with transcripts that never went through the transcriber.
+
+        Returns:
+            Dict with processing statistics
+        """
+        results = {
+            "processed": 0,
+            "failed": 0,
+            "total": 0
+        }
+
+        try:
+            # Get episodes with transcripts but no AI summaries or embeddings
+            episodes = await episode_queries.get_episodes_for_media_with_content(media_id, limit=10)
+
+            if not episodes:
+                logger.info(f"No episodes found for media {media_id}")
+                return results
+
+            # Filter for episodes that have transcripts but lack AI summaries or embeddings
+            episodes_to_process = []
+            for episode in episodes:
+                has_transcript = bool(episode.get('transcript'))
+                has_ai_summary = bool(episode.get('ai_episode_summary'))
+                has_embedding = bool(episode.get('embedding')) and len(episode.get('embedding', [])) > 0
+
+                if has_transcript and (not has_ai_summary or not has_embedding):
+                    episodes_to_process.append(episode)
+
+            results["total"] = len(episodes_to_process)
+
+            if not episodes_to_process:
+                logger.info(f"All episodes for media {media_id} already have AI summaries and embeddings")
+                return results
+
+            logger.info(f"Found {len(episodes_to_process)} episodes with transcripts lacking AI summaries/embeddings for media {media_id}")
+
+            # Process each episode
+            for episode in episodes_to_process:
+                episode_id = episode['episode_id']
+                title = episode.get('title', 'Untitled Episode')
+
+                try:
+                    logger.info(f"Processing episode {episode_id}: {title[:50]}...")
+
+                    transcript = episode.get('transcript', '')
+                    ai_summary = episode.get('ai_episode_summary')
+                    embedding = episode.get('embedding')
+
+                    # Generate AI summary if missing
+                    if not ai_summary and transcript:
+                        logger.info(f"Generating AI summary for episode {episode_id}")
+
+                        # Get media data for podcast name
+                        media_data = await media_queries.get_media_by_id_from_db(media_id)
+                        podcast_name = media_data.get('name', '') if media_data else ''
+
+                        ai_summary = await self.media_transcriber.summarize_transcript(
+                            transcript=transcript,
+                            episode_title=title,
+                            podcast_name=podcast_name,
+                            episode_summary=episode.get('episode_summary', '')
+                        )
+
+                    # Update with AI summary first if needed
+                    if ai_summary and not episode.get('ai_episode_summary'):
+                        await episode_queries.update_episode_by_dict(episode_id, {
+                            'ai_episode_summary': ai_summary
+                        })
+                        logger.info(f"Added AI summary for episode {episode_id}")
+
+                    # Generate chunked embeddings if missing
+                    if not embedding or len(embedding) == 0:
+                        if ai_summary:  # Only create embedding if we have AI summary
+                            logger.info(f"Generating chunked embeddings for episode {episode_id}")
+
+                            from podcast_outreach.services.embeddings.chunked_embedder import get_chunked_embedder
+                            chunked_embedder = get_chunked_embedder()
+
+                            embedding_result = await chunked_embedder.create_episode_embeddings(
+                                episode_id=episode_id,
+                                force_recreate=False
+                            )
+
+                            if embedding_result['success']:
+                                logger.info(f"Created {embedding_result['chunks_created']} embedding chunks for episode {episode_id}")
+                                results["processed"] += 1
+                            else:
+                                # Try single embedding as fallback
+                                logger.warning(f"Chunked embedding failed, trying single embedding for episode {episode_id}")
+                                embedding_text = f"Title: {title}\nSummary: {ai_summary}"
+
+                                # Import OpenAI service for embedding generation
+                                from podcast_outreach.services.ai.openai_client import OpenAIService
+                                openai_service = OpenAIService()
+
+                                embedding = await openai_service.get_embedding(
+                                    text=embedding_text,
+                                    workflow="episode_embedding",
+                                    related_ids={"episode_id": episode_id}
+                                )
+
+                                if embedding:
+                                    await episode_queries.update_episode_by_dict(episode_id, {
+                                        'embedding': embedding
+                                    })
+                                    logger.info(f"Added single embedding for episode {episode_id}")
+                                    results["processed"] += 1
+                                else:
+                                    logger.error(f"Failed to generate any embedding for episode {episode_id}")
+                                    results["failed"] += 1
+                    else:
+                        logger.info(f"Episode {episode_id} already has embeddings")
+                        if ai_summary and not episode.get('ai_episode_summary'):
+                            results["processed"] += 1  # Count as processed if we added AI summary
+
+                except Exception as e:
+                    logger.error(f"Error processing episode {episode_id}: {e}")
+                    results["failed"] += 1
+                    continue
+
+                # Small delay to avoid overwhelming APIs
+                await asyncio.sleep(0.2)
+
+            logger.info(f"Completed processing existing transcripts for media {media_id}: "
+                       f"{results['processed']} processed, {results['failed']} failed")
+
+        except Exception as e:
+            logger.error(f"Error in _process_existing_transcripts for media {media_id}: {e}")
+
+        return results
+
     async def _generate_podcast_ai_description(self, media_id: int) -> Optional[str]:
         """
         Generate AI description using episode summaries and podcast description.

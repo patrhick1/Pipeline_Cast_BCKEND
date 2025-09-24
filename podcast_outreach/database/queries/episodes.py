@@ -487,6 +487,68 @@ async def update_episode_analysis_data(
             logger.exception(f"Error updating episode analysis data for episode {episode_id}: {e}")
             return None
 
+async def update_episode_by_dict(episode_id: int, update_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    Updates an episode with data from a dictionary.
+
+    Args:
+        episode_id: The ID of the episode to update
+        update_data: Dictionary containing column names and values to update
+
+    Returns:
+        Updated episode data or None if update failed
+    """
+    if not update_data:
+        return None
+
+    # Build the SET clause dynamically
+    set_clauses = []
+    values = []
+    idx = 1
+
+    for key, value in update_data.items():
+        # Handle embedding field specially - convert to PostgreSQL vector format
+        if key == 'embedding':
+            if isinstance(value, (list, tuple)):
+                # Convert list/tuple to vector string format [val1,val2,...]
+                embedding_str = '[' + ','.join(map(str, value)) + ']'
+                set_clauses.append(f"{key} = ${idx}::vector")
+                values.append(embedding_str)
+            elif value is not None:
+                # If it's already formatted or another type, pass it through
+                set_clauses.append(f"{key} = ${idx}::vector")
+                values.append(value)
+            else:
+                # Skip None values
+                continue
+        else:
+            set_clauses.append(f"{key} = ${idx}")
+            values.append(value)
+        idx += 1
+
+    # Always update the updated_at timestamp using SQL function
+    set_clauses.append("updated_at = NOW()")
+
+    # Add episode_id for WHERE clause
+    values.append(episode_id)
+
+    query = f"""
+        UPDATE episodes
+        SET {', '.join(set_clauses)}
+        WHERE episode_id = ${idx}
+        RETURNING *
+    """
+
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            # Execute raw query since we're building it dynamically
+            row = await conn.fetchrow(query, *values)
+            return dict(row) if row else None
+        except Exception as e:
+            logger.exception(f"Error updating episode {episode_id} with dict: {e}")
+            return None
+
 async def fetch_episodes_for_embedding_generation(limit: int = 20, pool: Optional[Any] = None) -> List[Dict[str, Any]]:
     """
     Return episodes that have content but are missing embeddings.

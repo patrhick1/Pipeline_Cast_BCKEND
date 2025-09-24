@@ -399,7 +399,7 @@ def create_episodes_table(conn):
         guest_contacts JSONB DEFAULT '[]'::jsonb,
         guest_enrichment_attempts INTEGER DEFAULT 0,
         guest_enrichment_status VARCHAR(50) DEFAULT 'pending',
-        ADD COLUMN IF NOT EXISTS guest_enrichment_last_attempt TIMESTAMPTZ,
+        guest_enrichment_last_attempt TIMESTAMPTZ,
         guest_enrichment_error TEXT,
         host_names TEXT[],
         source_api TEXT,
@@ -410,15 +410,20 @@ def create_episodes_table(conn):
         episode_themes TEXT[],
         episode_keywords TEXT[],
         ai_analysis_done BOOLEAN DEFAULT FALSE,
-        
+
         -- NEW: Failed URL tracking and batch transcription
-        audio_url_status VARCHAR(50) DEFAULT 'available' 
+        audio_url_status VARCHAR(50) DEFAULT 'available'
             CHECK (audio_url_status IN ('available', 'failed_404', 'failed_temp', 'expired', 'refreshed')),
         audio_url_last_checked TIMESTAMPTZ,
         audio_url_failure_count INTEGER DEFAULT 0,
         audio_url_last_error TEXT,
         transcription_batch_id UUID,
-        transcription_batch_position INTEGER
+        transcription_batch_position INTEGER,
+
+        -- NEW: Chunked embeddings tracking fields
+        has_chunked_embeddings BOOLEAN DEFAULT FALSE,
+        embedding_chunks_count INTEGER DEFAULT 0,
+        embedding_last_updated TIMESTAMPTZ
     );
     CREATE INDEX IF NOT EXISTS idx_episodes_media_id ON episodes (media_id);
     CREATE INDEX IF NOT EXISTS idx_episodes_embedding_hnsw ON episodes USING hnsw (embedding vector_cosine_ops);
@@ -427,10 +432,70 @@ def create_episodes_table(conn):
     CREATE INDEX IF NOT EXISTS idx_episodes_transcription_batch_id ON episodes (transcription_batch_id);
     CREATE INDEX IF NOT EXISTS idx_episodes_guest_enrichment_status ON episodes(guest_enrichment_status) WHERE guest_enrichment_status IN ('pending', 'in_progress');
     CREATE INDEX IF NOT EXISTS idx_episodes_guest_enrichment_attempts ON episodes(guest_enrichment_attempts) WHERE guest_enrichment_attempts < 2;
+    -- NEW: Index for finding episodes needing embeddings
+    CREATE INDEX IF NOT EXISTS idx_episodes_needs_embeddings
+        ON episodes(has_chunked_embeddings)
+        WHERE has_chunked_embeddings = FALSE
+        AND (transcript IS NOT NULL OR ai_episode_summary IS NOT NULL);
+
+    -- Add comments for new columns
+    COMMENT ON COLUMN episodes.has_chunked_embeddings IS
+        'Whether this episode has chunked embeddings in episode_embeddings table';
+    COMMENT ON COLUMN episodes.embedding_chunks_count IS
+        'Number of embedding chunks for this episode';
+    COMMENT ON COLUMN episodes.embedding_last_updated IS
+        'When embeddings were last generated or updated';
     """
     execute_sql(conn, sql_statement)
     print("Table EPISODES created/ensured.")
- 
+    apply_timestamp_update_trigger(conn, "episodes")
+
+def create_episode_embeddings_table(conn):
+    """Create the episode_embeddings table for storing chunked episode embeddings."""
+    sql_statement = """
+    CREATE TABLE IF NOT EXISTS episode_embeddings (
+        embedding_id SERIAL PRIMARY KEY,
+        episode_id INTEGER NOT NULL REFERENCES episodes(episode_id) ON DELETE CASCADE,
+        chunk_index INTEGER NOT NULL DEFAULT 0, -- 0-based index of chunk within episode
+        chunk_text TEXT NOT NULL, -- The text that was embedded
+        chunk_tokens INTEGER, -- Number of tokens in this chunk
+        embedding VECTOR(1536) NOT NULL, -- The embedding vector
+        embedding_model VARCHAR(100) DEFAULT 'text-embedding-ada-002', -- Model used
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+
+        -- Ensure unique chunks per episode
+        UNIQUE(episode_id, chunk_index)
+    );
+
+    -- Create indexes for efficient querying
+    CREATE INDEX IF NOT EXISTS idx_episode_embeddings_episode_id
+        ON episode_embeddings(episode_id);
+
+    CREATE INDEX IF NOT EXISTS idx_episode_embeddings_chunk_index
+        ON episode_embeddings(episode_id, chunk_index);
+
+    -- Create HNSW index for vector similarity search
+    CREATE INDEX IF NOT EXISTS idx_episode_embeddings_vector_hnsw
+        ON episode_embeddings USING hnsw (embedding vector_cosine_ops);
+
+    -- Add comments explaining the table
+    COMMENT ON TABLE episode_embeddings IS
+        'Stores chunked embeddings for episodes to enable semantic search without truncation';
+
+    COMMENT ON COLUMN episode_embeddings.chunk_index IS
+        'Sequential index of chunk within episode, starting from 0';
+
+    COMMENT ON COLUMN episode_embeddings.chunk_text IS
+        'The actual text content that was embedded in this chunk';
+
+    COMMENT ON COLUMN episode_embeddings.chunk_tokens IS
+        'Token count for this chunk, useful for managing API limits';
+    """
+    execute_sql(conn, sql_statement)
+    print("Table EPISODE_EMBEDDINGS created/ensured.")
+    apply_timestamp_update_trigger(conn, "episode_embeddings")
+
 # In schema_creation_extended.py
 def create_match_suggestions(conn):
     sql_statement = """
@@ -1421,6 +1486,7 @@ def drop_all_tables(conn):
         "MEDIA_KITS",         # ADDED to drop order
         "MATCH_SUGGESTIONS",  # FKs to CAMPAIGNS, MEDIA
         "PITCH_TEMPLATES",
+        "EPISODE_EMBEDDINGS", # FK to EPISODES
         "EPISODES",           # FK to MEDIA
         "MEDIA_PEOPLE",       # FKs to MEDIA, PEOPLE
         "REVIEW_TASKS",       # FKs to CAMPAIGNS, PEOPLE
@@ -1490,6 +1556,7 @@ def create_all_tables():
         create_media_people_table(conn) # Depends on MEDIA, PEOPLE
         create_campaigns_table(conn) # Depends on PEOPLE
         create_episodes_table(conn) # Depends on MEDIA
+        create_episode_embeddings_table(conn) # Depends on EPISODES
         create_pitch_templates_table(conn)
         create_match_suggestions(conn) # Depends on CAMPAIGNS, MEDIA
         create_review_tasks(conn) # Depends on CAMPAIGNS, PEOPLE

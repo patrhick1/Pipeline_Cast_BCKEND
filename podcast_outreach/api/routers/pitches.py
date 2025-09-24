@@ -21,7 +21,6 @@ from ..schemas.pitch_schemas import (
 
 # Import services
 from podcast_outreach.services.pitches.generator import PitchGeneratorService
-from podcast_outreach.services.pitches.sender import PitchSenderService
 from podcast_outreach.services.pitches.sender_v2 import PitchSenderServiceV2
 
 # Import modular queries
@@ -621,7 +620,7 @@ async def send_pitch_api(
     Sends an approved pitch via Instantly.ai.
     Staff or Admin access required.
     """
-    sender_service = PitchSenderService()
+    sender_service = PitchSenderServiceV2()
     try:
         pitch_record = await pitch_queries.get_pitch_by_id(pitch_id)
         if not pitch_record:
@@ -635,7 +634,7 @@ async def send_pitch_api(
         if not pitch_gen_record or not pitch_gen_record.get('send_ready_bool'):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Pitch generation {pitch_gen_id} is not marked as send-ready.")
 
-        result = await sender_service.send_pitch_to_instantly(pitch_gen_id=pitch_gen_id)
+        result = await sender_service.send_pitch(pitch_gen_id=pitch_gen_id)
         
         if not result.get("success"):
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=result.get("message"))
@@ -1241,7 +1240,7 @@ async def send_pitches_bulk_api(
     Clients can send their own pitches, admin/staff can send any pitch.
     Returns a summary of successes and failures.
     """
-    sender_service = PitchSenderService()
+    sender_service = PitchSenderServiceV2()
     results = {"successful": [], "failed": []}
     
     for pitch_id in pitch_ids:
@@ -1273,7 +1272,7 @@ async def send_pitches_bulk_api(
                 results["failed"].append({"pitch_id": pitch_id, "error": "Pitch not ready to send"})
                 continue
             
-            result = await sender_service.send_pitch_to_instantly(pitch_gen_id=pitch_gen_id)
+            result = await sender_service.send_pitch(pitch_gen_id=pitch_gen_id)
             
             if result.get("success"):
                 results["successful"].append({"pitch_id": pitch_id, "message": result.get("message")})

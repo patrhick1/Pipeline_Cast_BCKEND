@@ -217,45 +217,41 @@ class PitchGeneratorService:
     async def select_best_episode(self, campaign_id: uuid.UUID, media_id: int) -> Tuple[Optional[Dict[str, Any]], Optional[float]]:
         """
         Selects the best episode for pitching from a given media (podcast) based on campaign relevance.
-        Prioritizes episodes with embeddings for similarity scoring.
-        If no embeddings, falls back to keyword matching or recent episodes.
+        Uses chunked embeddings for better accuracy, with fallback to keyword matching.
         """
         logger.info(f"Selecting best episode for campaign {campaign_id} and media {media_id}")
- 
+
+        # Try using the new EpisodeMatcher with chunked embeddings first
+        from podcast_outreach.services.matches.episode_matcher import EpisodeMatcher
+
+        matcher = EpisodeMatcher()
+        best_episode_id = await matcher.find_best_matching_episode(str(campaign_id), media_id)
+
+        if best_episode_id:
+            # Found episode using chunked embeddings
+            best_episode = await episode_queries.get_episode_by_id(best_episode_id)
+            if best_episode:
+                # For chunked embeddings, we don't have a single score - use a high confidence value
+                highest_score = 0.85  # High confidence score for chunked embedding matches
+                logger.info(f"Best episode selected by chunked embeddings: {best_episode.get('title')} (Episode ID: {best_episode_id})")
+                return best_episode, highest_score
+
+        # Fallback to keyword matching if no embedding match found
         campaign = await campaign_queries.get_campaign_by_id(campaign_id)
         if not campaign:
             logger.error(f"Campaign {campaign_id} not found for episode selection.")
             return None, None
- 
-        campaign_embedding = campaign.get('embedding')
+
         campaign_keywords = campaign.get('campaign_keywords', [])
- 
+
         episodes = await episode_queries.get_episodes_for_media_with_content(media_id)
         if not episodes:
             logger.warning(f"No episodes with content found for media {media_id}.")
             return None, None
- 
+
         best_episode = None
         highest_score = -1.0
- 
-        if campaign_embedding is not None and len(campaign_embedding) > 0:
-            for episode in episodes:
-                episode_embedding = episode.get('embedding')
-                if episode_embedding is not None and len(episode_embedding) > 0:
-                    try:
-                        emb1 = np.array(campaign_embedding)
-                        emb2 = np.array(episode_embedding)
-                        score = 1 - cosine(emb1, emb2)
-                        if score > highest_score:
-                            highest_score = score
-                            best_episode = episode
-                    except Exception as e:
-                        logger.warning(f"Error computing embedding similarity for episode {episode.get('episode_id')}: {e}")
-            
-            if best_episode:
-                logger.info(f"Best episode selected by embedding similarity: {best_episode.get('title')} (Score: {highest_score:.2f})")
-                return best_episode, highest_score
- 
+
         if campaign_keywords:
             for episode in episodes:
                 episode_summary = episode.get('ai_episode_summary') or episode.get('episode_summary') or episode.get('transcript')
@@ -264,18 +260,19 @@ class PitchGeneratorService:
                     if score > highest_score:
                         highest_score = score
                         best_episode = episode
-            
+
             if best_episode:
                 logger.info(f"Best episode selected by keyword matching: {best_episode.get('title')} (Keyword Score: {highest_score})")
                 return best_episode, highest_score
- 
+
+        # Final fallback to most recent episode
         if episodes:
             sorted_episodes = sorted(episodes, key=lambda x: x.get('publish_date', datetime.min), reverse=True)
             best_episode = sorted_episodes[0]
             highest_score = 0.0
             logger.info(f"Best episode selected by recency: {best_episode.get('title')} (Score: {highest_score})")
             return best_episode, highest_score
- 
+
         logger.warning(f"Could not select a best episode for campaign {campaign_id} and media {media_id}.")
         return None, None
  
@@ -612,12 +609,29 @@ class PitchGeneratorService:
                 result["message"] = "Campaign or Media data not found for the match."
                 return result
  
-            best_episode_data, match_score = await self.select_best_episode(campaign_id, media_id)
+            # Check if match_suggestion has a pre-selected best_matching_episode_id
+            best_matching_episode_id = match_suggestion.get('best_matching_episode_id')
+
+            if best_matching_episode_id:
+                # Use the pre-selected episode from the match suggestion
+                logger.info(f"Using pre-selected episode {best_matching_episode_id} from match suggestion")
+                best_episode_data = await episode_queries.get_episode_by_id(best_matching_episode_id)
+                if not best_episode_data:
+                    logger.warning(f"Pre-selected episode {best_matching_episode_id} not found, falling back to selection")
+                    best_episode_data, match_score = await self.select_best_episode(campaign_id, media_id)
+                else:
+                    # Use the match_score from the match_suggestion
+                    match_score = match_suggestion.get('match_score', 0)
+            else:
+                # Fallback to selecting an episode if no pre-selected episode exists
+                logger.info("No pre-selected episode in match suggestion, selecting best episode")
+                best_episode_data, match_score = await self.select_best_episode(campaign_id, media_id)
+
             if not best_episode_data:
-                result["message"] = "Could not select a best episode for pitching."
+                result["message"] = "Could not find or select a best episode for pitching."
                 return result
-            
-            logger.info(f"Selected episode {best_episode_data.get('episode_id')} ('{best_episode_data.get('title')}') for pitching.")
+
+            logger.info(f"Using episode {best_episode_data.get('episode_id')} ('{best_episode_data.get('title')}') for pitching.")
  
             # Media kit content is now stored directly in the database
             media_kit_content = campaign_data.get('media_kit_content')

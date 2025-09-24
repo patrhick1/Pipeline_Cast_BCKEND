@@ -3,7 +3,7 @@
 import logging
 from podcast_outreach.services.database_service import DatabaseService
 from podcast_outreach.services.pitches.generator import PitchGeneratorService
-from podcast_outreach.services.pitches.sender import PitchSenderService
+from podcast_outreach.services.pitches.sender_v2 import PitchSenderServiceV2
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,7 @@ async def send_pitches(db_service: DatabaseService) -> bool:
     Pure business logic function for sending pitches.
     Assumes database resources are available via db_service.
     """
-    sender = PitchSenderService()
+    sender = PitchSenderServiceV2()
     
     try:
         logger.info("Running send pitch (sending all ready pitches)")

@@ -7,7 +7,6 @@ from datetime import datetime, timezone
 
 # Import the new webhook processing functions from attio.py
 from podcast_outreach.integrations.attio import update_attio_when_email_sent, update_correspondent_on_attio
-from podcast_outreach.services.pitches.sender import PitchSenderService
 from podcast_outreach.database.queries import pitches as pitch_queries
 from podcast_outreach.database.queries import placements as placement_queries
 
