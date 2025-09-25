@@ -364,12 +364,12 @@ class PitchGeneratorService:
         host_names_list = media_data.get('host_names', [])
         host_name = host_names_list[0] if host_names_list else 'there'
         
-        # Extract client name from campaign_name (format: "Name's First Campaign" -> "Name")
-        campaign_name = campaign_data.get('campaign_name', '')
-        client_name = campaign_name
-        if "'s" in campaign_name:
-            # Extract the name before "'s"
-            client_name = campaign_name.split("'s")[0].strip()
+        # Get client name directly - all clients have their name in people table
+        # This should be fetched via JOIN with people table in the calling function
+        client_name = campaign_data.get('client_name', '')
+        if not client_name:
+            logger.error(f"Client name not provided for campaign {campaign_data.get('campaign_id')}")
+            client_name = 'Guest'  # Emergency fallback only
         
         # Extract talking points from campaign angles
         campaign_angles = campaign_data.get('campaign_angles', '')
@@ -437,16 +437,14 @@ class PitchGeneratorService:
             
             # Client Information
             "client_name": client_name,
-            "client_bio_summary": campaign_data.get('campaign_bio', '')[:500] if campaign_data.get('campaign_bio') else '',
-            "campaign_goal": campaign_data.get('goal_note', ''),
+            "client_bio_summary": campaign_data.get('campaign_bio', ''),  # FULL BIO - NO TRUNCATION!
             "client_key_talking_point_1": talking_points[0],
             "client_key_talking_point_2": talking_points[1],
             "client_key_talking_point_3": talking_points[2],
             
             # Pitch Details
             "specific_pitch_angle": matched_angle,
-            "link_to_client_media_kit": "Media kit content included below",  # No longer a URL
-            "media_kit_highlights": media_kit_content[:1000] if media_kit_content else media_kit_data.get('key_achievements', 'No content available'),
+            # Removed media_kit_highlights - we already have key_achievements
 
             # Media Kit Structured Data (NEW)
             "key_achievements": media_kit_data.get('key_achievements', ''),
@@ -466,7 +464,7 @@ class PitchGeneratorService:
             
             # Legacy compatibility
             "pitch_topics": campaign_angles,
-            "media_kit_content": media_kit_content if media_kit_content else "No content available",
+            # Removed media_kit_content - deprecated, using structured media kit fields instead
             "client_bio": campaign_data.get('campaign_bio', ''),
             "ai_summary": episode_data.get('ai_episode_summary', ''),
             "guest_name": episode_data.get('guest_names', ''),
