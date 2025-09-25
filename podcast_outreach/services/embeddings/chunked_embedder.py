@@ -31,10 +31,11 @@ class ChunkedEmbeddingService:
     """
 
     # Optimal chunk size for embeddings (in tokens)
-    # Ada-002 has a max of 8191 tokens, but smaller chunks often work better
-    DEFAULT_CHUNK_SIZE = 1500  # Tokens per chunk
-    DEFAULT_CHUNK_OVERLAP = 200  # Overlap between chunks for context preservation
-    MAX_CHUNK_SIZE = 2000  # Maximum tokens per chunk
+    # Ada-002 has a max of 8191 tokens, but smaller chunks often work better for retrieval
+    # Reduced chunk size to ensure proper splitting of episodes
+    DEFAULT_CHUNK_SIZE = 800  # Tokens per chunk (approx 3200 chars)
+    DEFAULT_CHUNK_OVERLAP = 100  # Overlap between chunks for context preservation
+    MAX_CHUNK_SIZE = 1000  # Maximum tokens per chunk
 
     def __init__(self, chunking_strategy: str = "recursive"):
         """
@@ -69,8 +70,8 @@ class ChunkedEmbeddingService:
             # RecursiveCharacterTextSplitter - best general purpose splitter
             # Tries to split on paragraphs, then sentences, then words
             self.text_splitter = RecursiveCharacterTextSplitter(
-                chunk_size=self.DEFAULT_CHUNK_SIZE * 4,  # Approximate chars (4 chars ≈ 1 token)
-                chunk_overlap=self.DEFAULT_CHUNK_OVERLAP * 4,
+                chunk_size=self.DEFAULT_CHUNK_SIZE,  # Use token count directly
+                chunk_overlap=self.DEFAULT_CHUNK_OVERLAP,
                 length_function=self._count_tokens,  # Use token counting
                 separators=[
                     "\n\n",    # Double newline (paragraphs)
@@ -208,9 +209,9 @@ class ChunkedEmbeddingService:
                 if episode.get('ai_episode_summary'):
                     content_parts.append(f"Summary: {episode['ai_episode_summary']}")
 
-                # Add transcript if available and no summary
-                elif episode.get('transcript'):
-                    # For very long transcripts, use first portion
+                # ALWAYS add transcript if available (for comprehensive embedding)
+                if episode.get('transcript'):
+                    # For very long transcripts, use reasonable portion
                     transcript = episode['transcript']
                     if len(transcript) > 50000:  # ~12500 tokens
                         transcript = transcript[:50000] + "..."
@@ -274,7 +275,7 @@ class ChunkedEmbeddingService:
                             """,
                             episode_id,
                             chunk['chunk_index'],
-                            chunk['text'][:5000],  # Limit stored text
+                            chunk['text'],  # Store full chunk text - no truncation
                             chunk['tokens'],
                             embedding_str,  # Use the formatted string
                             'text-embedding-ada-002'

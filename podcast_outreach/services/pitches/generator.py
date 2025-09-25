@@ -32,6 +32,7 @@ from podcast_outreach.database.queries import pitch_generations as pitch_gen_que
 from podcast_outreach.database.queries import pitches as pitch_queries
 from podcast_outreach.database.queries import review_tasks as review_task_queries
 from podcast_outreach.database.queries import pitch_templates as pitch_template_queries
+from podcast_outreach.database.queries import media_kits as media_kit_queries
 # Google Docs integration no longer needed - content now stored directly in database
 # from podcast_outreach.integrations import google_docs as google_docs_integration
 from podcast_outreach.services.ai.tracker import tracker as ai_tracker
@@ -127,7 +128,64 @@ class PitchGeneratorService:
         
         return talking_points[:3]
 
-    def _match_angles_to_podcast(self, campaign_angles: str, campaign_keywords: List[str], 
+    async def _fetch_and_process_media_kit(self, campaign_id: str) -> Dict[str, Any]:
+        """Fetch and process media kit data for a campaign."""
+        try:
+            # Convert campaign_id to UUID if needed
+            import uuid
+            campaign_uuid = uuid.UUID(str(campaign_id)) if isinstance(campaign_id, str) else campaign_id
+            media_kit = await media_kit_queries.get_media_kit_by_campaign_id_from_db(campaign_uuid)
+
+            if media_kit:
+                # Process key achievements into a formatted string
+                achievements = media_kit.get('key_achievements', [])
+                achievements_text = ""
+                if achievements and isinstance(achievements, list):
+                    achievements_text = "\n".join([f"• {ach}" for ach in achievements[:5]])  # Top 5
+
+                # Process previous appearances
+                appearances = media_kit.get('previous_appearances', [])
+                appearances_text = ""
+                if appearances and isinstance(appearances, list):
+                    appearances_text = "\n".join([f"• {app}" for app in appearances[:3]])  # Top 3
+
+                # Process social media stats
+                social_stats = media_kit.get('social_media_stats', {})
+                social_proof_text = ""
+                if social_stats and isinstance(social_stats, dict):
+                    stats_lines = []
+                    for platform, count in social_stats.items():
+                        if count and (isinstance(count, (int, float)) and count > 0):
+                            stats_lines.append(f"• {platform}: {count:,} followers")
+                    social_proof_text = "\n".join(stats_lines[:3])  # Top 3 platforms
+
+                # Get talking points from media kit
+                talking_points = media_kit.get('talking_points', [])
+                talking_points_text = ""
+                if talking_points and isinstance(talking_points, list):
+                    talking_points_text = "\n".join([f"• {tp}" for tp in talking_points[:3]])
+
+                return {
+                    'key_achievements': achievements_text,
+                    'previous_appearances': appearances_text,
+                    'social_media_stats': social_proof_text,
+                    'structured_talking_points': talking_points_text,
+                    'testimonials': media_kit.get('testimonials_section', ''),
+                    'raw_media_kit': media_kit  # Keep raw data for backward compatibility
+                }
+        except Exception as e:
+            logger.warning(f"Could not fetch media kit for campaign {campaign_id}: {e}")
+
+        return {
+            'key_achievements': '',
+            'previous_appearances': '',
+            'social_media_stats': '',
+            'structured_talking_points': '',
+            'testimonials': '',
+            'raw_media_kit': None
+        }
+
+    def _match_angles_to_podcast(self, campaign_angles: str, campaign_keywords: List[str],
                                 episode_data: Dict[str, Any], media_data: Dict[str, Any]) -> str:
         """Match campaign angles to podcast content and return the most relevant angle."""
         if not campaign_angles:
@@ -324,7 +382,10 @@ class PitchGeneratorService:
             episode_data,
             media_data
         )
-        
+
+        # Fetch and process media kit data
+        media_kit_data = await self._fetch_and_process_media_kit(campaign_data.get('campaign_id'))
+
         # Calculate follow-up specific variables
         # Default values for initial pitch
         days_since_last_email = 0
@@ -385,7 +446,14 @@ class PitchGeneratorService:
             # Pitch Details
             "specific_pitch_angle": matched_angle,
             "link_to_client_media_kit": "Media kit content included below",  # No longer a URL
-            "media_kit_highlights": media_kit_content[:1000] if media_kit_content else "No content available",
+            "media_kit_highlights": media_kit_content[:1000] if media_kit_content else media_kit_data.get('key_achievements', 'No content available'),
+
+            # Media Kit Structured Data (NEW)
+            "key_achievements": media_kit_data.get('key_achievements', ''),
+            "previous_appearances": media_kit_data.get('previous_appearances', ''),
+            "social_media_stats": media_kit_data.get('social_media_stats', ''),
+            "structured_talking_points": media_kit_data.get('structured_talking_points', ''),
+            "testimonials": media_kit_data.get('testimonials', ''),
             
             # Context Awareness
             "previous_context": previous_context,
@@ -401,15 +469,36 @@ class PitchGeneratorService:
             "media_kit_content": media_kit_content if media_kit_content else "No content available",
             "client_bio": campaign_data.get('campaign_bio', ''),
             "ai_summary": episode_data.get('ai_episode_summary', ''),
-            "guest_name": episode_data.get('guest_names', '')
+            "guest_name": episode_data.get('guest_names', ''),
+
+            # Additional placeholders for email templates
+            "campaign_angles": campaign_angles,  # For templates that use this directly
+            "client_bio_short": (campaign_data.get('campaign_bio', '')[:200] + "...") if len(campaign_data.get('campaign_bio', '')) > 200 else campaign_data.get('campaign_bio', ''),
+            "podcast_category": media_data.get('category', 'business')
         }
  
         generated_email_body = None
         generated_subject_line = None
 
         if "claude" in self.model_name.lower() or "gemini" in self.model_name.lower():
-            system_message = """You are an expert podcast pitch writer. Generate a compelling, personalized pitch email based on the template and information provided. 
-            
+            system_message = """You are an elite podcast pitch writer who has successfully booked hundreds of podcast appearances. Your pitches have an 85% open rate and 40% positive response rate.
+
+            Your task is to generate a highly personalized, compelling pitch email that feels genuinely crafted for this specific podcast and host.
+
+            KEY PRINCIPLES:
+            1. PERSONALIZATION: Reference specific episodes, topics, or discussions from the podcast to show genuine familiarity
+            2. VALUE-FIRST: Lead with what the guest offers the audience, not what they want from the appearance
+            3. SPECIFICITY: Use concrete examples and specific talking points rather than generic statements
+            4. NATURAL VOICE: Write conversationally, like a real person reaching out, not a template
+            5. CLEAR FIT: Make the connection between guest expertise and podcast themes immediately obvious
+
+            QUALITY STANDARDS:
+            - Every sentence should add value or build connection
+            - Avoid all generic phrases like "I loved your show" or "great content"
+            - Keep paragraphs short (2-3 sentences max)
+            - Use the host's communication style when appropriate
+            - End with an easy, low-commitment call to action
+
             IMPORTANT: Return ONLY the email body text, without any JSON formatting, field names, or metadata. The email should be ready to send as-is."""
             
             human_message_template = pitch_template_content + "\n\nGenerate the pitch email based on the above template and the provided information."
@@ -506,7 +595,28 @@ class PitchGeneratorService:
                 # Convert template for Gemini compatibility
                 subject_line_template_content = self._convert_template_format(db_subject_template['prompt_body'])
                 
-                subject_system_message = "Generate a clear, engaging email subject line based on the template. Return ONLY the subject line text, nothing else."
+                subject_system_message = """You are an expert at writing email subject lines that get opened.
+
+                Generate a subject line that is:
+                1. SPECIFIC to this podcast or a recent episode topic (not generic)
+                2. INTRIGUING without being clickbait
+                3. UNDER 50 characters for mobile optimization
+                4. NATURAL sounding (like a real person wrote it)
+                5. RELEVANT to the host's interests or recent discussions
+
+                Good examples:
+                - "Re: Your episode on [specific topic] + my take"
+                - "Quick thought on your [guest name] interview"
+                - "[Specific insight] for [podcast name] listeners"
+                - "Following up on your [topic] discussion"
+
+                Bad examples (avoid these):
+                - "Podcast Guest Opportunity"
+                - "Would love to be on your show"
+                - "Great content!"
+                - "Interview Request"
+
+                Return ONLY the subject line text, nothing else. No quotes, no explanation."""
                 subject_prompt = ChatPromptTemplate.from_messages([
                     SystemMessage(content=subject_system_message),
                     HumanMessagePromptTemplate.from_template(subject_line_template_content)
