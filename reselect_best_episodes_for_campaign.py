@@ -17,7 +17,7 @@ import sys
 from dotenv import load_dotenv
 import logging
 from datetime import datetime
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Set
 import uuid
 
 # Setup logging
@@ -97,6 +97,134 @@ async def create_embeddings_for_media_episodes(media_id: int) -> int:
     return episodes_processed
 
 
+async def fix_media_episodes(media_id: int, fix_summaries: bool = True, fix_embeddings: bool = True) -> Dict[str, int]:
+    """
+    Fix all episodes for a media by generating missing AI summaries and recreating embeddings.
+
+    Args:
+        media_id: ID of the media to fix
+        fix_summaries: Whether to generate missing AI summaries
+        fix_embeddings: Whether to recreate embeddings
+
+    Returns:
+        Dictionary with counts of fixed items
+    """
+    from podcast_outreach.database.connection import get_db_pool
+    from podcast_outreach.services.ai.openai_client import OpenAIService
+    from podcast_outreach.services.embeddings.chunked_embedder import get_chunked_embedder
+
+    results = {
+        'summaries_generated': 0,
+        'embeddings_fixed': 0,
+        'errors': 0
+    }
+
+    pool = await get_db_pool()
+    openai_service = OpenAIService()
+    embedder = get_chunked_embedder()
+
+    async with pool.acquire() as conn:
+        # Get all episodes that need fixing
+        episodes = await conn.fetch("""
+            SELECT
+                e.episode_id,
+                e.title,
+                e.ai_episode_summary IS NULL as needs_summary,
+                e.transcript,
+                LENGTH(e.transcript) as transcript_length,
+                e.has_chunked_embeddings,
+                COUNT(ee.embedding_id) as chunk_count,
+                MAX(LENGTH(ee.chunk_text)) as max_chunk_length
+            FROM episodes e
+            LEFT JOIN episode_embeddings ee ON e.episode_id = ee.episode_id
+            WHERE e.media_id = $1
+                AND e.transcript IS NOT NULL
+                AND e.transcript != ''
+            GROUP BY e.episode_id, e.title, e.ai_episode_summary, e.transcript, e.has_chunked_embeddings
+            ORDER BY e.publish_date DESC
+        """, media_id)
+
+        logger.info(f"  Found {len(episodes)} episodes with transcripts for media {media_id}")
+
+        for episode in episodes:
+            episode_id = episode['episode_id']
+
+            try:
+                # Generate AI summary if needed
+                if fix_summaries and episode['needs_summary']:
+                    logger.info(f"    Generating AI summary for episode {episode_id}: {episode['title'][:40]}...")
+
+                    system_prompt = "You are an expert podcast analyst. Generate comprehensive summaries that capture the essence of podcast episodes."
+                    user_prompt = f"""
+                    Generate a comprehensive summary of this podcast episode.
+                    Focus on: main topics, key insights, guest expertise, and actionable takeaways.
+                    Keep it under 500 words but be thorough.
+
+                    Episode Title: {episode['title']}
+
+                    Transcript:
+                    {episode['transcript'][:8000]}
+                    """
+
+                    summary = await openai_service.create_chat_completion(
+                        system_prompt=system_prompt,
+                        prompt=user_prompt,
+                        workflow="episode_summary_generation"
+                    )
+
+                    if summary:
+                        await conn.execute("""
+                            UPDATE episodes
+                            SET ai_episode_summary = $1,
+                                ai_analysis_done = TRUE,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE episode_id = $2
+                        """, summary, episode_id)
+                        results['summaries_generated'] += 1
+                        logger.info(f"      ✓ Generated AI summary")
+
+                    await asyncio.sleep(0.5)  # Rate limiting
+
+                # Fix embeddings if needed
+                if fix_embeddings:
+                    needs_fix = (
+                        not episode['has_chunked_embeddings'] or
+                        episode['chunk_count'] == 0 or
+                        episode['max_chunk_length'] == 5000 or  # Truncated chunks
+                        (episode['transcript_length'] > 6000 and episode['chunk_count'] <= 1)
+                    )
+
+                    if needs_fix:
+                        logger.info(f"    Fixing embeddings for episode {episode_id}...")
+
+                        # Delete old chunks if they exist
+                        if episode['chunk_count'] > 0:
+                            await conn.execute("""
+                                DELETE FROM episode_embeddings
+                                WHERE episode_id = $1
+                            """, episode_id)
+
+                        # Create new embeddings
+                        result = await embedder.create_episode_embeddings(
+                            episode_id=episode_id,
+                            force_recreate=False
+                        )
+
+                        if result['success']:
+                            results['embeddings_fixed'] += 1
+                            logger.info(f"      ✓ Created {result['chunks_created']} chunks")
+                        else:
+                            results['errors'] += 1
+                            logger.error(f"      ✗ Failed: {result.get('error')}")
+
+                        await asyncio.sleep(0.2)  # Rate limiting
+
+            except Exception as e:
+                logger.error(f"    Error processing episode {episode_id}: {e}")
+                results['errors'] += 1
+
+    return results
+
 async def check_and_ensure_embeddings(media_id: int) -> bool:
     """
     Check if media episodes have embeddings, create them if missing.
@@ -137,12 +265,13 @@ async def check_and_ensure_embeddings(media_id: int) -> bool:
     return chunked_count > 0
 
 
-async def reselect_best_episodes_for_campaign(campaign_id: str) -> Dict[str, Any]:
+async def reselect_best_episodes_for_campaign(campaign_id: str, fix_episodes: bool = True) -> Dict[str, Any]:
     """
     Reselect best matching episodes for all matches in a campaign.
 
     Args:
         campaign_id: UUID string of the campaign
+        fix_episodes: Whether to fix episodes (generate summaries and embeddings) before reselection
 
     Returns:
         Dictionary with results summary
@@ -185,6 +314,29 @@ async def reselect_best_episodes_for_campaign(campaign_id: str) -> Dict[str, Any
 
         logger.info(f"Found {len(matches)} matches for campaign {campaign_id}")
         logger.info("=" * 80)
+
+        # If fix_episodes is enabled, first fix all unique media
+        if fix_episodes:
+            unique_media_ids = list(set(match['media_id'] for match in matches))
+            logger.info(f"\nFIXING EPISODES FOR {len(unique_media_ids)} UNIQUE MEDIA")
+            logger.info("=" * 80)
+
+            total_summaries = 0
+            total_embeddings = 0
+
+            for i, media_id in enumerate(unique_media_ids, 1):
+                logger.info(f"\n[{i}/{len(unique_media_ids)}] Fixing episodes for media {media_id}")
+                fix_results = await fix_media_episodes(media_id)
+                total_summaries += fix_results['summaries_generated']
+                total_embeddings += fix_results['embeddings_fixed']
+
+                if fix_results['summaries_generated'] or fix_results['embeddings_fixed']:
+                    logger.info(f"  Fixed: {fix_results['summaries_generated']} summaries, {fix_results['embeddings_fixed']} embeddings")
+
+            logger.info(f"\nTotal fixes: {total_summaries} summaries generated, {total_embeddings} embeddings fixed")
+            logger.info("=" * 80)
+            logger.info("\nPROCESSING MATCHES FOR RESELECTION")
+            logger.info("=" * 80)
 
         for match in matches:
             match_id = match['match_id']
@@ -308,6 +460,11 @@ async def main():
         action="store_true",
         help="Run in dry-run mode (don't update database)"
     )
+    parser.add_argument(
+        "--skip-fix",
+        action="store_true",
+        help="Skip fixing episodes (don't generate summaries or fix embeddings)"
+    )
 
     args = parser.parse_args()
 
@@ -316,6 +473,7 @@ async def main():
     logger.info("=" * 80)
     logger.info(f"Campaign ID: {args.campaign_id}")
     logger.info(f"Mode: {'DRY RUN' if args.dry_run else 'LIVE UPDATE'}")
+    logger.info(f"Fix Episodes: {'DISABLED' if args.skip_fix else 'ENABLED'}")
     logger.info(f"Started at: {datetime.now().isoformat()}")
     logger.info("=" * 80)
 
@@ -324,7 +482,10 @@ async def main():
         logger.info("(Feature not yet implemented - will run in live mode)")
 
     # Run the reselection process
-    results = await reselect_best_episodes_for_campaign(args.campaign_id)
+    results = await reselect_best_episodes_for_campaign(
+        args.campaign_id,
+        fix_episodes=not args.skip_fix
+    )
 
     # Print summary
     logger.info("\n" + "=" * 80)

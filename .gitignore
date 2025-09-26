@@ -86,3 +86,7 @@ ai_usage_logs.csv
 # Ignore migrations and scripts
 podcast_outreach/migrations/
 podcast_outreach/scripts/
+
+# Ignore airtable exports directory
+airtable_exports/
+one off scripts/

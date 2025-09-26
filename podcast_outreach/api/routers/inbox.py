@@ -1465,7 +1465,7 @@ async def reply_to_message(
     message_id: str,
     request: ReplyMessageRequest
 ):
-    """Reply to a specific message."""
+    """Reply to a specific message (legacy endpoint - use /reply with thread_id instead)."""
 
     async with get_db_async() as db:
         # Get original message details
@@ -1497,7 +1497,7 @@ async def reply_to_message(
             body=request.body,
             thread_id=message["thread_id"]
         )
-        
+
         return {
             "status": "success",
             "message_id": result.get("id"),
@@ -1505,6 +1505,173 @@ async def reply_to_message(
         }
     except Exception as e:
         logger.error(f"Error sending reply: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/reply", response_model=SendEmailResponse, summary="Reply to a Thread")
+async def reply_to_thread(
+    request: ReplyMessageRequest,
+    thread_id: str = Query(..., description="Thread ID to reply to"),
+    message_id: Optional[str] = Query(None, description="Specific message ID to reply to"),
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Send a reply to a specific thread using proper email threading.
+    This endpoint ensures replies stay in the same email conversation.
+
+    Args:
+        request: Reply message details
+        thread_id: The thread to reply to (nylas_thread_id)
+        message_id: Optional specific message to reply to
+
+    Returns:
+        Details of the sent message
+    """
+    try:
+        person_id = current_user.get("person_id")
+        if not person_id:
+            raise HTTPException(status_code=400, detail="User not properly authenticated")
+
+        async with get_db_async() as db:
+            # Get the grant_id for the thread and verify access
+            thread_query = """
+                SELECT DISTINCT cea.nylas_grant_id, cea.email_address,
+                       c.person_id, et.campaign_id
+                FROM email_threads et
+                LEFT JOIN campaigns c ON et.campaign_id = c.campaign_id
+                LEFT JOIN campaign_email_accounts cea ON c.campaign_id = cea.campaign_id
+                WHERE et.nylas_thread_id = $1
+                AND cea.is_active = true
+                LIMIT 1
+            """
+            thread_info = await db.fetch_one(thread_query, thread_id)
+
+            if not thread_info:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Thread not found or no active email account available"
+                )
+
+            # Verify user has access to this thread
+            if thread_info["person_id"] != person_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="You don't have permission to reply to this thread"
+                )
+
+            grant_id = thread_info["nylas_grant_id"]
+            from_email = thread_info["email_address"]
+
+            # Get the original message details for proper reply
+            if message_id:
+                original_msg_query = """
+                    SELECT em.nylas_message_id, em.sender_email, em.recipient_emails,
+                           em.cc_emails, em.subject
+                    FROM email_messages em
+                    WHERE em.nylas_message_id = $1
+                """
+                original_msg = await db.fetch_one(original_msg_query, message_id)
+                reply_to_msg_id = message_id
+            else:
+                # Get the latest message in the thread
+                original_msg_query = """
+                    SELECT em.nylas_message_id, em.sender_email, em.recipient_emails,
+                           em.cc_emails, em.subject
+                    FROM email_messages em
+                    JOIN email_threads et ON em.thread_id = et.thread_id
+                    WHERE et.nylas_thread_id = $1
+                    ORDER BY em.message_date DESC
+                    LIMIT 1
+                """
+                original_msg = await db.fetch_one(original_msg_query, thread_id)
+                reply_to_msg_id = original_msg["nylas_message_id"] if original_msg else None
+
+            if not original_msg:
+                raise HTTPException(
+                    status_code=404,
+                    detail="No messages found in thread"
+                )
+
+        # Prepare recipients for the reply
+        to_emails = request.to if request.to else [original_msg["sender_email"]]
+        cc_emails = request.cc if request.cc else []
+
+        # If reply_all, include original recipients
+        if request.reply_all and original_msg:
+            # Add original recipients to CC, excluding our own email
+            original_recipients = original_msg["recipient_emails"] or []
+            original_cc = original_msg["cc_emails"] or []
+
+            for email in original_recipients + original_cc:
+                if email != from_email and email not in cc_emails and email not in to_emails:
+                    cc_emails.append(email)
+
+        # Use the subject from the original message if not provided
+        subject = request.subject if request.subject else original_msg.get("subject", "Re: ")
+        if not subject.startswith("Re:"):
+            subject = f"Re: {subject}"
+
+        # Send the reply using Nylas with proper threading
+        from podcast_outreach.integrations.nylas import NylasAPIClient
+        client = NylasAPIClient(grant_id=grant_id)
+
+        # Use the v3 send method with thread context for proper threading
+        result = client.send_email_v3(
+            to_emails=to_emails,
+            cc_emails=cc_emails if cc_emails else None,
+            bcc_emails=request.bcc if request.bcc else None,
+            subject=subject,
+            body=request.body,
+            thread_id=thread_id,
+            reply_to_message_id=reply_to_msg_id  # This ensures proper email threading
+        )
+
+        logger.info(
+            f"User {current_user.get('email')} sent reply to thread {thread_id} "
+            f"with message_id {reply_to_msg_id}"
+        )
+
+        # Store the sent message in the database
+        if result.get("id"):
+            async with get_db_async() as db:
+                # Store as an outbound message
+                store_message_query = """
+                    INSERT INTO email_messages (
+                        nylas_message_id, thread_id, sender_email, sender_name,
+                        recipient_emails, cc_emails, subject, body_html, body_text,
+                        message_date, direction, is_reply, grant_id
+                    )
+                    SELECT
+                        $1, et.thread_id, $2, $3, $4, $5, $6, $7, $8,
+                        NOW(), 'outbound', true, $9
+                    FROM email_threads et
+                    WHERE et.nylas_thread_id = $10
+                    ON CONFLICT (nylas_message_id) DO NOTHING
+                """
+                await db.execute(
+                    store_message_query,
+                    result["id"],
+                    from_email,
+                    current_user.get("full_name", ""),
+                    to_emails,
+                    cc_emails if cc_emails else [],
+                    subject,
+                    request.body,
+                    request.body,  # Store plain text version too
+                    grant_id,
+                    thread_id
+                )
+
+        return {
+            "status": "success",
+            "message_id": result.get("id"),
+            "thread_id": result.get("thread_id", thread_id)
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error sending client reply to thread {thread_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 

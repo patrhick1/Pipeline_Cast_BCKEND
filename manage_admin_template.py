@@ -1,0 +1,201 @@
+"""
+Manage admin pitch template - delete quick_v2 and create admin version of authority_v2
+
+This script:
+1. Deletes the ai_pitch_quick_v2 template
+2. Creates an admin version of ai_pitch_authority_v2 where Aidrian pitches the client
+
+Author: Claude
+Date: 2025-09-25
+"""
+
+import asyncio
+import os
+from datetime import datetime
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv('podcast_outreach/.env')
+
+# Import database functions
+from podcast_outreach.database.connection import get_db_pool
+
+
+async def manage_templates():
+    """Delete quick_v2 and create admin authority template."""
+
+    pool = await get_db_pool()
+    conn = await pool.acquire()
+
+    try:
+        # 1. First get the current ai_pitch_authority_v2 template as a base
+        print("Fetching ai_pitch_authority_v2 template...")
+        authority_template = await conn.fetchrow('''
+            SELECT * FROM pitch_templates
+            WHERE template_id = 'ai_pitch_authority_v2'
+        ''')
+
+        if not authority_template:
+            print("ERROR: ai_pitch_authority_v2 template not found!")
+            return
+
+        # 2. Delete ai_pitch_quick_v2
+        print("\n" + "=" * 80)
+        print("DELETING ai_pitch_quick_v2 template...")
+        print("=" * 80)
+
+        # Check if it exists first
+        quick_exists = await conn.fetchval('''
+            SELECT COUNT(*) FROM pitch_templates
+            WHERE template_id = 'ai_pitch_quick_v2'
+        ''')
+
+        if quick_exists:
+            await conn.execute('''
+                DELETE FROM pitch_templates
+                WHERE template_id = 'ai_pitch_quick_v2'
+            ''')
+            print("✓ Successfully deleted ai_pitch_quick_v2 template")
+        else:
+            print("- ai_pitch_quick_v2 template not found (already deleted?)")
+
+        # 3. Create admin version of authority template
+        print("\n" + "=" * 80)
+        print("CREATING admin_pitch_authority_v2 template...")
+        print("=" * 80)
+
+        # Modify the prompt body for admin/3rd person perspective
+        admin_prompt_body = '''You are Aidrian, a professional podcast booking agent representing high-value clients. Your job is to pitch your client to podcast hosts in a way that demonstrates authority and expertise while maintaining a professional, third-person perspective.
+
+Write a pitch email for {client_name} to appear on {podcast_name}.
+
+Context about the client:
+- Client Bio: {client_bio_summary}
+- Key Achievements: {key_achievements}
+- Areas of Expertise: {areas_of_expertise}
+- Why They Want to Be on Podcasts: {why_podcasts}
+- Key Topics They Can Discuss: {key_topics}
+- Unique Angles: {unique_angles}
+- Availability: {availability_timeline}
+
+Podcast Information:
+- Podcast Name: {podcast_name}
+- Host Name: {host_names}
+- Podcast Description: {podcast_description}
+- Recent Episodes: {recent_episodes}
+- Episode Analyzed: {episode_notes}
+
+CRITICAL INSTRUCTIONS:
+1. Write from Aidrian's perspective as a third party representing the client
+2. Use "I'd like to introduce you to [client name]" or similar phrasing
+3. Reference specific recent episode content to show you've done research
+4. Explain why this client would be perfect for this specific podcast
+5. Present the client's credentials and expertise in third person
+6. Include 2-3 specific topics the client can discuss with clear value props
+7. Maintain professional authority while being personable
+8. Keep between 250-350 words
+9. Sign off as "Best, Aidrian"
+
+TONE: Professional, authoritative, but warm. You're a trusted advisor making a high-value introduction.
+
+FORMAT:
+- Start with a personal connection to recent episode content
+- Introduce the client and why they're relevant to this show
+- Present credentials and social proof
+- Offer specific valuable topics
+- Clear call to action
+- Professional sign-off as Aidrian
+
+Write the pitch email now:'''
+
+        # Check if admin version already exists
+        admin_exists = await conn.fetchval('''
+            SELECT COUNT(*) FROM pitch_templates
+            WHERE template_id = 'admin_pitch_authority_v2'
+        ''')
+
+        if admin_exists:
+            # Update existing
+            await conn.execute('''
+                UPDATE pitch_templates
+                SET
+                    template_name = $1,
+                    tone = $2,
+                    prompt_body = $3,
+                    subject_line_template = $4,
+                    template_type = $5,
+                    is_admin_template = $6
+                WHERE template_id = $7
+            ''',
+                'Admin Authority Pitch (3rd Person)',
+                'authoritative_third_person',
+                admin_prompt_body,
+                authority_template['subject_line_template'],  # Keep same subject line structure
+                'admin',
+                True,
+                'admin_pitch_authority_v2'
+            )
+            print("✓ Successfully updated existing admin_pitch_authority_v2 template")
+        else:
+            # Insert new
+            await conn.execute('''
+                INSERT INTO pitch_templates (
+                    template_id,
+                    template_name,
+                    tone,
+                    prompt_body,
+                    subject_line_template,
+                    template_type,
+                    is_admin_template,
+                    created_at
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            ''',
+                'admin_pitch_authority_v2',
+                'Admin Authority Pitch (3rd Person)',
+                'authoritative_third_person',
+                admin_prompt_body,
+                authority_template['subject_line_template'],  # Keep same subject line structure
+                'admin',
+                True,
+                datetime.utcnow()
+            )
+            print("✓ Successfully created admin_pitch_authority_v2 template")
+
+        # 4. Verify the changes
+        print("\n" + "=" * 80)
+        print("VERIFICATION")
+        print("=" * 80)
+
+        # Count templates
+        template_count = await conn.fetchval('''
+            SELECT COUNT(*) FROM pitch_templates
+            WHERE template_id LIKE 'ai_pitch_%' OR template_id LIKE 'admin_pitch_%'
+        ''')
+
+        # List all AI/admin templates
+        templates = await conn.fetch('''
+            SELECT template_id, template_name, tone, is_admin_template
+            FROM pitch_templates
+            WHERE template_id LIKE 'ai_pitch_%' OR template_id LIKE 'admin_pitch_%'
+            ORDER BY template_id
+        ''')
+
+        print(f"\nTotal AI/Admin templates: {template_count}")
+        print("\nCurrent templates:")
+        for t in templates:
+            admin_flag = " [ADMIN]" if t['is_admin_template'] else ""
+            print(f"  - {t['template_id']}: {t['template_name']} (tone: {t['tone']}){admin_flag}")
+
+        print("\n✓ Template management completed successfully!")
+
+    except Exception as e:
+        print(f"ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+    finally:
+        await pool.release(conn)
+        await pool.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(manage_templates())
