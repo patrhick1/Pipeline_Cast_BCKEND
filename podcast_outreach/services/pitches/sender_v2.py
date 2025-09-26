@@ -326,9 +326,9 @@ class PitchSenderServiceV2:
                     body=body,
                     thread_id=thread_id,  # Include thread_id if this is a follow-up
                     reply_to_message_id=reply_to_message_id,  # Make it a reply to parent
-                    tracking=True,  # Enable full tracking for campaigns
-                    track_opens=True,
-                    track_links=True
+                    tracking=False,  # Disabled for better deliverability
+                    track_opens=False,  # Open tracking disabled to improve deliverability
+                    track_links=True  # Keep link tracking for engagement metrics
                 )
                 
                 message_id = send_result.get("id") or send_result.get("message_id")

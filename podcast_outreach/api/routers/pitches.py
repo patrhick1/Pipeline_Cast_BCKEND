@@ -22,6 +22,7 @@ from ..schemas.pitch_schemas import (
 # Import services
 from podcast_outreach.services.pitches.generator import PitchGeneratorService
 from podcast_outreach.services.pitches.sender_v2 import PitchSenderServiceV2
+from podcast_outreach.services.pitches.template_selector import get_followup_template_id, get_initial_pitch_template_id
 
 # Import modular queries
 from podcast_outreach.database.queries import pitches as pitch_queries
@@ -269,14 +270,11 @@ async def get_pitch_metrics(
             SELECT
                 COUNT(*) as total_pitches,
                 COUNT(CASE WHEN p.pitch_state = 'sent' THEN 1 END) as sent,
-                COUNT(CASE WHEN p.pitch_state = 'opened' THEN 1 END) as opened,
                 COUNT(CASE WHEN p.pitch_state = 'clicked' THEN 1 END) as clicked,
                 COUNT(CASE WHEN p.pitch_state IN ('replied', 'replied_interested') THEN 1 END) as replied,
                 COUNT(CASE WHEN p.pitch_state = 'bounced' THEN 1 END) as bounced,
                 COUNT(CASE WHEN p.pitch_state IN ('live', 'paid') THEN 1 END) as converted,
-                COUNT(CASE WHEN p.open_count > 0 THEN 1 END) as total_opened,
                 COUNT(CASE WHEN p.click_count > 0 THEN 1 END) as total_clicked,
-                AVG(p.open_count) as avg_opens_per_pitch,
                 AVG(p.click_count) as avg_clicks_per_pitch
             FROM pitches p
             JOIN campaigns c ON p.campaign_id = c.campaign_id
@@ -288,19 +286,19 @@ async def get_pitch_metrics(
         # Calculate rates
         total = metrics['total_pitches'] or 0
         sent = metrics['sent'] or 0
-        opened = metrics['total_opened'] or 0
+        clicked = metrics['total_clicked'] or 0
         replied = metrics['replied'] or 0
         converted = metrics['converted'] or 0
 
         return {
             "total_sent": sent,
-            "open_rate": round((opened / sent * 100) if sent > 0 else 0, 2),
+            "click_rate": round((clicked / sent * 100) if sent > 0 else 0, 2),
             "reply_rate": round((replied / sent * 100) if sent > 0 else 0, 2),
             "acceptance_rate": round((converted / sent * 100) if sent > 0 else 0, 2),
             "average_response_time": -1, # Placeholder
             "by_status": {
               "pending": total - sent,
-              "opened": opened,
+              "clicked": clicked,
               "replied": replied,
               "accepted": converted,
               "rejected": metrics['bounced'] or 0
@@ -354,9 +352,26 @@ async def generate_pitches_batch_api(
                         "error": "You don't have permission to generate pitches for this match"
                     })
                     continue
+            # Select appropriate template based on pitch type and user role
+            pitch_type = getattr(request, 'pitch_type', 'initial')
+            if pitch_type == "initial":
+                selected_template_id = get_initial_pitch_template_id(
+                    user=user,
+                    requested_template_id=request.pitch_template_id
+                )
+            else:
+                selected_template_id = get_followup_template_id(
+                    pitch_type=pitch_type,
+                    user=user,
+                    requested_template_id=request.pitch_template_id
+                )
+
             result = await generator_service.generate_pitch_for_match(
                 match_id=request.match_id,
-                pitch_template_id=request.pitch_template_id
+                pitch_template_id=selected_template_id,
+                pitch_type=pitch_type,
+                parent_pitch_gen_id=getattr(request, 'parent_pitch_gen_id', None),
+                follow_up_delay_days=getattr(request, 'follow_up_delay_days', None)
             )
             
             if result.get("status") == "success":
@@ -410,9 +425,22 @@ async def generate_pitch_for_match_api(
             )
     generator_service = PitchGeneratorService()
     try:
+        # Select appropriate template based on pitch type and user role
+        if request_data.pitch_type == "initial":
+            selected_template_id = get_initial_pitch_template_id(
+                user=user,
+                requested_template_id=request_data.pitch_template_id
+            )
+        else:
+            selected_template_id = get_followup_template_id(
+                pitch_type=request_data.pitch_type,
+                user=user,
+                requested_template_id=request_data.pitch_template_id
+            )
+
         result = await generator_service.generate_pitch_for_match(
             match_id=request_data.match_id,
-            pitch_template_id=request_data.pitch_template_id,
+            pitch_template_id=selected_template_id,
             pitch_type=request_data.pitch_type,
             parent_pitch_gen_id=request_data.parent_pitch_gen_id,
             follow_up_delay_days=request_data.follow_up_delay_days
@@ -1449,11 +1477,18 @@ async def generate_followup_pitch(
         else:
             next_type = 'custom'
 
+        # Determine the appropriate template based on user role and pitch type
+        selected_template_id = get_followup_template_id(
+            pitch_type=next_type,
+            user=user,
+            requested_template_id=request.template_id
+        )
+
         # Generate the follow-up
         generator_service = PitchGeneratorService()
         result = await generator_service.generate_pitch_for_match(
             match_id=match_id,
-            pitch_template_id=request.template_id,
+            pitch_template_id=selected_template_id,
             pitch_type=next_type,
             parent_pitch_gen_id=last_pitch['pitch_gen_id']
         )
@@ -1484,7 +1519,7 @@ async def generate_followups_bulk_for_campaign(
     user: dict = Depends(get_current_user)
 ):
     """
-    Bulk generate follow-up pitches for all AI-generated initial pitches in a campaign that are awaiting review.
+    Bulk generate follow-up pitches for all AI-generated pitches in a campaign.
 
     This endpoint:
     1. Finds all AI-generated pitches of the specified type (default: initial) in the campaign
@@ -1492,6 +1527,7 @@ async def generate_followups_bulk_for_campaign(
     3. Generates the appropriate follow-up for each (e.g., follow_up_1 for initial pitches)
     4. Returns a summary of successful and failed generations
 
+    Note: Paid users can generate follow-ups before sending initial pitches (no approval required).
     Available to paid users and admin/staff only.
     """
     # Check if user has access to AI pitch generation
@@ -1510,16 +1546,15 @@ async def generate_followups_bulk_for_campaign(
         )
 
     try:
-        # Get all matches with approved status in this campaign
+        # Get all matches in this campaign (no approval required for follow-up planning)
         matches = await match_queries.get_all_match_suggestions_enriched(
-            campaign_id=campaign_id,
-            status="client_approved"
+            campaign_id=campaign_id
         )
 
         if not matches:
             return {
                 "status": "completed",
-                "message": "No approved matches found in this campaign",
+                "message": "No matches found in this campaign",
                 "results": {"successful": [], "failed": [], "skipped": []}
             }
 
@@ -1593,18 +1628,19 @@ async def generate_followups_bulk_for_campaign(
                     })
                     continue
 
-                # Check if the parent pitch is approved/ready
-                if not last_pitch_of_type.get('send_ready_bool'):
-                    results["skipped"].append({
-                        "match_id": match_id,
-                        "reason": f"Parent {pitch_type_filter} pitch not approved yet"
-                    })
-                    continue
+                # Note: No approval check needed - paid users can plan follow-ups before sending
+
+                # Determine the appropriate template based on user role and pitch type
+                selected_template_id = get_followup_template_id(
+                    pitch_type=next_pitch_type,
+                    user=user,
+                    requested_template_id=template_id
+                )
 
                 # Generate the follow-up
                 result = await generator_service.generate_pitch_for_match(
                     match_id=match_id,
-                    pitch_template_id=template_id,  # Use provided template or None for default
+                    pitch_template_id=selected_template_id,
                     pitch_type=next_pitch_type,
                     parent_pitch_gen_id=last_pitch_of_type['pitch_gen_id'],
                     follow_up_delay_days=7  # Default delay

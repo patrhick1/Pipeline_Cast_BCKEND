@@ -82,7 +82,8 @@ class PodscanAPIClient(PodcastAPIClient):
         params = {
             'order_by': kwargs.get('order_by', 'posted_at'),
             'order_dir': kwargs.get('order_dir', 'desc'),
-            'per_page': kwargs.get('per_page', 10)
+            'per_page': kwargs.get('per_page', 10),
+            'page': kwargs.get('page', 1)  # Add page parameter for pagination
         }
         logger.info(f"Fetching Podscan episodes for {podcast_id} with params: {params}")
         try:

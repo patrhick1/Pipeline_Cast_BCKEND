@@ -526,8 +526,8 @@ async def send_admin_email(
             bcc_emails=request.bcc if request.bcc else None,
             subject=request.subject,
             body=request.body,
-            track_opens=True,  # Enable tracking for admin emails
-            track_links=True
+            track_opens=False,  # Disabled for better deliverability
+            track_links=True  # Keep link tracking for engagement metrics
         )
 
         logger.info(

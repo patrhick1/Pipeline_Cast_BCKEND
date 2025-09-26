@@ -194,10 +194,15 @@ class TaskScheduler:
     
     async def start(self):
         """Start the scheduler"""
+        # Safety check: Don't start in development mode
+        if not IS_PRODUCTION:
+            logger.warning("TaskScheduler.start() called in development mode - scheduler will not run")
+            return
+
         if self.running:
             logger.warning("TaskScheduler is already running")
             return
-        
+
         self.running = True
         try:
             loop = asyncio.get_running_loop()
@@ -206,7 +211,7 @@ class TaskScheduler:
             logger.error("No running event loop to start scheduler")
             self.running = False
             return
-        logger.info("TaskScheduler started")
+        logger.info("TaskScheduler started in production mode")
     
     async def stop(self):
         """Stop the scheduler"""
@@ -221,6 +226,11 @@ class TaskScheduler:
     
     async def _scheduler_loop(self):
         """Main scheduler loop with concurrency controls"""
+        # Extra safety check
+        if not IS_PRODUCTION:
+            logger.error("_scheduler_loop should not run in development mode!")
+            return
+
         while self.running:
             try:
                 current_time = datetime.now()

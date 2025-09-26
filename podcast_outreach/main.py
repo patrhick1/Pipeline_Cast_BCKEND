@@ -97,19 +97,18 @@ async def lifespan(app: FastAPI):
     notification_service = get_notification_service()
     logger.info("Notification service initialized.")
     
-    # Initialize and start task scheduler
-    scheduler = initialize_scheduler(task_manager)
-    
-    # In production, delay scheduler start to prevent memory spikes
+    # Only initialize and start task scheduler in production
     if IS_PRODUCTION:
-        logger.info("Production mode: Implementing 60-second startup delay to prevent memory spikes")
-        # Start scheduler but don't let it run tasks immediately
+        logger.info("Production mode: Initializing task scheduler")
+        scheduler = initialize_scheduler(task_manager)
+
+        # Implement 60-second startup delay to prevent memory spikes
+        logger.info("Implementing 60-second startup delay to prevent memory spikes")
         scheduler.running = False
         asyncio.create_task(_delayed_scheduler_start(scheduler))
         logger.info("Task scheduler initialized, will start after delay.")
     else:
-        await scheduler.start()
-        logger.info("Task scheduler started.")
+        logger.info("Development mode: Task scheduler DISABLED - no automated tasks will run")
 
     if ENABLE_LLM_TEST_DASHBOARD:
         logger.info("ENABLE_LLM_TEST_DASHBOARD is true. Attempting to load test runner routes.")

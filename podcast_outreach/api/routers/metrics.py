@@ -57,16 +57,7 @@ async def get_pitch_event_timeline(pitch_id: str):
             }
             
             # Add type-specific metadata
-            if event["event_type"] == "opened":
-                timeline_entry["metadata"]["ip_address"] = str(event["ip_address"]) if event["ip_address"] else None
-                timeline_entry["metadata"]["user_agent"] = event["user_agent"]
-                # Calculate confidence based on user agent
-                if event["user_agent"] and "Mozilla" in event["user_agent"]:
-                    timeline_entry["confidence"] = "high"
-                else:
-                    timeline_entry["confidence"] = "medium"
-                    
-            elif event["event_type"] == "clicked":
+            if event["event_type"] == "clicked":
                 timeline_entry["metadata"]["link_url"] = event["link_url"]
                 timeline_entry["confidence"] = "high"  # Clicks are high confidence
                 
@@ -95,13 +86,6 @@ async def get_pitch_event_timeline(pitch_id: str):
                     "provider": pitch.get("email_provider", "unknown"),
                     "message_id": pitch.get("nylas_message_id")
                 }
-            })
-            
-        if pitch["opened_ts"]:
-            base_timeline.append({
-                "type": "first_opened",
-                "timestamp": pitch["opened_ts"].isoformat(),
-                "metadata": {"total_opens": pitch.get("open_count", 1)}
             })
             
         if pitch["clicked_ts"]:
@@ -157,15 +141,13 @@ async def get_campaign_metrics(
         
         # Get pitch statistics
         pitch_stats = await db.fetch_one("""
-            SELECT 
+            SELECT
                 COUNT(*) as total_pitches,
                 COUNT(CASE WHEN pitch_state = 'sent' THEN 1 END) as sent,
-                COUNT(CASE WHEN pitch_state = 'opened' THEN 1 END) as opened,
                 COUNT(CASE WHEN pitch_state = 'clicked' THEN 1 END) as clicked,
                 COUNT(CASE WHEN pitch_state = 'replied' THEN 1 END) as replied,
                 COUNT(CASE WHEN pitch_state = 'bounced' THEN 1 END) as bounced,
                 COUNT(placement_id) as placements_created,
-                AVG(open_count) as avg_opens_per_email,
                 AVG(click_count) as avg_clicks_per_email,
                 COUNT(CASE WHEN bounce_type = 'hard' THEN 1 END) as hard_bounces,
                 COUNT(CASE WHEN bounce_type = 'soft' THEN 1 END) as soft_bounces
@@ -193,7 +175,6 @@ async def get_campaign_metrics(
             SELECT 
                 DATE(send_ts) as date,
                 COUNT(*) as sent,
-                COUNT(CASE WHEN opened_ts IS NOT NULL THEN 1 END) as opened,
                 COUNT(CASE WHEN clicked_ts IS NOT NULL THEN 1 END) as clicked,
                 COUNT(CASE WHEN reply_ts IS NOT NULL THEN 1 END) as replied
             FROM pitches
@@ -217,7 +198,6 @@ async def get_campaign_metrics(
             "summary": {
                 "total_pitches": pitch_stats["total_pitches"],
                 "total_sent": sent,
-                "total_opened": pitch_stats["opened"],
                 "total_clicked": pitch_stats["clicked"],
                 "total_replied": pitch_stats["replied"],
                 "total_bounced": pitch_stats["bounced"],
@@ -225,14 +205,12 @@ async def get_campaign_metrics(
             },
             "rates": {
                 "send_rate": round((sent / total) * 100, 2) if total > 0 else 0,
-                "open_rate": round((pitch_stats["opened"] / sent) * 100, 2) if sent > 0 else 0,
                 "click_rate": round((pitch_stats["clicked"] / sent) * 100, 2) if sent > 0 else 0,
                 "reply_rate": round((pitch_stats["replied"] / sent) * 100, 2) if sent > 0 else 0,
                 "bounce_rate": round((pitch_stats["bounced"] / sent) * 100, 2) if sent > 0 else 0,
                 "booking_rate": round((pitch_stats["placements_created"] / sent) * 100, 2) if sent > 0 else 0
             },
             "engagement": {
-                "avg_opens_per_email": round(pitch_stats["avg_opens_per_email"] or 0, 2),
                 "avg_clicks_per_email": round(pitch_stats["avg_clicks_per_email"] or 0, 2)
             },
             "deliverability": {
@@ -252,7 +230,6 @@ async def get_campaign_metrics(
                 {
                     "date": day["date"].isoformat() if day["date"] else None,
                     "sent": day["sent"],
-                    "opened": day["opened"],
                     "clicked": day["clicked"],
                     "replied": day["replied"]
                 }
@@ -283,11 +260,10 @@ async def get_campaign_deliverability(campaign_id: str):
         
         # Get domain-level stats
         domain_stats = await db.fetch_all("""
-            SELECT 
+            SELECT
                 SUBSTRING(m.contact_email FROM '@(.+)') as domain,
                 COUNT(p.pitch_id) as total_sent,
-                COUNT(CASE WHEN p.bounce_type IS NOT NULL THEN 1 END) as bounced,
-                COUNT(CASE WHEN p.opened_ts IS NOT NULL THEN 1 END) as opened
+                COUNT(CASE WHEN p.bounce_type IS NOT NULL THEN 1 END) as bounced
             FROM pitches p
             JOIN media m ON p.media_id = m.media_id
             WHERE p.campaign_id = $1
@@ -326,9 +302,7 @@ async def get_campaign_deliverability(campaign_id: str):
                     "domain": d["domain"],
                     "total_sent": d["total_sent"],
                     "bounced": d["bounced"],
-                    "opened": d["opened"],
-                    "bounce_rate": round((d["bounced"] / d["total_sent"]) * 100, 2) if d["total_sent"] > 0 else 0,
-                    "open_rate": round((d["opened"] / d["total_sent"]) * 100, 2) if d["total_sent"] > 0 else 0
+                    "bounce_rate": round((d["bounced"] / d["total_sent"]) * 100, 2) if d["total_sent"] > 0 else 0
                 }
                 for d in domain_stats
             ] if domain_stats else [],
@@ -353,14 +327,12 @@ async def get_grant_health(grant_id: str):
     async with get_db_async() as db:
         # Get current usage stats
         usage_stats = await db.fetch_one("""
-            SELECT 
+            SELECT
                 COUNT(CASE WHEN send_ts > NOW() - INTERVAL '24 hours' THEN 1 END) as daily_sent,
                 COUNT(CASE WHEN send_ts > NOW() - INTERVAL '1 hour' THEN 1 END) as hourly_sent,
                 COUNT(CASE WHEN send_ts > NOW() - INTERVAL '1 minute' THEN 1 END) as minute_sent,
-                COUNT(CASE WHEN bounce_type = 'hard' 
-                    AND send_ts > NOW() - INTERVAL '7 days' THEN 1 END) as recent_hard_bounces,
-                AVG(CASE WHEN send_ts > NOW() - INTERVAL '24 hours' 
-                    THEN open_count END) as avg_opens_today
+                COUNT(CASE WHEN bounce_type = 'hard'
+                    AND send_ts > NOW() - INTERVAL '7 days' THEN 1 END) as recent_hard_bounces
             FROM pitches
             WHERE nylas_grant_id = $1
         """, grant_id)
@@ -432,8 +404,7 @@ async def get_grant_health(grant_id: str):
                 }
             },
             "quality_metrics": {
-                "recent_hard_bounces": usage_stats["recent_hard_bounces"],
-                "avg_opens_today": round(usage_stats["avg_opens_today"] or 0, 2)
+                "recent_hard_bounces": usage_stats["recent_hard_bounces"]
             },
             "queue": {
                 "pending": queue_status["pending"] if queue_status else 0,

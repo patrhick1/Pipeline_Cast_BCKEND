@@ -1,9 +1,9 @@
 # podcast_outreach/api/schemas/campaign_schemas.py
 
 import uuid
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional, Dict, Any
-from datetime import datetime, date
+from datetime import datetime, date, time
 
 class CampaignBase(BaseModel):
     person_id: int # Foreign key to PEOPLE table
@@ -34,6 +34,11 @@ class CampaignBase(BaseModel):
     auto_discovery_last_heartbeat: Optional[datetime] = None
     auto_discovery_progress: Optional[Dict[str, Any]] = None
     auto_discovery_error: Optional[str] = None
+    # Smart send fields
+    smart_send_enabled: Optional[bool] = False
+    smart_send_days: Optional[List[int]] = None
+    smart_send_start_time: Optional[time] = None
+    smart_send_end_time: Optional[time] = None
 
 class CampaignCreate(CampaignBase):
     campaign_id: uuid.UUID = Field(default_factory=uuid.uuid4) # Client can provide or defaults to new UUID
@@ -62,6 +67,11 @@ class CampaignUpdate(BaseModel):
     # Auto-discovery fields
     auto_discovery_enabled: Optional[bool] = None
     auto_discovery_status: Optional[str] = None  # 'pending', 'running', 'completed', 'disabled', 'error'
+    # Smart send fields
+    smart_send_enabled: Optional[bool] = None
+    smart_send_days: Optional[List[int]] = None
+    smart_send_start_time: Optional[time] = None
+    smart_send_end_time: Optional[time] = None
 
 class CampaignInDB(CampaignBase):
     campaign_id: uuid.UUID
@@ -85,6 +95,16 @@ class QuestionnaireSubmitData(BaseModel):
 
 class SmartSendSettings(BaseModel):
     enabled: bool
-    days: List[int] = Field(..., ge=0, le=6)
+    days: List[int]
     start_time: str  # e.g., "09:00"
     end_time: str    # e.g., "17:00"
+
+    @field_validator('days')
+    @classmethod
+    def validate_days(cls, v):
+        if not isinstance(v, list):
+            raise ValueError("days must be a list")
+        for day in v:
+            if not isinstance(day, int) or day < 0 or day > 6:
+                raise ValueError(f"Each day must be an integer between 0 and 6, got {day}")
+        return v

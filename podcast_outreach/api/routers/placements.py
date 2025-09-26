@@ -144,7 +144,7 @@ async def get_placement_metrics(
             FROM pitches p
             JOIN campaigns c ON p.campaign_id = c.campaign_id
             WHERE c.person_id = $1
-            AND p.pitch_state IN ('sent', 'opened', 'replied', 'clicked', 'replied_interested', 'live', 'paid')
+            AND p.pitch_state IN ('sent', 'replied', 'clicked', 'replied_interested', 'live', 'paid')
             """
             pitch_count_params = [person_id]
             if campaign_id:

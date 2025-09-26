@@ -283,11 +283,17 @@ async def configure_smart_send_api(
 
     # 3. Update database
     try:
+        from datetime import time
+
+        # Parse time strings to time objects
+        start_hour, start_minute = map(int, settings.start_time.split(':'))
+        end_hour, end_minute = map(int, settings.end_time.split(':'))
+
         update_data = {
             "smart_send_enabled": settings.enabled,
             "smart_send_days": settings.days,
-            "smart_send_start_time": settings.start_time,
-            "smart_send_end_time": settings.end_time
+            "smart_send_start_time": time(start_hour, start_minute),
+            "smart_send_end_time": time(end_hour, end_minute)
         }
         updated_campaign = await campaign_queries.update_campaign(campaign_id, update_data)
         if not updated_campaign:
@@ -676,7 +682,7 @@ async def get_placement_metrics(
         
         # Get total pitches sent for this campaign to calculate placement rate
         # Count pitches in sent state or beyond
-        sent_states = ["sent", "opened", "replied", "clicked", "replied_interested", "live", "paid"]
+        sent_states = ["sent", "replied", "clicked", "replied_interested", "live", "paid"]
         total_pitches = await pitch_queries.count_pitches_by_campaign(
             campaign_id=campaign_id,
             pitch_states=sent_states

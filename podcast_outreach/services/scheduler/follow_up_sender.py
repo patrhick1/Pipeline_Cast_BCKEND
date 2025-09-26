@@ -8,6 +8,7 @@ from podcast_outreach.database.queries import pitches as pitch_queries
 from podcast_outreach.database.queries import pitch_generations as pitch_gen_queries
 from podcast_outreach.services.pitches.sender_v2 import PitchSenderServiceV2
 from podcast_outreach.services.scheduler.scheduling_utils import schedule_next_pitch_in_sequence
+from podcast_outreach.config import IS_PRODUCTION
 
 logger = logging.getLogger(__name__)
 
@@ -15,6 +16,11 @@ async def send_scheduled_follow_ups():
     """
     A background task that finds and sends scheduled pitches that are due.
     """
+    # Only run in production
+    if not IS_PRODUCTION:
+        logger.info("Follow-up sender | Skipping - not in production mode")
+        return
+
     logger.info("Scheduler task: Running send_scheduled_follow_ups...")
     
     query = """

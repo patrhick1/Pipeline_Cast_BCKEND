@@ -199,7 +199,7 @@ async def nylas_webhook_events(
     Supported v3 events:
     - message.created: New message created/received
     - message.updated: Message changed (labels/folder, flags, etc.)
-    - message.opened: Email was opened (tracking must be enabled)
+    - message.opened: Email was opened (no longer tracked - disabled for deliverability)
     - message.link_clicked: Link in email was clicked (tracking must be enabled)
     - thread.replied: Someone replied in the thread (tracking must be enabled)
     - message.bounce_detected: Email bounced
@@ -356,7 +356,9 @@ async def nylas_webhook_events(
             elif event_type == "thread.replied":
                 await handle_thread_replied(event_object, grant_id)
             elif event_type == "message.opened":
-                await handle_message_opened(event_object)
+                # Open tracking disabled for deliverability - skip processing
+                logger.info(f"Ignoring message.opened event - open tracking disabled")
+                pass
             elif event_type == "message.link_clicked":
                 await handle_link_clicked(event_object)
             elif event_type == "message.bounce_detected":
@@ -434,25 +436,7 @@ async def handle_message_sent(event_data: dict):
         logger.warning(f"No pitch found for Nylas message ID: {message_id}")
 
 
-async def handle_message_opened(event_data: dict):
-    """Handle message.opened event (v3)."""
-    # v3 schema: message_id is under event_data, timestamp is under message_data
-    message_id = event_data.get("message_id")
-    opened_at = (event_data.get("message_data") or {}).get("timestamp")
-    
-    if not message_id:
-        return
-    
-    pitch_record = await pitches_nylas.get_pitch_by_nylas_message_id(message_id)
-    
-    if pitch_record and pitch_record.get("pitch_state") != "replied":
-        # Only update to opened if not already replied
-        update_data = {"pitch_state": "opened"}
-        if opened_at:
-            update_data["opened_ts"] = datetime.fromtimestamp(opened_at)
-        
-        await pitch_queries.update_pitch_in_db(pitch_record['pitch_id'], update_data)
-        logger.info(f"Updated pitch {pitch_record['pitch_id']} to 'opened' state")
+# Removed handle_message_opened - open tracking disabled for deliverability
 
 
 async def handle_link_clicked(event_data: dict):

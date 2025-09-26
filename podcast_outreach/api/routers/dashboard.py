@@ -40,7 +40,7 @@ async def get_analytics_summary(user: Dict[str, Any] = Depends(get_current_user)
 
         # Total Pitches Sent
         total_pitches_sent = await pitch_queries.count_pitches_by_state(
-            pitch_states=["sent", "opened", "replied", "clicked", "replied_interested", "live", "paid"],
+            pitch_states=["sent", "replied", "clicked", "replied_interested", "live", "paid"],
             person_id=person_id_filter
         )
 

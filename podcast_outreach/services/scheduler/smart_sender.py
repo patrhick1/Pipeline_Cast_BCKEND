@@ -1,13 +1,14 @@
 # podcast_outreach/services/scheduler/smart_sender.py
 
 import logging
-from datetime import datetime, time
+from datetime import datetime, time, timezone
 import asyncio
 
 from podcast_outreach.database.connection import get_db_pool
 from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.database.queries import pitches as pitch_queries
 from podcast_outreach.services.pitches.sender_v2 import PitchSenderServiceV2
+from podcast_outreach.config import IS_PRODUCTION
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +18,11 @@ async def run_smart_send_for_campaigns():
     """
     A background task to automatically send pitches for campaigns with Smart Send enabled.
     """
+    # Only run in production
+    if not IS_PRODUCTION:
+        logger.info("Smart Send | Skipping - not in production mode")
+        return
+
     logger.info("Smart Send | Running task...")
     pool = await get_db_pool()
     sender_service = PitchSenderServiceV2()

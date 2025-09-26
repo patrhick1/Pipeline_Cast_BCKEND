@@ -128,7 +128,7 @@ class TemplatePreviewResponse(BaseModel):
 
 class FollowUpPitchRequest(BaseModel):
     """Request model for generating a follow-up pitch"""
-    template_id: str = Field(..., description="ID of the pitch template to use for the follow-up")
+    template_id: Optional[str] = Field(None, description="ID of the pitch template to use for the follow-up. If not provided, automatically selects appropriate template based on user role and pitch type")
 
 class PitchGenerationContentUpdate(BaseModel):
     draft_text: Optional[str] = Field(None, description="The updated draft text of the pitch email body.")

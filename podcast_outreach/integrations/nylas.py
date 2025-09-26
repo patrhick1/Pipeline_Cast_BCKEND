@@ -18,6 +18,11 @@ class NylasAPIClient:
     """
     Nylas API client for email sending and management in the PGL system.
     Handles email sending, thread management, and message tracking.
+
+    IMPORTANT: Email open tracking is disabled by default across all methods
+    to improve email deliverability. Tracking pixels can trigger spam filters
+    and reduce inbox placement rates. Link tracking remains available as it
+    has less impact on deliverability.
     """
     
     def __init__(self, grant_id: Optional[str] = None):
@@ -113,16 +118,16 @@ class NylasAPIClient:
             
         # Configure tracking based on parameters
         if tracking:
-            # Full tracking enabled (for campaigns/marketing)
+            # Full tracking mode (but with open tracking disabled for deliverability)
             # Note: v3 doesn't support "thread_replies" in tracking_options
             payload["tracking_options"] = {
-                "opens": True,
+                "opens": False,  # Always disabled for better deliverability
                 "links": True
             }
         else:
             # Selective or no tracking (better deliverability)
             payload["tracking_options"] = {
-                "opens": track_opens,
+                "opens": track_opens,  # Respect the parameter but default should be False
                 "links": track_links
             }
         
@@ -217,8 +222,9 @@ class NylasAPIClient:
             # Add tracking options (Nylas v3 format)
             if tracking_options:
                 # For Nylas v3, tracking_options is a direct field
+                # NOTE: Open tracking is disabled by default for better deliverability
                 request_body["tracking_options"] = {
-                    "opens": tracking_options.get("opens", False),
+                    "opens": tracking_options.get("opens", False),  # Default False for deliverability
                     "links": tracking_options.get("links", False),
                     "thread_replies": tracking_options.get("thread_replies", False),
                     "label": tracking_options.get("label", "pgl-tracking")
