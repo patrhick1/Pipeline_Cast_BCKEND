@@ -20,6 +20,10 @@ class ReplyMessageRequest(BaseModel):
     """Schema for replying to an email message"""
     body: str = Field(..., description="Reply message body")
     reply_all: bool = Field(False, description="Whether to reply to all recipients")
+    to: Optional[List[EmailStr]] = Field(None, description="Override recipient email addresses")
+    cc: Optional[List[EmailStr]] = Field(None, description="CC email addresses")
+    bcc: Optional[List[EmailStr]] = Field(None, description="BCC email addresses")
+    subject: Optional[str] = Field(None, description="Override email subject")
 
 
 class ArchiveThreadRequest(BaseModel):

@@ -115,7 +115,7 @@ class NylasAPIClient:
             payload["thread_id"] = thread_id
         if reply_to_message_id:
             payload["reply_to_message_id"] = reply_to_message_id
-            
+
         # Configure tracking based on parameters
         if tracking:
             # Full tracking mode (but with open tracking disabled for deliverability)
@@ -130,14 +130,31 @@ class NylasAPIClient:
                 "opens": track_opens,  # Respect the parameter but default should be False
                 "links": track_links
             }
-        
+
+        # Prepare custom headers list
+        custom_headers = []
+
+        # Add threading headers if this is a reply
+        if reply_to_message_id:
+            # When replying, we need to set proper threading headers
+            # Nylas should handle this automatically with reply_to_message_id,
+            # but we can add headers to ensure proper threading
+            custom_headers.extend([
+                {"name": "In-Reply-To", "value": f"<{reply_to_message_id}>"},
+                {"name": "References", "value": f"<{reply_to_message_id}>"}
+            ])
+
         # Add headers to improve deliverability (skip if full tracking is on)
         if not tracking:
-            payload["custom_headers"] = [
+            custom_headers.extend([
                 {"name": "X-Mailer", "value": "Gmail"},
                 {"name": "Importance", "value": "Normal"},
                 {"name": "X-Priority", "value": "3"}
-            ]
+            ])
+
+        # Only add custom_headers to payload if there are headers to add
+        if custom_headers:
+            payload["custom_headers"] = custom_headers
             
         # Send via Nylas v3 messages/send endpoint
         url = f"{NYLAS_API_URI}/v3/grants/{self.grant_id}/messages/send"

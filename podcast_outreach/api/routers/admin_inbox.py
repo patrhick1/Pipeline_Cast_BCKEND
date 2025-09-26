@@ -367,15 +367,16 @@ async def admin_reply_to_thread(
             # Get the original message details for proper reply
             if message_id:
                 original_msg_query = """
-                    SELECT sender_email, recipient_emails, cc_emails, subject
-                    FROM email_messages
+                    SELECT nylas_message_id, sender_email, recipient_emails, cc_emails, em.subject
+                    FROM email_messages em
                     WHERE nylas_message_id = $1
                 """
                 original_msg = await db.fetch_one(original_msg_query, message_id)
+                reply_to_msg_id = message_id
             else:
                 # Get the latest message in the thread
                 original_msg_query = """
-                    SELECT sender_email, recipient_emails, cc_emails, subject
+                    SELECT em.nylas_message_id, em.sender_email, em.recipient_emails, em.cc_emails, em.subject
                     FROM email_messages em
                     JOIN email_threads et ON em.thread_id = et.thread_id
                     WHERE et.nylas_thread_id = $1
@@ -383,6 +384,7 @@ async def admin_reply_to_thread(
                     LIMIT 1
                 """
                 original_msg = await db.fetch_one(original_msg_query, thread_id)
+                reply_to_msg_id = original_msg["nylas_message_id"] if original_msg else None
 
         # Prepare recipients for the reply
         to_emails = request.to if request.to else [original_msg["sender_email"]]
@@ -399,7 +401,7 @@ async def admin_reply_to_thread(
                     cc_emails.append(email)
 
         # Use the subject from the original message if not provided
-        subject = request.subject if hasattr(request, 'subject') and request.subject else original_msg.get("subject", "Re: ")
+        subject = request.subject if request.subject else original_msg.get("subject", "Re: ")
         if not subject.startswith("Re:"):
             subject = f"Re: {subject}"
 
@@ -410,11 +412,11 @@ async def admin_reply_to_thread(
         result = client.send_email_v3(
             to_emails=to_emails,
             cc_emails=cc_emails if cc_emails else None,
-            bcc_emails=request.bcc if hasattr(request, 'bcc') else None,
+            bcc_emails=request.bcc if request.bcc else None,
             subject=subject,
             body=request.body,
             thread_id=thread_id,
-            reply_to_message_id=message_id
+            reply_to_message_id=reply_to_msg_id  # Use the message ID we extracted
         )
 
         logger.info(

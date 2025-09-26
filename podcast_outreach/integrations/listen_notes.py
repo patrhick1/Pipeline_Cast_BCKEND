@@ -137,6 +137,70 @@ class ListenNotesAPIClient(PodcastAPIClient):
             logger.exception(f"Unexpected error in ListenNotes get_recommendations for {podcast_id}: {e}")
             return None
 
+    def get_episode_details(self, episode_id: str) -> Optional[Dict[str, Any]]:
+        """Fetches detailed information for a specific episode by its ID.
+
+        Args:
+            episode_id: The ListenNotes episode ID (e.g., '7918fda5d12b473a91c55cbe58c074d3')
+
+        Returns:
+            Episode details including title, description, audio_url, duration_sec, pub_date_ms,
+            transcript, thumbnail, podcast info, and more.
+        """
+        if not episode_id:
+            logger.warning("ListenNotes get_episode_details: episode_id not provided.")
+            return None
+
+        endpoint = f"episodes/{episode_id}"
+
+        logger.info(f"Fetching ListenNotes episode details for ID: {episode_id}")
+        try:
+            response_data = self._request("GET", endpoint)
+            if response_data:
+                logger.info(f"Successfully fetched episode details for {episode_id}")
+                # The response includes: title, description, audio, audio_length_sec,
+                # pub_date_ms, transcript, thumbnail, podcast (nested object), etc.
+                return response_data
+            else:
+                logger.warning(f"ListenNotes get_episode_details for {episode_id} returned empty response")
+                return None
+        except NotFoundError:
+            logger.warning(f"ListenNotes episode with ID {episode_id} not found.")
+            return None
+        except APIClientError as e:
+            logger.error(f"ListenNotes API error fetching episode {episode_id}: {e}")
+            return None
+        except Exception as e:
+            logger.exception(f"Unexpected error fetching ListenNotes episode {episode_id}: {e}")
+            return None
+
+    def get_episode_by_url(self, listennotes_url: str) -> Optional[Dict[str, Any]]:
+        """Fetches episode details from a ListenNotes URL.
+
+        Args:
+            listennotes_url: The ListenNotes episode URL
+                            (e.g., 'https://www.listennotes.com/e/7918fda5d12b473a91c55cbe58c074d3/')
+
+        Returns:
+            Episode details if found, None otherwise.
+        """
+        if not listennotes_url:
+            logger.warning("ListenNotes get_episode_by_url: URL not provided.")
+            return None
+
+        # Extract episode ID from URL
+        # URL format: https://www.listennotes.com/e/{episode_id}/
+        import re
+        match = re.search(r'/e/([a-f0-9]{32})', listennotes_url)
+        if not match:
+            logger.warning(f"Could not extract episode ID from URL: {listennotes_url}")
+            return None
+
+        episode_id = match.group(1)
+        logger.info(f"Extracted episode ID {episode_id} from URL: {listennotes_url}")
+
+        return self.get_episode_details(episode_id)
+
     def get_podcast_episodes(self, podcast_ln_id: str, sort: str = 'recent_first', next_episode_pub_date: Optional[int] = None) -> Optional[List[Dict[str, Any]]]:
         """Fetches episodes for a given ListenNotes podcast ID.
         The free plan for ListenNotes GET /podcasts/{id} returns up to 10 latest episodes.
@@ -145,7 +209,7 @@ class ListenNotesAPIClient(PodcastAPIClient):
         if not podcast_ln_id:
             logger.warning("ListenNotes get_podcast_episodes: podcast_ln_id not provided.")
             return None
-        
+
         endpoint = f"podcasts/{podcast_ln_id}"
         params = {"sort": sort}
         if next_episode_pub_date: # For pagination if ever needed beyond the default 10
