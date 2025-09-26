@@ -374,38 +374,109 @@ async def run_enrichment_pipeline() -> bool:
         return False
 
 async def run_vetting_pipeline() -> bool:
-    """Process discoveries ready for vetting."""
+    """Process discoveries ready for vetting, respecting weekly match limits."""
     try:
         discoveries = await cmd_queries.get_discoveries_ready_for_vetting(limit=20)
-        
+
         if not discoveries:
             logger.info("No discoveries ready for vetting at this time")
             return True
-        
+
         logger.info(f"Processing vetting for {len(discoveries)} discoveries")
-        
+
+        # Group discoveries by campaign to check limits efficiently
+        discoveries_by_campaign = {}
         for discovery in discoveries:
-            try:
-                await cmd_queries.update_enrichment_status(discovery["id"], "in_progress")
-                
-                vetting_result = await _run_vetting_for_discovery(discovery)
-                
-                if vetting_result["success"]:
-                    logger.info(f"Vetting completed for discovery {discovery['id']}: score {vetting_result['score']}")
-                    
-                    # Auto-create matches for high scores
-                    if vetting_result["score"] >= 5.0:
-                        match_result = await _create_match_and_review_task(discovery)
-                        if match_result["success"]:
-                            logger.info(f"Match created for discovery {discovery['id']}: match {match_result['match_id']}")
-                else:
-                    logger.info(f"Vetting failed for discovery {discovery['id']}: {vetting_result['error']}")
-                    
-            except Exception as e:
-                logger.error(f"Error vetting discovery {discovery['id']}: {e}")
-        
+            campaign_id = discovery["campaign_id"]
+            if campaign_id not in discoveries_by_campaign:
+                discoveries_by_campaign[campaign_id] = []
+            discoveries_by_campaign[campaign_id].append(discovery)
+
+        vetted_count = 0
+        skipped_count = 0
+
+        # Process each campaign's discoveries
+        for campaign_id, campaign_discoveries in discoveries_by_campaign.items():
+            # Check current match count for this campaign's user
+            pool = await get_db_pool()
+            async with pool.acquire() as conn:
+                match_status = await conn.fetchrow("""
+                    SELECT
+                        c.person_id,
+                        cp.plan_type,
+                        cp.current_weekly_matches,
+                        cp.weekly_match_allowance,
+                        cp.weekly_match_allowance - cp.current_weekly_matches as remaining_matches
+                    FROM campaigns c
+                    JOIN client_profiles cp ON c.person_id = cp.person_id
+                    WHERE c.campaign_id = $1
+                """, campaign_id)
+
+                if not match_status:
+                    logger.warning(f"Could not get match status for campaign {campaign_id}")
+                    continue
+
+                remaining_matches = match_status['remaining_matches']
+
+                # Skip vetting if user is at or over limit
+                if remaining_matches <= 0:
+                    logger.info(
+                        f"Skipping vetting for campaign {campaign_id}: "
+                        f"User at limit ({match_status['current_weekly_matches']}/{match_status['weekly_match_allowance']})"
+                    )
+
+                    # Mark these discoveries as waiting for limit reset
+                    for discovery in campaign_discoveries:
+                        await cmd_queries.update_vetting_results(
+                            discovery["id"],
+                            discovery.get("vetting_score", 0),
+                            f"Vetting paused - weekly match limit reached ({match_status['current_weekly_matches']}/{match_status['weekly_match_allowance']})",
+                            {},
+                            "limit_reached"
+                        )
+                        skipped_count += 1
+                    continue
+
+            # Process discoveries for this campaign
+            for discovery in campaign_discoveries:
+                try:
+                    # Check if we still have room for matches
+                    if remaining_matches <= 0:
+                        await cmd_queries.update_vetting_results(
+                            discovery["id"],
+                            0,
+                            "Vetting paused - weekly match limit reached during processing",
+                            {},
+                            "limit_reached"
+                        )
+                        skipped_count += 1
+                        logger.info(f"Skipping discovery {discovery['id']} - limit reached during processing")
+                        continue
+
+                    await cmd_queries.update_enrichment_status(discovery["id"], "in_progress")
+
+                    vetting_result = await _run_vetting_for_discovery(discovery)
+
+                    if vetting_result["success"]:
+                        logger.info(f"Vetting completed for discovery {discovery['id']}: score {vetting_result['score']}")
+                        vetted_count += 1
+
+                        # Auto-create matches for high scores
+                        if vetting_result["score"] >= 5.0:
+                            match_result = await _create_match_and_review_task(discovery)
+                            if match_result["success"]:
+                                logger.info(f"Match created for discovery {discovery['id']}: match {match_result['match_id']}")
+                                # Decrement remaining matches after successful creation
+                                remaining_matches -= 1
+                    else:
+                        logger.info(f"Vetting failed for discovery {discovery['id']}: {vetting_result['error']}")
+
+                except Exception as e:
+                    logger.error(f"Error vetting discovery {discovery['id']}: {e}")
+
+        logger.info(f"Vetting pipeline completed: {vetted_count} vetted, {skipped_count} skipped due to limits")
         return True
-        
+
     except Exception as e:
         logger.error(f"Error in vetting pipeline: {e}")
         return False
