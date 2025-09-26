@@ -571,8 +571,17 @@ async def get_inbox_threads(
         
         total = await db.fetch_val(count_query, *count_params) if count_params else await db.fetch_val(count_query)
         
+    # Format threads to ensure campaign_id is properly formatted
+    formatted_threads = []
+    for thread in threads:
+        thread_dict = dict(thread)
+        # Ensure campaign_id is formatted as string
+        if "campaign_id" in thread_dict:
+            thread_dict["campaign_id"] = str(thread_dict["campaign_id"]) if thread_dict["campaign_id"] else None
+        formatted_threads.append(thread_dict)
+
     return {
-        "threads": [dict(t) for t in threads] if threads else [],
+        "threads": formatted_threads,
         "total": total,
         "page": page,
         "size": size,

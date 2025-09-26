@@ -138,6 +138,7 @@ async def get_admin_inbox_threads(
                         et.message_count,
                         et.last_message_at,
                         et.participant_emails,
+                        et.campaign_id,  -- Add campaign_id to identify which campaign this thread belongs to
                         -- Get latest message details
                         (SELECT snippet FROM email_messages WHERE thread_id = et.thread_id ORDER BY message_date DESC LIMIT 1) as snippet,
                         (SELECT sender_name FROM email_messages WHERE thread_id = et.thread_id ORDER BY message_date DESC LIMIT 1) as from_name,
@@ -182,7 +183,8 @@ async def get_admin_inbox_threads(
                 "unread": thread["unread"],
                 "starred": thread["starred"],
                 "folder": thread["folder"],
-                "message_count": thread["message_count"]
+                "message_count": thread["message_count"],
+                "campaign_id": str(thread["campaign_id"]) if thread["campaign_id"] else None
             })
 
         return {
