@@ -135,10 +135,14 @@ async def get_admin_inbox_threads(
                         et.thread_id,
                         et.nylas_thread_id,
                         et.subject,
-                        et.message_count,
+                        (SELECT COUNT(*) FROM email_messages WHERE thread_id = et.thread_id) as message_count,
                         et.last_message_at,
                         et.participant_emails,
                         et.campaign_id,  -- Add campaign_id to identify which campaign this thread belongs to
+                        -- Get media_id, fallback to pitch's media_id if null
+                        COALESCE(et.media_id, (SELECT media_id FROM pitches WHERE pitch_id = et.pitch_id)) as media_id,
+                        -- Get media information using the resolved media_id
+                        (SELECT name FROM media WHERE media_id = COALESCE(et.media_id, (SELECT media_id FROM pitches WHERE pitch_id = et.pitch_id))) as media_name,
                         -- Get latest message details
                         (SELECT snippet FROM email_messages WHERE thread_id = et.thread_id ORDER BY message_date DESC LIMIT 1) as snippet,
                         (SELECT sender_name FROM email_messages WHERE thread_id = et.thread_id ORDER BY message_date DESC LIMIT 1) as from_name,
@@ -184,7 +188,9 @@ async def get_admin_inbox_threads(
                 "starred": thread["starred"],
                 "folder": thread["folder"],
                 "message_count": thread["message_count"],
-                "campaign_id": str(thread["campaign_id"]) if thread["campaign_id"] else None
+                "campaign_id": str(thread["campaign_id"]) if thread["campaign_id"] else None,
+                "media_id": thread["media_id"],
+                "media_name": thread["media_name"]
             })
 
         return {
@@ -210,6 +216,7 @@ async def get_admin_thread_details(
     """
     Fetches the full content and messages of a specific email thread.
     The logic is similar to the client-facing endpoint but for admin access.
+    Automatically marks all messages in the thread as read.
 
     Args:
         thread_id: The Nylas thread ID
@@ -225,20 +232,35 @@ async def get_admin_thread_details(
                     et.thread_id as internal_thread_id,
                     et.nylas_thread_id,
                     et.subject,
-                    et.message_count,
+                    (SELECT COUNT(*) FROM email_messages WHERE thread_id = et.thread_id) as message_count,
                     et.participant_emails as participants,
                     et.pitch_id,
                     et.placement_id,
                     et.campaign_id,
+                    -- Get media_id, fallback to pitch's media_id if null
+                    COALESCE(et.media_id, p.media_id) as media_id,
                     et.first_reply_at,
-                    et.last_reply_at
+                    et.last_reply_at,
+                    -- Get media information using resolved media_id
+                    m.name as media_name,
+                    m.image_url as media_image_url,
+                    m.website as media_website
                 FROM email_threads et
+                LEFT JOIN pitches p ON et.pitch_id = p.pitch_id
+                LEFT JOIN media m ON COALESCE(et.media_id, p.media_id) = m.media_id
                 WHERE et.nylas_thread_id = $1
             """
             thread = await db.fetch_one(thread_details_query, thread_id)
 
             if not thread:
                 raise HTTPException(status_code=404, detail="Thread not found")
+
+            # Mark all messages in this thread as read (auto-mark on open)
+            await db.execute("""
+                UPDATE email_messages
+                SET unread = false
+                WHERE thread_id = $1 AND unread = true
+            """, thread["internal_thread_id"])
 
             # Get all messages in the thread
             messages_query = """
@@ -310,6 +332,10 @@ async def get_admin_thread_details(
                 "pitch_id": thread["pitch_id"],
                 "placement_id": thread["placement_id"],
                 "campaign_id": str(thread["campaign_id"]) if thread["campaign_id"] else None,
+                "media_id": thread["media_id"],
+                "media_name": thread["media_name"],
+                "media_image_url": thread["media_image_url"],
+                "media_website": thread["media_website"],
                 "first_reply_at": thread["first_reply_at"],
                 "last_reply_at": thread["last_reply_at"]
             },
@@ -650,6 +676,53 @@ async def send_admin_email(
         raise
     except Exception as e:
         logger.error(f"Error sending admin email: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/threads/{thread_id}/mark-read", summary="Mark Thread as Read")
+async def mark_admin_thread_read(
+    thread_id: str,
+    current_user: dict = Depends(get_staff_user)
+):
+    """
+    Mark all messages in a thread as read.
+
+    Args:
+        thread_id: The Nylas thread ID
+
+    Returns:
+        Success status with count of messages updated
+    """
+    try:
+        async with get_db_async() as db:
+            # First get the internal thread_id from nylas_thread_id
+            thread = await db.fetch_one("""
+                SELECT thread_id FROM email_threads
+                WHERE nylas_thread_id = $1
+            """, thread_id)
+
+            if not thread:
+                raise HTTPException(status_code=404, detail="Thread not found")
+
+            # Update all messages in the thread to mark as read
+            result = await db.execute("""
+                UPDATE email_messages
+                SET unread = false
+                WHERE thread_id = $1 AND unread = true
+            """, thread["thread_id"])
+
+            logger.info(f"Admin {current_user.get('email')} marked thread {thread_id} as read")
+
+            return {
+                "status": "success",
+                "thread_id": thread_id,
+                "messages_updated": result
+            }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error marking admin thread as read: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 

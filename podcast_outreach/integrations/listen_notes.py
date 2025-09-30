@@ -235,3 +235,53 @@ class ListenNotesAPIClient(PodcastAPIClient):
         except Exception as e:
             logger.exception(f"Unexpected error fetching ListenNotes episodes for {podcast_ln_id}: {e}")
             return None
+
+    def search_episodes(self, query: str, **kwargs) -> Optional[Dict[str, Any]]:
+        """Search specifically for episodes (not podcasts).
+
+        Args:
+            query: Search query string
+            **kwargs: Optional parameters:
+                - sort_by_date: Sort by date (0 or 1, default 1)
+                - offset: Pagination offset (default 0)
+                - language: Language filter (default "English")
+                - region: Region filter (default "us")
+                - published_after: Unix timestamp in milliseconds
+                - published_before: Unix timestamp in milliseconds
+                - safe_mode: Safe mode (0 or 1, default 0)
+                - page_size: Number of results per page (default 10)
+
+        Returns:
+            Search results with 'results' key containing list of episodes
+        """
+        endpoint = "search"
+        params = {
+            "q": query,
+            "type": "episode",  # Force episode search
+            "sort_by_date": kwargs.get("sort_by_date", 1),
+            "offset": kwargs.get("offset", 0),
+            "language": kwargs.get("language", "English"),
+            "region": kwargs.get("region", "us"),
+            "safe_mode": kwargs.get("safe_mode", 0),
+            "page_size": kwargs.get("page_size", 10)
+        }
+
+        # Add optional timestamp filters
+        if "published_after" in kwargs:
+            params["published_after"] = kwargs["published_after"]
+        if "published_before" in kwargs:
+            params["published_before"] = kwargs["published_before"]
+        if "genre_ids" in kwargs:
+            params["genre_ids"] = kwargs["genre_ids"]
+        if "ocid" in kwargs:
+            params["ocid"] = kwargs["ocid"]
+
+        logger.info(f"Searching ListenNotes episodes for query: '{query}' with params: {params}")
+        try:
+            return self._request("GET", endpoint, params=params)
+        except APIClientError as e:
+            logger.error(f"ListenNotes episode search failed: {e}")
+            return None
+        except Exception as e:
+            logger.exception(f"Unexpected error in ListenNotes episode search: {e}")
+            return None

@@ -145,38 +145,53 @@ async def get_inbox_messages(
 
 @router.get("/threads/{thread_id}")
 async def get_thread_details(thread_id: str):
-    """Get full thread with all messages and classifications."""
-    
+    """Get full thread with all messages and classifications. Automatically marks all messages as read."""
+
     async with get_db_async() as db:
         # Get thread info from email_threads
         thread = await db.fetch_one("""
-            SELECT 
+            SELECT
                 et.thread_id as internal_thread_id,
                 et.nylas_thread_id as thread_id,
                 et.subject,
-                et.message_count,
+                (SELECT COUNT(*) FROM email_messages WHERE thread_id = et.thread_id) as message_count,
                 false as has_attachments,
                 et.pitch_id,
                 et.placement_id,
                 et.campaign_id,
+                -- Get media_id, fallback to pitch's media_id if null
+                COALESCE(et.media_id, p.media_id) as media_id,
                 -- Get participants from thread_participants
-                (SELECT array_agg(DISTINCT email) 
-                 FROM thread_participants 
-                 WHERE thread_id = et.thread_id) as participants
+                (SELECT array_agg(DISTINCT email)
+                 FROM thread_participants
+                 WHERE thread_id = et.thread_id) as participants,
+                -- Get media information using resolved media_id
+                m.name as media_name,
+                m.image_url as media_image_url,
+                m.website as media_website
             FROM email_threads et
+            LEFT JOIN pitches p ON et.pitch_id = p.pitch_id
+            LEFT JOIN media m ON COALESCE(et.media_id, p.media_id) = m.media_id
             WHERE et.nylas_thread_id = $1
         """, thread_id)
-        
+
         if not thread:
             # Return empty structure if thread not found
             return {
                 "thread": None,
                 "messages": []
             }
-        
+
+        # Mark all messages in this thread as read (auto-mark on open)
+        await db.execute("""
+            UPDATE email_messages
+            SET unread = false
+            WHERE thread_id = $1 AND unread = true
+        """, thread["internal_thread_id"])
+
         # Get all messages in thread from email_messages
         messages = await db.fetch_all("""
-            SELECT 
+            SELECT
                 em.message_id,
                 em.nylas_message_id,
                 em.sender_email,
@@ -227,7 +242,11 @@ async def get_thread_details(thread_id: str):
             "message_count": thread["message_count"],
             "has_attachments": thread["has_attachments"],
             "pitch_id": thread["pitch_id"],
-            "placement_id": thread["placement_id"]
+            "placement_id": thread["placement_id"],
+            "media_id": thread["media_id"],
+            "media_name": thread["media_name"],
+            "media_image_url": thread["media_image_url"],
+            "media_website": thread["media_website"]
         },
         "messages": [dict(m) for m in messages] if messages else [],
         "pitch": dict(pitch_info) if pitch_info else None
@@ -447,50 +466,54 @@ async def get_inbox_threads(
                 et.subject,
                 et.thread_id as internal_thread_id,
                 -- Get latest message details
-                (SELECT snippet FROM email_messages 
-                 WHERE thread_id = et.thread_id 
+                (SELECT snippet FROM email_messages
+                 WHERE thread_id = et.thread_id
                  ORDER BY message_date DESC LIMIT 1) as snippet,
-                (SELECT sender_email FROM email_messages 
-                 WHERE thread_id = et.thread_id 
+                (SELECT sender_email FROM email_messages
+                 WHERE thread_id = et.thread_id
                  ORDER BY message_date DESC LIMIT 1) as from_email,
-                (SELECT sender_name FROM email_messages 
-                 WHERE thread_id = et.thread_id 
+                (SELECT sender_name FROM email_messages
+                 WHERE thread_id = et.thread_id
                  ORDER BY message_date DESC LIMIT 1) as from_name,
                 et.last_message_at as date,
                 -- Get folder from latest message
-                (SELECT folder FROM email_messages 
-                 WHERE thread_id = et.thread_id 
+                (SELECT folder FROM email_messages
+                 WHERE thread_id = et.thread_id
                  ORDER BY message_date DESC LIMIT 1) as folder,
                 -- Get status from latest message
-                (SELECT unread FROM email_messages 
-                 WHERE thread_id = et.thread_id 
+                (SELECT unread FROM email_messages
+                 WHERE thread_id = et.thread_id
                  ORDER BY message_date DESC LIMIT 1) as unread,
-                (SELECT starred FROM email_messages 
-                 WHERE thread_id = et.thread_id 
+                (SELECT starred FROM email_messages
+                 WHERE thread_id = et.thread_id
                  ORDER BY message_date DESC LIMIT 1) as starred,
                 -- Get body content from latest message
-                (SELECT body_text FROM email_messages 
-                 WHERE thread_id = et.thread_id 
+                (SELECT body_text FROM email_messages
+                 WHERE thread_id = et.thread_id
                  ORDER BY message_date DESC LIMIT 1) as body_text,
-                (SELECT body_html FROM email_messages 
-                 WHERE thread_id = et.thread_id 
+                (SELECT body_html FROM email_messages
+                 WHERE thread_id = et.thread_id
                  ORDER BY message_date DESC LIMIT 1) as body_html,
                 -- has_attachments field doesn't exist in email_threads, set false as default
                 false as has_attachments,
-                et.message_count,
-                CASE 
+                (SELECT COUNT(*) FROM email_messages WHERE thread_id = et.thread_id) as message_count,
+                CASE
                     WHEN pl.placement_id IS NOT NULL THEN 'booking_confirmation'
                     WHEN et.last_reply_at IS NOT NULL THEN 'pitch_response'
                     ELSE 'pitch'
                 END as classification,
                 p.pitch_id,
                 et.campaign_id,
-                pl.placement_id
+                pl.placement_id,
+                -- Get media_id, fallback to pitch's media_id if null
+                COALESCE(et.media_id, p.media_id) as media_id,
+                m.name as media_name
             FROM email_threads et
             LEFT JOIN pitches p ON et.pitch_id = p.pitch_id
             LEFT JOIN placements pl ON et.placement_id = pl.placement_id
+            LEFT JOIN media m ON COALESCE(et.media_id, p.media_id) = m.media_id
             WHERE EXISTS (
-                SELECT 1 FROM email_messages em 
+                SELECT 1 FROM email_messages em
                 WHERE em.thread_id = et.thread_id
             )
         """
