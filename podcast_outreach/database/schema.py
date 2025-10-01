@@ -1251,53 +1251,66 @@ def create_email_threads_table(conn):
     apply_timestamp_update_trigger(conn, "email_threads")
 
 def create_email_messages_table(conn):
-    """Create email_messages table to store individual messages."""
+    """Create email_messages table to store individual messages and drafts."""
     sql_statement = """
     CREATE TABLE IF NOT EXISTS email_messages (
         message_id SERIAL PRIMARY KEY,
-        nylas_message_id VARCHAR(255) UNIQUE NOT NULL,
+        nylas_message_id VARCHAR(255) UNIQUE,
         thread_id INTEGER REFERENCES email_threads(thread_id) ON DELETE CASCADE,
-        
+
         -- Message details
-        sender_email TEXT NOT NULL,
+        sender_email TEXT,
         sender_name TEXT,
         recipient_emails TEXT[],
         cc_emails TEXT[],
         bcc_emails TEXT[],
-        
+
         subject TEXT,
         body_text TEXT,
         body_html TEXT,
         snippet TEXT,
-        
+
         -- Metadata
         message_date TIMESTAMPTZ,
         direction VARCHAR(20), -- inbound, outbound
         is_reply BOOLEAN DEFAULT FALSE,
         is_forward BOOLEAN DEFAULT FALSE,
-        
+
         -- Tracking
         opened_at TIMESTAMPTZ,
         clicked_at TIMESTAMPTZ,
         replied_at TIMESTAMPTZ,
-        
+
         -- Inbox-specific fields for unified system
-        folder VARCHAR(50) DEFAULT 'inbox', -- inbox, sent, archive, trash, spam
+        folder VARCHAR(50) DEFAULT 'inbox', -- inbox, sent, archive, trash, spam, drafts
         starred BOOLEAN DEFAULT FALSE,
         unread BOOLEAN DEFAULT TRUE,
         labels TEXT[],
         grant_id VARCHAR(255), -- Nylas grant ID for multi-account support
-        
+
+        -- Draft and scheduling fields
+        message_status VARCHAR(50) DEFAULT 'sent' CHECK (message_status IN ('draft', 'scheduled', 'sent', 'failed')),
+        scheduled_send_at TIMESTAMPTZ,
+        created_by INTEGER REFERENCES people(person_id),
+        last_edited_at TIMESTAMPTZ,
+
         -- Raw data
         raw_message JSONB,
-        
+
         created_at TIMESTAMPTZ DEFAULT NOW()
     );
-    
+
     CREATE INDEX IF NOT EXISTS idx_email_messages_nylas_message_id ON email_messages(nylas_message_id);
     CREATE INDEX IF NOT EXISTS idx_email_messages_thread_id ON email_messages(thread_id);
     CREATE INDEX IF NOT EXISTS idx_email_messages_sender_email ON email_messages(sender_email);
     CREATE INDEX IF NOT EXISTS idx_email_messages_message_date ON email_messages(message_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_email_messages_status ON email_messages(message_status) WHERE message_status IN ('draft', 'scheduled');
+    CREATE INDEX IF NOT EXISTS idx_email_messages_scheduled_send ON email_messages(scheduled_send_at) WHERE message_status = 'scheduled';
+
+    COMMENT ON COLUMN email_messages.message_status IS 'Status of the message: draft (unsent), scheduled (queued for send), sent (delivered), failed (send error)';
+    COMMENT ON COLUMN email_messages.scheduled_send_at IS 'When a scheduled draft should be sent';
+    COMMENT ON COLUMN email_messages.created_by IS 'Person who created this draft/message';
+    COMMENT ON COLUMN email_messages.last_edited_at IS 'Last time a draft was edited';
     """
     execute_sql(conn, sql_statement)
     print("Table EMAIL_MESSAGES created/ensured.")

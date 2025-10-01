@@ -11,6 +11,7 @@ from podcast_outreach.services.tasks.manager import TaskManager
 from podcast_outreach.services.database_service import DatabaseService
 from podcast_outreach.services.scheduler.follow_up_sender import send_scheduled_follow_ups
 from podcast_outreach.services.scheduler.smart_sender import run_smart_send_for_campaigns
+from podcast_outreach.services.scheduler.scheduled_draft_sender import ScheduledDraftSender
 from podcast_outreach.config import IS_PRODUCTION
 
 logger = logging.getLogger(__name__)
@@ -57,7 +58,8 @@ class TaskScheduler:
             'workflow_health_check': asyncio.Semaphore(1),      # Only 1 concurrent
             'match_notifications_morning': asyncio.Semaphore(1), # Only 1 concurrent
             'match_notifications_afternoon': asyncio.Semaphore(1), # Only 1 concurrent
-            'check_expired_subscriptions': asyncio.Semaphore(1)  # Only 1 concurrent
+            'check_expired_subscriptions': asyncio.Semaphore(1),  # Only 1 concurrent
+            'scheduled_draft_sender': asyncio.Semaphore(1)      # Only 1 concurrent
         }
         
         logger.info("TaskScheduler initialized with concurrency controls")
@@ -189,7 +191,15 @@ class TaskScheduler:
             schedule_type=ScheduleType.DAILY,
             time_of_day="01:00"  # 1 AM UTC
         ))
-        
+
+        # Scheduled draft sender - every 1 minute
+        self.register_task(ScheduledTask(
+            name="scheduled_draft_sender",
+            task_function=self._run_scheduled_draft_sender,
+            schedule_type=ScheduleType.INTERVAL,
+            interval_seconds=60  # 1 minute
+        ))
+
         logger.info(f"Registered {len(self.scheduled_tasks)} default background tasks")
     
     async def start(self):
@@ -438,7 +448,18 @@ class TaskScheduler:
                 logger.info(f"Downgraded users: {', '.join(result['users'])}")
         except Exception as e:
             logger.error(f"Error checking expired subscriptions: {e}", exc_info=True)
-    
+
+    async def _run_scheduled_draft_sender(self):
+        """Process and send scheduled drafts."""
+        try:
+            result = await ScheduledDraftSender.process_scheduled_drafts()
+            logger.info(
+                f"Scheduled draft processing completed. "
+                f"Total: {result['total']}, Sent: {result['sent']}, Failed: {result['failed']}"
+            )
+        except Exception as e:
+            logger.error(f"Error processing scheduled drafts: {e}", exc_info=True)
+
     def get_task_status(self) -> Dict[str, Any]:
         """Get status of all scheduled tasks"""
         return {

@@ -8,12 +8,15 @@ to emails sent from the admin_sending_accounts without leaving the platform.
 
 import logging
 from typing import List, Optional, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, Query
+from datetime import datetime
+from fastapi import APIRouter, Depends, HTTPException, Query, Body
+from pydantic import BaseModel
 
 from podcast_outreach.api.dependencies import get_admin_user, get_staff_user
 from podcast_outreach.database.queries import admin_sending_accounts as admin_account_queries
 from podcast_outreach.database.connection import get_db_async
 from podcast_outreach.integrations.nylas import NylasAPIClient
+from podcast_outreach.services.email.draft_manager import DraftManager
 from podcast_outreach.api.schemas.inbox_schemas import (
     ReplyMessageRequest,
     SendEmailRequest,
@@ -113,15 +116,17 @@ async def get_admin_inbox_threads(
             base_conditions = ["et.thread_id = ANY($1::int[])"]
             params = [thread_ids]
 
-            # For folder filtering, we look at the latest message in each thread
+            # For folder filtering, we look at the latest NON-DRAFT message in each thread
             folder_join = ""
             if folder and folder != "all":
-                # Special handling for folder filtering - check the latest message's folder
+                # Special handling for folder filtering - check the latest non-draft message's folder
                 folder_join = f"""
                     INNER JOIN LATERAL (
                         SELECT folder, direction
                         FROM email_messages
                         WHERE thread_id = et.thread_id
+                          AND message_status != 'draft'
+                          AND message_status != 'scheduled'
                         ORDER BY message_date DESC
                         LIMIT 1
                     ) latest_msg ON latest_msg.folder = ${len(params) + 1}
@@ -143,15 +148,15 @@ async def get_admin_inbox_threads(
                         COALESCE(et.media_id, (SELECT media_id FROM pitches WHERE pitch_id = et.pitch_id)) as media_id,
                         -- Get media information using the resolved media_id
                         (SELECT name FROM media WHERE media_id = COALESCE(et.media_id, (SELECT media_id FROM pitches WHERE pitch_id = et.pitch_id))) as media_name,
-                        -- Get latest message details
-                        (SELECT snippet FROM email_messages WHERE thread_id = et.thread_id ORDER BY message_date DESC LIMIT 1) as snippet,
-                        (SELECT sender_name FROM email_messages WHERE thread_id = et.thread_id ORDER BY message_date DESC LIMIT 1) as from_name,
-                        (SELECT sender_email FROM email_messages WHERE thread_id = et.thread_id ORDER BY message_date DESC LIMIT 1) as from_email,
-                        (SELECT recipient_emails FROM email_messages WHERE thread_id = et.thread_id ORDER BY message_date DESC LIMIT 1) as recipient_emails,
-                        (SELECT unread FROM email_messages WHERE thread_id = et.thread_id ORDER BY message_date DESC LIMIT 1) as unread,
-                        (SELECT starred FROM email_messages WHERE thread_id = et.thread_id ORDER BY message_date DESC LIMIT 1) as starred,
-                        (SELECT folder FROM email_messages WHERE thread_id = et.thread_id ORDER BY message_date DESC LIMIT 1) as folder,
-                        (SELECT direction FROM email_messages WHERE thread_id = et.thread_id ORDER BY message_date DESC LIMIT 1) as direction,
+                        -- Get latest NON-DRAFT message details
+                        (SELECT snippet FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled') ORDER BY message_date DESC LIMIT 1) as snippet,
+                        (SELECT sender_name FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled') ORDER BY message_date DESC LIMIT 1) as from_name,
+                        (SELECT sender_email FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled') ORDER BY message_date DESC LIMIT 1) as from_email,
+                        (SELECT recipient_emails FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled') ORDER BY message_date DESC LIMIT 1) as recipient_emails,
+                        (SELECT unread FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled') ORDER BY message_date DESC LIMIT 1) as unread,
+                        (SELECT starred FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled') ORDER BY message_date DESC LIMIT 1) as starred,
+                        (SELECT folder FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled') ORDER BY message_date DESC LIMIT 1) as folder,
+                        (SELECT direction FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled') ORDER BY message_date DESC LIMIT 1) as direction,
                         -- Check if there are any unread messages in the thread
                         EXISTS (SELECT 1 FROM email_messages WHERE thread_id = et.thread_id AND unread = true) as has_unread
                     FROM email_threads et
@@ -726,6 +731,63 @@ async def mark_admin_thread_read(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.post("/threads/{thread_id}/star", summary="Star/Unstar a Thread")
+async def toggle_admin_thread_star(
+    thread_id: str,
+    starred: Optional[bool] = None,
+    current_user: dict = Depends(get_staff_user)
+):
+    """
+    Toggle or set star status for a thread.
+
+    Args:
+        thread_id: The Nylas thread ID
+        starred: Optional boolean to set specific state. If None, toggles current state.
+
+    Returns:
+        Success status with new starred state
+    """
+    try:
+        async with get_db_async() as db:
+            # First get the internal thread_id from nylas_thread_id
+            thread = await db.fetch_one("""
+                SELECT thread_id FROM email_threads
+                WHERE nylas_thread_id = $1
+            """, thread_id)
+
+            if not thread:
+                raise HTTPException(status_code=404, detail="Thread not found")
+
+            # Get current star status if toggling
+            if starred is None:
+                current = await db.fetch_one("""
+                    SELECT starred FROM email_messages
+                    WHERE thread_id = $1
+                    ORDER BY message_date DESC LIMIT 1
+                """, thread["thread_id"])
+
+                new_starred = not (current["starred"] if current else False)
+            else:
+                new_starred = starred
+
+            # Update all messages in thread
+            await db.execute("""
+                UPDATE email_messages
+                SET starred = $1
+                WHERE thread_id = $2
+            """, new_starred, thread["thread_id"])
+
+            logger.info(f"Admin {current_user.get('email')} {'starred' if new_starred else 'unstarred'} thread {thread_id}")
+
+            return {"status": "success", "thread_id": thread_id, "starred": new_starred}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error toggling star status for admin thread {thread_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.get("/accounts", summary="List Available Admin Sending Accounts")
 async def list_admin_accounts(
     active_only: bool = Query(True, description="Only show active accounts"),
@@ -764,4 +826,342 @@ async def list_admin_accounts(
 
     except Exception as e:
         logger.error(f"Error listing admin accounts: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# --- Draft Management Schemas ---
+
+class CreateDraftRequest(BaseModel):
+    to: List[str]
+    subject: str
+    body: str
+    cc: Optional[List[str]] = None
+    bcc: Optional[List[str]] = None
+    thread_id: Optional[str] = None
+    reply_to_message_id: Optional[str] = None
+    scheduled_send_at: Optional[datetime] = None
+
+
+class UpdateDraftRequest(BaseModel):
+    to: Optional[List[str]] = None
+    cc: Optional[List[str]] = None
+    bcc: Optional[List[str]] = None
+    subject: Optional[str] = None
+    body: Optional[str] = None
+    scheduled_send_at: Optional[datetime] = None
+
+
+# --- Draft Management Endpoints ---
+
+@router.post("/drafts", summary="Create Email Draft")
+async def create_admin_draft(
+    request: CreateDraftRequest,
+    account_id: int = Query(..., description="Admin sending account ID to use"),
+    current_user: dict = Depends(get_staff_user)
+):
+    """
+    Create a new email draft for later editing or sending.
+
+    Args:
+        request: Draft details including recipients, subject, and body
+        account_id: The admin sending account to create the draft from
+
+    Returns:
+        Created draft details including draft_id
+    """
+    try:
+        # Get admin account and grant_id
+        grant_id = await get_grant_id_for_account(account_id)
+
+        # Get admin account email to exclude from recipients
+        admin_account = await admin_account_queries.get_admin_sending_account_by_id(account_id)
+        admin_email = admin_account.get("email_address")
+
+        # Smart recipient detection for replies
+        to_emails = request.to
+        if request.thread_id or request.reply_to_message_id:
+            # This is a reply - find the OTHER participant (podcast host)
+            async with get_db_async() as db:
+                # First, try to get recipient from thread participants
+                thread_info = await db.fetch_one("""
+                    SELECT et.participant_emails, et.pitch_id
+                    FROM email_threads et
+                    WHERE et.nylas_thread_id = $1
+                """, request.thread_id)
+
+                host_email = None
+
+                if thread_info:
+                    # Get the participant who is NOT the admin
+                    participants = thread_info.get("participant_emails", [])
+                    for participant in participants:
+                        if participant != admin_email:
+                            host_email = participant
+                            break
+
+                    # If we still don't have host email, try pitch table
+                    if not host_email and thread_info.get("pitch_id"):
+                        pitch = await db.fetch_one("""
+                            SELECT recipient_email
+                            FROM pitches
+                            WHERE pitch_id = $1
+                        """, thread_info["pitch_id"])
+                        if pitch:
+                            host_email = pitch["recipient_email"]
+
+                # If we found the host email, use it for auto-correction
+                if host_email:
+                    # If user provided their own admin email or no email, use host email
+                    if not request.to or admin_email in request.to:
+                        to_emails = [host_email]
+                        logger.info(f"Auto-corrected draft recipient to {host_email}")
+                    # If they provided a different email, keep it
+                    elif request.to and request.to[0] != admin_email:
+                        to_emails = request.to
+
+        # Create draft using DraftManager
+        draft = await DraftManager.create_draft(
+            grant_id=grant_id,
+            to_emails=to_emails,
+            subject=request.subject,
+            body=request.body,
+            created_by=current_user.get("person_id"),
+            cc_emails=request.cc,
+            bcc_emails=request.bcc,
+            thread_id=request.thread_id,
+            reply_to_message_id=request.reply_to_message_id,
+            scheduled_send_at=request.scheduled_send_at
+        )
+
+        logger.info(
+            f"Admin {current_user.get('email')} created draft {draft['message_id']} "
+            f"using account {account_id}"
+        )
+
+        return {
+            "status": "success",
+            "draft_id": draft["message_id"],
+            "message_status": draft["message_status"],
+            "scheduled_send_at": draft.get("scheduled_send_at"),
+            "created_at": draft["created_at"]
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error creating admin draft: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/drafts", summary="List Email Drafts")
+async def list_admin_drafts(
+    account_id: int = Query(..., description="Admin sending account ID"),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    current_user: dict = Depends(get_staff_user)
+):
+    """
+    List all drafts for a specific admin sending account.
+
+    Args:
+        account_id: The admin sending account to list drafts for
+        limit: Maximum number of drafts to return
+        offset: Pagination offset
+
+    Returns:
+        List of drafts with details
+    """
+    try:
+        # Get admin account and grant_id
+        grant_id = await get_grant_id_for_account(account_id)
+
+        # Get drafts using DraftManager
+        drafts = await DraftManager.list_drafts(
+            grant_id=grant_id,
+            limit=limit,
+            offset=offset
+        )
+
+        # Format drafts for response
+        formatted_drafts = []
+        for draft in drafts:
+            formatted_drafts.append({
+                "draft_id": draft["message_id"],
+                "to": draft["recipient_emails"],
+                "cc": draft.get("cc_emails"),
+                "subject": draft["subject"],
+                "snippet": draft.get("snippet") or (draft.get("body_html", "")[:100] if draft.get("body_html") else ""),
+                "status": draft["message_status"],
+                "scheduled_send_at": draft.get("scheduled_send_at"),
+                "last_edited_at": draft.get("last_edited_at"),
+                "created_at": draft["created_at"]
+            })
+
+        return {
+            "drafts": formatted_drafts,
+            "total": len(formatted_drafts),
+            "limit": limit,
+            "offset": offset
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error listing admin drafts: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/drafts/{draft_id}", summary="Get Draft Details")
+async def get_admin_draft(
+    draft_id: int,
+    current_user: dict = Depends(get_staff_user)
+):
+    """
+    Get full details of a specific draft.
+
+    Args:
+        draft_id: The draft message_id to retrieve
+
+    Returns:
+        Complete draft details
+    """
+    try:
+        draft = await DraftManager.get_draft(draft_id)
+
+        if not draft:
+            raise HTTPException(status_code=404, detail="Draft not found")
+
+        return {
+            "draft_id": draft["message_id"],
+            "to": draft["recipient_emails"],
+            "cc": draft.get("cc_emails"),
+            "bcc": draft.get("bcc_emails"),
+            "subject": draft["subject"],
+            "body": draft.get("body_html"),
+            "status": draft["message_status"],
+            "scheduled_send_at": draft.get("scheduled_send_at"),
+            "thread_id": draft.get("thread_id"),
+            "last_edited_at": draft.get("last_edited_at"),
+            "created_at": draft["created_at"]
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting admin draft {draft_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.patch("/drafts/{draft_id}", summary="Update Draft")
+async def update_admin_draft(
+    draft_id: int,
+    request: UpdateDraftRequest,
+    current_user: dict = Depends(get_staff_user)
+):
+    """
+    Update an existing draft.
+
+    Args:
+        draft_id: The draft message_id to update
+        request: Fields to update
+
+    Returns:
+        Updated draft details
+    """
+    try:
+        updated = await DraftManager.update_draft(
+            draft_id=draft_id,
+            to_emails=request.to,
+            cc_emails=request.cc,
+            bcc_emails=request.bcc,
+            subject=request.subject,
+            body=request.body,
+            scheduled_send_at=request.scheduled_send_at
+        )
+
+        logger.info(f"Admin {current_user.get('email')} updated draft {draft_id}")
+
+        return {
+            "status": "success",
+            "draft_id": updated["message_id"],
+            "message_status": updated["message_status"],
+            "scheduled_send_at": updated.get("scheduled_send_at"),
+            "last_edited_at": updated["last_edited_at"]
+        }
+
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        logger.error(f"Error updating admin draft {draft_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/drafts/{draft_id}", summary="Delete Draft")
+async def delete_admin_draft(
+    draft_id: int,
+    account_id: int = Query(..., description="Admin sending account ID"),
+    current_user: dict = Depends(get_staff_user)
+):
+    """
+    Delete a draft permanently.
+
+    Args:
+        draft_id: The draft message_id to delete
+        account_id: Admin account ID for Nylas deletion
+
+    Returns:
+        Success confirmation
+    """
+    try:
+        # Get grant_id for Nylas deletion
+        grant_id = await get_grant_id_for_account(account_id)
+
+        await DraftManager.delete_draft(draft_id=draft_id, grant_id=grant_id)
+
+        logger.info(f"Admin {current_user.get('email')} deleted draft {draft_id}")
+
+        return {
+            "status": "success",
+            "message": "Draft deleted successfully"
+        }
+
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        logger.error(f"Error deleting admin draft {draft_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/drafts/{draft_id}/send", summary="Send Draft Immediately")
+async def send_admin_draft(
+    draft_id: int,
+    current_user: dict = Depends(get_staff_user)
+):
+    """
+    Send a draft immediately.
+
+    Args:
+        draft_id: The draft message_id to send
+
+    Returns:
+        Sent message details
+    """
+    try:
+        sent_message = await DraftManager.send_draft(draft_id)
+
+        logger.info(
+            f"Admin {current_user.get('email')} sent draft {draft_id} "
+            f"as message {sent_message.get('nylas_message_id')}"
+        )
+
+        return {
+            "status": "success",
+            "message_id": sent_message.get("nylas_message_id"),
+            "sent_at": sent_message.get("message_date")
+        }
+
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        logger.error(f"Error sending admin draft {draft_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
