@@ -93,12 +93,12 @@ class DraftManager:
                 else:
                     # Try campaign email account (for client inbox)
                     campaign_account = await db.fetch_one(
-                        "SELECT email_address, sender_name FROM campaign_email_accounts WHERE nylas_grant_id = $1",
+                        "SELECT email_address, display_name FROM campaign_email_accounts WHERE nylas_grant_id = $1",
                         grant_id
                     )
                     if campaign_account:
                         sender_email = campaign_account["email_address"]
-                        sender_name = campaign_account["sender_name"]
+                        sender_name = campaign_account["display_name"]
                     else:
                         # Fallback: get from people table using created_by
                         person = await db.fetch_one(
@@ -413,12 +413,12 @@ class DraftManager:
                     else:
                         # Try campaign email account (for client inbox)
                         campaign_account = await db.fetch_one(
-                            "SELECT email_address, sender_name FROM campaign_email_accounts WHERE nylas_grant_id = $1",
+                            "SELECT email_address, display_name FROM campaign_email_accounts WHERE nylas_grant_id = $1",
                             draft["grant_id"]
                         )
                         if campaign_account:
                             sender_email = campaign_account["email_address"]
-                            sender_name = campaign_account["sender_name"]
+                            sender_name = campaign_account["display_name"]
 
                 # Send via Nylas
                 nylas_client = NylasAPIClient(grant_id=draft["grant_id"])

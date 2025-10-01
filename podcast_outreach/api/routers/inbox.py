@@ -1848,13 +1848,27 @@ async def create_draft(
         Created draft details including draft_id
     """
     try:
-        # Get user's grant_id and email from their profile
+        # Get user's grant_id and email from their campaigns
         async with get_db_async() as db:
+            # First try to get from people table (for staff/admin)
             user_grant = await db.fetch_one("""
                 SELECT nylas_grant_id, email
                 FROM people
-                WHERE person_id = $1
+                WHERE person_id = $1 AND nylas_grant_id IS NOT NULL
             """, current_user.get("person_id"))
+
+            # If not found in people table, get from campaign_email_accounts (for clients)
+            if not user_grant or not user_grant.get("nylas_grant_id"):
+                user_grant = await db.fetch_one("""
+                    SELECT cea.nylas_grant_id, cea.email_address as email
+                    FROM campaign_email_accounts cea
+                    JOIN campaigns c ON cea.campaign_id = c.campaign_id
+                    WHERE c.person_id = $1
+                    AND cea.is_active = true
+                    AND cea.nylas_grant_id IS NOT NULL
+                    ORDER BY cea.created_at DESC
+                    LIMIT 1
+                """, current_user.get("person_id"))
 
             if not user_grant or not user_grant["nylas_grant_id"]:
                 raise HTTPException(
@@ -1958,11 +1972,25 @@ async def list_drafts(
     try:
         # Get user's grant_id
         async with get_db_async() as db:
+            # First try to get from people table (for staff/admin)
             user_grant = await db.fetch_one("""
                 SELECT nylas_grant_id
                 FROM people
-                WHERE person_id = $1
+                WHERE person_id = $1 AND nylas_grant_id IS NOT NULL
             """, current_user.get("person_id"))
+
+            # If not found in people table, get from campaign_email_accounts (for clients)
+            if not user_grant or not user_grant.get("nylas_grant_id"):
+                user_grant = await db.fetch_one("""
+                    SELECT cea.nylas_grant_id
+                    FROM campaign_email_accounts cea
+                    JOIN campaigns c ON cea.campaign_id = c.campaign_id
+                    WHERE c.person_id = $1
+                    AND cea.is_active = true
+                    AND cea.nylas_grant_id IS NOT NULL
+                    ORDER BY cea.created_at DESC
+                    LIMIT 1
+                """, current_user.get("person_id"))
 
             if not user_grant or not user_grant["nylas_grant_id"]:
                 return {"drafts": [], "total": 0, "limit": limit, "offset": offset}

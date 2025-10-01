@@ -511,6 +511,21 @@ class PitchGeneratorService:
                 response = await self.llm.ainvoke(messages)
                 generated_email_body = response.content
 
+                # BUGFIX: Strip "Subject: ..." line if AI incorrectly adds it to body
+                # Claude sometimes adds subject line despite instructions not to
+                import re
+                if generated_email_body.strip().startswith('Subject:'):
+                    # Remove first line (the subject) and any blank lines after it
+                    lines = generated_email_body.split('\n')
+                    # Find first non-empty line that's not the subject
+                    for i, line in enumerate(lines):
+                        if i == 0:  # Skip first line (Subject:)
+                            continue
+                        if line.strip():  # Found first real content line
+                            generated_email_body = '\n'.join(lines[i:])
+                            logger.warning(f"Stripped 'Subject:' line from AI-generated pitch body: {lines[0][:100]}")
+                            break
+
                 formatted_pitch_prompt = " ".join([m.content for m in messages])
                 prompt_tokens = self._count_tokens(formatted_pitch_prompt)
                 completion_tokens = self._count_tokens(generated_email_body)
