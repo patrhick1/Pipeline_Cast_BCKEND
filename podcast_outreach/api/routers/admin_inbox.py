@@ -116,20 +116,20 @@ async def get_admin_inbox_threads(
             base_conditions = ["et.thread_id = ANY($1::int[])"]
             params = [thread_ids]
 
-            # For folder filtering, we look at the latest NON-DRAFT message in each thread
+            # For folder filtering, check if thread has ANY messages in the requested folder
             folder_join = ""
             if folder and folder != "all":
-                # Special handling for folder filtering - check the latest non-draft message's folder
-                folder_join = f"""
-                    INNER JOIN LATERAL (
-                        SELECT folder, direction
-                        FROM email_messages
-                        WHERE thread_id = et.thread_id
-                          AND message_status NOT IN ('draft', 'scheduled', 'failed')
-                        ORDER BY message_date DESC
-                        LIMIT 1
-                    ) latest_msg ON latest_msg.folder = ${len(params) + 1}
-                """
+                # Show thread if it contains any non-draft messages in the requested folder
+                # This matches Gmail/email client behavior where threads appear in multiple folders
+                base_conditions.append(f"""
+                    EXISTS (
+                        SELECT 1
+                        FROM email_messages em_folder
+                        WHERE em_folder.thread_id = et.thread_id
+                          AND em_folder.folder = ${len(params) + 1}
+                          AND em_folder.message_status NOT IN ('draft', 'scheduled', 'failed')
+                    )
+                """)
                 params.append(folder)
 
             # Query to get threads with their latest message info
