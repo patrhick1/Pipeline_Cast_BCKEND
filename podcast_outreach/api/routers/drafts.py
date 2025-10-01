@@ -220,17 +220,17 @@ async def send_draft(
             # Initialize Nylas client
             nylas_client = NylasAPIClient(grant_id=grant_id)
             
-            # Prepare email data
-            email_data = {
-                "to": [{"email": draft["contact_email"], "name": draft.get("recipient_name", "")}],
-                "subject": f"Re: {draft.get('subject', 'Follow-up')}",
-                "body": draft["draft_content"],
-                "reply_to_message_id": draft.get("message_id"),
-                "thread_id": draft.get("nylas_thread_id")
-            }
-            
+            # Prepare email data for send_email
+            to_emails = [draft["contact_email"]]
+
             # Send the email
-            sent_message = nylas_client.send_email(**email_data)
+            sent_message = nylas_client.send_email(
+                to_emails=to_emails,
+                subject=f"Re: {draft.get('subject', 'Follow-up')}",
+                body=draft["draft_content"],
+                reply_to_message_id=draft.get("message_id"),
+                thread_id=draft.get("nylas_thread_id")
+            )
             
             if sent_message:
                 # Update draft status

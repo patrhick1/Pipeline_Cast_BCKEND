@@ -64,29 +64,32 @@ class NylasAPIClient:
             "raw": data,
         }
     
-    def send_email_v3(self,
-                      to_emails: List[str],
-                      subject: str,
-                      body: str,
-                      cc_emails: Optional[List[str]] = None,
-                      bcc_emails: Optional[List[str]] = None,
-                      thread_id: Optional[str] = None,
-                      reply_to_message_id: Optional[str] = None,
-                      tracking: bool = False,
-                      track_opens: bool = False,
-                      track_links: bool = False) -> Dict[str, Any]:
+    def send_email(self,
+                   to_emails: List[str],
+                   subject: str,
+                   body: str,
+                   cc_emails: Optional[List[str]] = None,
+                   bcc_emails: Optional[List[str]] = None,
+                   thread_id: Optional[str] = None,
+                   reply_to_message_id: Optional[str] = None,
+                   tracking: bool = False,
+                   track_opens: bool = False,
+                   track_links: bool = False) -> Dict[str, Any]:
         """
-        Send email using Nylas v3 API directly (no draft creation).
-        
+        Send email using Nylas API directly (no draft creation).
+
         Args:
             to_emails: List of recipient email addresses
             subject: Email subject
             body: Email body (HTML)
             cc_emails: Optional list of CC email addresses
-            bcc_emails: Optional list of BCC email addresses  
+            bcc_emails: Optional list of BCC email addresses
             thread_id: Optional thread ID for replies
             reply_to_message_id: Optional message ID being replied to
-            
+            tracking: Enable full tracking (opens disabled for deliverability)
+            track_opens: Enable open tracking (default False for deliverability)
+            track_links: Enable link tracking
+
         Returns:
             Dict with message details or raises exception on error
         """
@@ -177,127 +180,7 @@ class NylasAPIClient:
             logger.info(f"Email sent successfully. nylas_message_id={payload['id']} thread_id={payload['thread_id']}")
             
             return payload  # Return normalized shape
-    
-    def send_email(self, 
-                   to_email: str,
-                   subject: str,
-                   body: str,
-                   to_name: Optional[str] = None,
-                   cc_emails: Optional[List[Dict[str, str]]] = None,
-                   bcc_emails: Optional[List[Dict[str, str]]] = None,
-                   reply_to_message_id: Optional[str] = None,
-                   attachments: Optional[List[Dict[str, Any]]] = None,
-                   tracking_options: Optional[Dict[str, bool]] = None,
-                   custom_headers: Optional[Dict[str, str]] = None,
-                   send_at: Optional[int] = None) -> Tuple[bool, Dict[str, Any]]:
-        """
-        Send an email using Nylas.
-        
-        Args:
-            to_email: Recipient email address
-            subject: Email subject
-            body: Email body (HTML or plain text)
-            to_name: Recipient name
-            cc_emails: List of CC recipients [{"email": "...", "name": "..."}]
-            bcc_emails: List of BCC recipients
-            reply_to_message_id: Message ID if this is a reply
-            attachments: List of attachment data
-            tracking_options: {"opens": bool, "links": bool, "thread_replies": bool}
-            custom_headers: Custom email headers for tracking
-            send_at: Unix timestamp for scheduled send (optional)
-            
-        Returns:
-            Tuple of (success: bool, result: dict with message_id, thread_id, or error)
-        """
-        try:
-            # Prepare recipients
-            to_list = [{"email": to_email}]
-            if to_name:
-                to_list[0]["name"] = to_name
-            
-            # Build request body according to Nylas v3 API spec
-            request_body = {
-                "to": to_list,
-                "subject": subject,
-                "body": body
-            }
-            
-            # Add optional fields
-            if cc_emails:
-                request_body["cc"] = cc_emails
-            if bcc_emails:
-                request_body["bcc"] = bcc_emails
-            if reply_to_message_id:
-                request_body["reply_to_message_id"] = reply_to_message_id
-            if attachments:
-                request_body["attachments"] = attachments
-            
-            # Add custom headers for tracking
-            if custom_headers:
-                request_body["custom_headers"] = custom_headers  # v3 expects custom_headers on send/draft
-            
-            # Add tracking options (Nylas v3 format)
-            if tracking_options:
-                # For Nylas v3, tracking_options is a direct field
-                # NOTE: Open tracking is disabled by default for better deliverability
-                request_body["tracking_options"] = {
-                    "opens": tracking_options.get("opens", False),  # Default False for deliverability
-                    "links": tracking_options.get("links", False),
-                    "thread_replies": tracking_options.get("thread_replies", False),
-                    "label": tracking_options.get("label", "pgl-tracking")
-                }
-            
-            # Add scheduled send time if provided
-            if send_at:
-                request_body["send_at"] = send_at  # Unix timestamp for scheduled send
-            
-            # Create and send the message
-            logger.info(f"Sending email to {to_email} with subject: {subject}")
-            
-            # Clean up request body - remove None values
-            request_body = {k: v for k, v in request_body.items() if v is not None}
-            
-            # Debug: Log the request body
-            logger.info(f"Request body for draft: {json.dumps(request_body, indent=2)}")
-            
-            try:
-                # First create a draft
-                draft_response = self.client.drafts.create(
-                    self.grant_id,
-                    request_body=request_body
-                )
-            except Exception as e:
-                logger.error(f"Draft creation failed. Grant ID: {self.grant_id}")
-                logger.error(f"Request body type: {type(request_body)}")
-                logger.error(f"Request body keys: {list(request_body.keys())}")
-                raise
-            
-            # Then send the draft
-            message = self.client.drafts.send(
-                self.grant_id,
-                draft_response.data.id
-            )
-            
-            logger.info(f"Email sent successfully. Message ID: {message.data.id}")
-            
-            return True, {
-                "id": message.data.id,  # Use "id" not "message_id" for v3 consistency
-                "thread_id": message.data.thread_id,
-                "draft_id": draft_response.data.id
-            }
-            
-        except NylasApiError as e:
-            logger.error(f"Nylas API error sending email: {e}")
-            error_details = {
-                "error": str(e),
-                "error_type": getattr(e, 'error_type', 'unknown'),
-                "request_id": getattr(e, 'request_id', None)
-            }
-            return False, error_details
-        except Exception as e:
-            logger.exception(f"Unexpected error sending email: {e}")
-            return False, {"error": str(e)}
-    
+
     def get_message(self, message_id: str) -> Optional[Dict[str, Any]]:
         """Get a specific message by ID."""
         try:

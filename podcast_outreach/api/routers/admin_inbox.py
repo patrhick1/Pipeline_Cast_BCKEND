@@ -125,8 +125,7 @@ async def get_admin_inbox_threads(
                         SELECT folder, direction
                         FROM email_messages
                         WHERE thread_id = et.thread_id
-                          AND message_status != 'draft'
-                          AND message_status != 'scheduled'
+                          AND message_status NOT IN ('draft', 'scheduled', 'failed')
                         ORDER BY message_date DESC
                         LIMIT 1
                     ) latest_msg ON latest_msg.folder = ${len(params) + 1}
@@ -149,14 +148,14 @@ async def get_admin_inbox_threads(
                         -- Get media information using the resolved media_id
                         (SELECT name FROM media WHERE media_id = COALESCE(et.media_id, (SELECT media_id FROM pitches WHERE pitch_id = et.pitch_id))) as media_name,
                         -- Get latest NON-DRAFT message details
-                        (SELECT snippet FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled') ORDER BY message_date DESC LIMIT 1) as snippet,
-                        (SELECT sender_name FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled') ORDER BY message_date DESC LIMIT 1) as from_name,
-                        (SELECT sender_email FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled') ORDER BY message_date DESC LIMIT 1) as from_email,
-                        (SELECT recipient_emails FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled') ORDER BY message_date DESC LIMIT 1) as recipient_emails,
-                        (SELECT unread FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled') ORDER BY message_date DESC LIMIT 1) as unread,
-                        (SELECT starred FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled') ORDER BY message_date DESC LIMIT 1) as starred,
-                        (SELECT folder FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled') ORDER BY message_date DESC LIMIT 1) as folder,
-                        (SELECT direction FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled') ORDER BY message_date DESC LIMIT 1) as direction,
+                        (SELECT snippet FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled', 'failed') ORDER BY message_date DESC LIMIT 1) as snippet,
+                        (SELECT sender_name FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled', 'failed') ORDER BY message_date DESC LIMIT 1) as from_name,
+                        (SELECT sender_email FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled', 'failed') ORDER BY message_date DESC LIMIT 1) as from_email,
+                        (SELECT recipient_emails FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled', 'failed') ORDER BY message_date DESC LIMIT 1) as recipient_emails,
+                        (SELECT unread FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled', 'failed') ORDER BY message_date DESC LIMIT 1) as unread,
+                        (SELECT starred FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled', 'failed') ORDER BY message_date DESC LIMIT 1) as starred,
+                        (SELECT folder FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled', 'failed') ORDER BY message_date DESC LIMIT 1) as folder,
+                        (SELECT direction FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled', 'failed') ORDER BY message_date DESC LIMIT 1) as direction,
                         -- Check if there are any unread messages in the thread
                         EXISTS (SELECT 1 FROM email_messages WHERE thread_id = et.thread_id AND unread = true) as has_unread
                     FROM email_threads et
@@ -270,7 +269,9 @@ async def get_admin_thread_details(
             # Get all messages in the thread
             messages_query = """
                 SELECT
-                    em.nylas_message_id as message_id,
+                    em.message_id as internal_message_id,
+                    em.nylas_message_id,
+                    em.message_status,
                     em.sender_email,
                     em.sender_name,
                     em.recipient_emails,
@@ -286,10 +287,11 @@ async def get_admin_thread_details(
                     em.unread,
                     em.starred,
                     em.folder,
-                    em.grant_id
+                    em.grant_id,
+                    em.scheduled_send_at
                 FROM email_messages em
                 WHERE em.thread_id = $1
-                ORDER BY em.message_date ASC
+                ORDER BY em.message_date ASC NULLS LAST, em.created_at ASC
             """
             messages = await db.fetch_all(messages_query, thread["internal_thread_id"])
 
@@ -310,7 +312,9 @@ async def get_admin_thread_details(
         formatted_messages = []
         for msg in messages:
             formatted_messages.append({
-                "message_id": msg["message_id"],
+                "message_id": msg["internal_message_id"],  # Always use internal ID
+                "nylas_message_id": msg["nylas_message_id"],
+                "message_status": msg["message_status"],
                 "from_email": msg["sender_email"],
                 "from_name": msg["sender_name"],
                 "to_emails": msg["recipient_emails"],
@@ -325,7 +329,8 @@ async def get_admin_thread_details(
                 "is_reply": msg["is_reply"],
                 "unread": msg["unread"],
                 "starred": msg["starred"],
-                "folder": msg["folder"]
+                "folder": msg["folder"],
+                "scheduled_send_at": msg["scheduled_send_at"]
             })
 
         return {
@@ -442,7 +447,7 @@ async def admin_reply_to_thread(
         client = NylasAPIClient(grant_id=grant_id)
 
         # Use the v3 send method with thread context
-        result = client.send_email_v3(
+        result = client.send_email(
             to_emails=to_emails,
             cc_emails=cc_emails if cc_emails else None,
             bcc_emails=request.bcc if request.bcc else None,
@@ -555,7 +560,7 @@ async def send_admin_email(
         # Send the email using Nylas
         client = NylasAPIClient(grant_id=grant_id)
 
-        result = client.send_email_v3(
+        result = client.send_email(
             to_emails=request.to,
             cc_emails=request.cc if request.cc else None,
             bcc_emails=request.bcc if request.bcc else None,

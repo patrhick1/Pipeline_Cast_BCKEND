@@ -196,6 +196,7 @@ async def get_thread_details(thread_id: str):
             SELECT
                 em.message_id,
                 em.nylas_message_id,
+                em.message_status,
                 em.sender_email,
                 em.sender_name,
                 em.recipient_emails,
@@ -211,10 +212,11 @@ async def get_thread_details(thread_id: str):
                 em.unread,
                 em.starred,
                 false as has_attachments,
-                em.is_reply
+                em.is_reply,
+                em.scheduled_send_at
             FROM email_messages em
             WHERE em.thread_id = $1
-            ORDER BY em.message_date ASC
+            ORDER BY em.message_date ASC NULLS LAST, em.created_at ASC
         """, thread["internal_thread_id"])
         
         # Get associated pitch and placement if exists
@@ -470,39 +472,39 @@ async def get_inbox_threads(
                 -- Get latest NON-DRAFT message details
                 (SELECT snippet FROM email_messages
                  WHERE thread_id = et.thread_id
-                   AND message_status NOT IN ('draft', 'scheduled')
+                   AND message_status NOT IN ('draft', 'scheduled', 'failed')
                  ORDER BY message_date DESC LIMIT 1) as snippet,
                 (SELECT sender_email FROM email_messages
                  WHERE thread_id = et.thread_id
-                   AND message_status NOT IN ('draft', 'scheduled')
+                   AND message_status NOT IN ('draft', 'scheduled', 'failed')
                  ORDER BY message_date DESC LIMIT 1) as from_email,
                 (SELECT sender_name FROM email_messages
                  WHERE thread_id = et.thread_id
-                   AND message_status NOT IN ('draft', 'scheduled')
+                   AND message_status NOT IN ('draft', 'scheduled', 'failed')
                  ORDER BY message_date DESC LIMIT 1) as from_name,
                 et.last_message_at as date,
                 -- Get folder from latest non-draft message
                 (SELECT folder FROM email_messages
                  WHERE thread_id = et.thread_id
-                   AND message_status NOT IN ('draft', 'scheduled')
+                   AND message_status NOT IN ('draft', 'scheduled', 'failed')
                  ORDER BY message_date DESC LIMIT 1) as folder,
                 -- Get status from latest non-draft message
                 (SELECT unread FROM email_messages
                  WHERE thread_id = et.thread_id
-                   AND message_status NOT IN ('draft', 'scheduled')
+                   AND message_status NOT IN ('draft', 'scheduled', 'failed')
                  ORDER BY message_date DESC LIMIT 1) as unread,
                 (SELECT starred FROM email_messages
                  WHERE thread_id = et.thread_id
-                   AND message_status NOT IN ('draft', 'scheduled')
+                   AND message_status NOT IN ('draft', 'scheduled', 'failed')
                  ORDER BY message_date DESC LIMIT 1) as starred,
                 -- Get body content from latest non-draft message
                 (SELECT body_text FROM email_messages
                  WHERE thread_id = et.thread_id
-                   AND message_status NOT IN ('draft', 'scheduled')
+                   AND message_status NOT IN ('draft', 'scheduled', 'failed')
                  ORDER BY message_date DESC LIMIT 1) as body_text,
                 (SELECT body_html FROM email_messages
                  WHERE thread_id = et.thread_id
-                   AND message_status NOT IN ('draft', 'scheduled')
+                   AND message_status NOT IN ('draft', 'scheduled', 'failed')
                  ORDER BY message_date DESC LIMIT 1) as body_html,
                 -- has_attachments field doesn't exist in email_threads, set false as default
                 false as has_attachments,
@@ -1205,7 +1207,7 @@ async def send_email_json(
         body = f"<html><body>{body}</body></html>"
     
     try:
-        result = client.send_email_v3(
+        result = client.send_email(
             to_emails=to,
             subject=subject,
             body=body,
@@ -1400,7 +1402,7 @@ async def send_email(
         body = f"<html><body>{body}</body></html>"
     
     try:
-        result = client.send_email_v3(
+        result = client.send_email(
             to_emails=to,
             subject=subject,
             body=body,
@@ -1658,7 +1660,7 @@ async def reply_to_thread(
         client = NylasAPIClient(grant_id=grant_id)
 
         # Use the v3 send method with thread context for proper threading
-        result = client.send_email_v3(
+        result = client.send_email(
             to_emails=to_emails,
             cc_emails=cc_emails if cc_emails else None,
             bcc_emails=request.bcc if request.bcc else None,

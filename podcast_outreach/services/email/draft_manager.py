@@ -6,6 +6,7 @@ Supports both admin and client inboxes with Nylas integration.
 """
 
 import logging
+import re
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from podcast_outreach.database.connection import get_db_async
@@ -76,6 +77,41 @@ class DraftManager:
                     if thread:
                         internal_thread_id = thread["thread_id"]
 
+                # Get sender details from grant_id
+                sender_email = None
+                sender_name = None
+
+                # Try admin sending account first
+                admin_account = await db.fetch_one(
+                    "SELECT email_address, sending_name FROM admin_sending_accounts WHERE nylas_grant_id = $1",
+                    grant_id
+                )
+
+                if admin_account:
+                    sender_email = admin_account["email_address"]
+                    sender_name = admin_account["sending_name"]
+                else:
+                    # Try campaign email account (for client inbox)
+                    campaign_account = await db.fetch_one(
+                        "SELECT email_address, sender_name FROM campaign_email_accounts WHERE nylas_grant_id = $1",
+                        grant_id
+                    )
+                    if campaign_account:
+                        sender_email = campaign_account["email_address"]
+                        sender_name = campaign_account["sender_name"]
+                    else:
+                        # Fallback: get from people table using created_by
+                        person = await db.fetch_one(
+                            "SELECT email, full_name FROM people WHERE person_id = $1",
+                            created_by
+                        )
+                        if person:
+                            sender_email = person["email"]
+                            sender_name = person["full_name"]
+
+                # Generate snippet from body (first 150 chars, strip HTML tags)
+                snippet = re.sub(r'<[^>]+>', '', body)[:150] if body else ""
+
                 # Determine message status
                 status = 'scheduled' if scheduled_send_at else 'draft'
 
@@ -85,17 +121,18 @@ class DraftManager:
                         nylas_message_id, thread_id, recipient_emails, cc_emails, bcc_emails,
                         subject, body_html, body_text, folder, message_status,
                         scheduled_send_at, created_by, last_edited_at, grant_id,
-                        direction, is_reply, created_at
+                        direction, is_reply, sender_email, sender_name, snippet, created_at
                     ) VALUES (
                         $1, $2, $3, $4, $5, $6, $7, $8, 'drafts', $9, $10, $11, NOW(), $12,
-                        'outbound', $13, NOW()
+                        'outbound', $13, $14, $15, $16, NOW()
                     )
                     RETURNING message_id, nylas_message_id, subject, recipient_emails,
-                              message_status, scheduled_send_at, created_at
+                              message_status, scheduled_send_at, sender_email, sender_name, created_at
                 """,
                     nylas_draft_id, internal_thread_id, to_emails, cc_emails or [],
                     bcc_emails or [], subject, body, body, status, scheduled_send_at,
-                    created_by, grant_id, reply_to_message_id is not None
+                    created_by, grant_id, reply_to_message_id is not None,
+                    sender_email, sender_name, snippet
                 )
 
                 logger.info(
@@ -136,11 +173,11 @@ class DraftManager:
         """
         try:
             async with get_db_async() as db:
-                # Get existing draft
+                # Get existing draft (include failed for editing)
                 draft = await db.fetch_one("""
                     SELECT message_id, nylas_message_id, grant_id, message_status
                     FROM email_messages
-                    WHERE message_id = $1 AND message_status IN ('draft', 'scheduled')
+                    WHERE message_id = $1 AND message_status IN ('draft', 'scheduled', 'failed')
                 """, draft_id)
 
                 if not draft:
@@ -174,6 +211,11 @@ class DraftManager:
                 if body is not None:
                     updates.append(f"body_html = ${param_count}, body_text = ${param_count}")
                     params.append(body)
+                    param_count += 1
+                    # Also update snippet when body changes
+                    snippet = re.sub(r'<[^>]+>', '', body)[:150] if body else ""
+                    updates.append(f"snippet = ${param_count}")
+                    params.append(snippet)
                     param_count += 1
 
                 if scheduled_send_at is not None:
@@ -261,7 +303,7 @@ class DraftManager:
 
     @staticmethod
     async def get_draft(draft_id: int) -> Optional[Dict[str, Any]]:
-        """Get a single draft by ID"""
+        """Get a single draft by ID (includes failed drafts for retry)"""
         try:
             async with get_db_async() as db:
                 draft = await db.fetch_one("""
@@ -269,9 +311,9 @@ class DraftManager:
                         message_id, nylas_message_id, thread_id, recipient_emails,
                         cc_emails, bcc_emails, subject, body_html, body_text,
                         message_status, scheduled_send_at, created_by,
-                        last_edited_at, created_at, grant_id
+                        last_edited_at, created_at, grant_id, sender_email, sender_name, snippet
                     FROM email_messages
-                    WHERE message_id = $1 AND message_status IN ('draft', 'scheduled')
+                    WHERE message_id = $1 AND message_status IN ('draft', 'scheduled', 'failed')
                 """, draft_id)
 
                 return dict(draft) if draft else None
@@ -305,7 +347,8 @@ class DraftManager:
                     SELECT
                         message_id, nylas_message_id, thread_id, recipient_emails,
                         cc_emails, subject, body_html, snippet, message_status,
-                        scheduled_send_at, created_by, last_edited_at, created_at
+                        scheduled_send_at, created_by, last_edited_at, created_at,
+                        sender_email, sender_name
                     FROM email_messages
                     WHERE grant_id = $1
                       AND message_status IN ('draft', 'scheduled')
@@ -329,7 +372,7 @@ class DraftManager:
     @staticmethod
     async def send_draft(draft_id: int) -> Dict[str, Any]:
         """
-        Send a draft immediately.
+        Send a draft immediately. Can also retry failed drafts.
 
         Args:
             draft_id: Internal message_id of the draft
@@ -339,31 +382,57 @@ class DraftManager:
         """
         try:
             async with get_db_async() as db:
-                # Get draft details
+                # Get draft details (include 'failed' status for retry)
                 draft = await db.fetch_one("""
                     SELECT
-                        message_id, nylas_message_id, grant_id, recipient_emails,
-                        cc_emails, bcc_emails, subject, body_html, thread_id
-                    FROM email_messages
-                    WHERE message_id = $1 AND message_status IN ('draft', 'scheduled')
+                        em.message_id, em.nylas_message_id, em.grant_id, em.recipient_emails,
+                        em.cc_emails, em.bcc_emails, em.subject, em.body_html, em.thread_id,
+                        em.sender_email, em.sender_name,
+                        et.nylas_thread_id
+                    FROM email_messages em
+                    LEFT JOIN email_threads et ON em.thread_id = et.thread_id
+                    WHERE em.message_id = $1 AND em.message_status IN ('draft', 'scheduled', 'failed')
                 """, draft_id)
 
                 if not draft:
                     raise ValueError(f"Draft {draft_id} not found or already sent")
 
+                # Get sender details if not already set (for old drafts)
+                sender_email = draft["sender_email"]
+                sender_name = draft["sender_name"]
+
+                if not sender_email:
+                    # Try admin sending account first
+                    admin_account = await db.fetch_one(
+                        "SELECT email_address, sending_name FROM admin_sending_accounts WHERE nylas_grant_id = $1",
+                        draft["grant_id"]
+                    )
+                    if admin_account:
+                        sender_email = admin_account["email_address"]
+                        sender_name = admin_account["sending_name"]
+                    else:
+                        # Try campaign email account (for client inbox)
+                        campaign_account = await db.fetch_one(
+                            "SELECT email_address, sender_name FROM campaign_email_accounts WHERE nylas_grant_id = $1",
+                            draft["grant_id"]
+                        )
+                        if campaign_account:
+                            sender_email = campaign_account["email_address"]
+                            sender_name = campaign_account["sender_name"]
+
                 # Send via Nylas
                 nylas_client = NylasAPIClient(grant_id=draft["grant_id"])
 
-                result = nylas_client.send_email_v3(
+                result = nylas_client.send_email(
                     to_emails=draft["recipient_emails"],
                     cc_emails=draft["cc_emails"] if draft["cc_emails"] else None,
                     bcc_emails=draft["bcc_emails"] if draft["bcc_emails"] else None,
                     subject=draft["subject"],
                     body=draft["body_html"],
-                    thread_id=draft["thread_id"] if draft["thread_id"] else None
+                    thread_id=draft["nylas_thread_id"] if draft["nylas_thread_id"] else None
                 )
 
-                # Update draft to sent status
+                # Update draft to sent status with sender info
                 sent_message = await db.fetch_one("""
                     UPDATE email_messages
                     SET
@@ -371,10 +440,12 @@ class DraftManager:
                         folder = 'sent',
                         nylas_message_id = $1,
                         message_date = NOW(),
-                        scheduled_send_at = NULL
+                        scheduled_send_at = NULL,
+                        sender_email = $3,
+                        sender_name = $4
                     WHERE message_id = $2
-                    RETURNING message_id, nylas_message_id, message_status, message_date
-                """, result.get("id"), draft_id)
+                    RETURNING message_id, nylas_message_id, message_status, message_date, sender_email, sender_name
+                """, result.get("id"), draft_id, sender_email, sender_name)
 
                 logger.info(f"Draft {draft_id} sent successfully as message {result.get('id')}")
                 return dict(sent_message)
