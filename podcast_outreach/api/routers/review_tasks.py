@@ -707,7 +707,8 @@ async def _build_enhanced_review_task_optimized(
         # Campaign context
         campaign_name=campaign_data.get("campaign_name") if campaign_data else None,
         client_name=campaign_data.get("client_name") if campaign_data else None,
-        
+        ideal_podcast_description=campaign_data.get("ideal_podcast_description") if campaign_data else None,
+
         # Media information
         media_id=media_data.get("media_id") if media_data else None,
         media_name=media_data.get("name") if media_data else None,
@@ -865,7 +866,8 @@ async def _build_enhanced_review_task(task: dict) -> EnhancedReviewTaskResponse:
         # Campaign context
         campaign_name=campaign_data.get("campaign_name") if campaign_data else None,
         client_name=campaign_data.get("client_name") if campaign_data else None,
-        
+        ideal_podcast_description=campaign_data.get("ideal_podcast_description") if campaign_data else None,
+
         # Media information
         media_id=media_data.get("media_id") if media_data else None,
         media_name=media_data.get("name") if media_data else None,

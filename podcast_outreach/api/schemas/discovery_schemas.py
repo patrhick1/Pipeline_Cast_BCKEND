@@ -61,7 +61,8 @@ class EnhancedReviewTaskResponse(BaseModel):
     # Campaign context
     campaign_name: Optional[str] = None
     client_name: Optional[str] = None
-    
+    ideal_podcast_description: Optional[str] = Field(None, description="Campaign's target podcast description")
+
     # Media/Podcast information
     media_id: Optional[int] = None
     media_name: Optional[str] = None
