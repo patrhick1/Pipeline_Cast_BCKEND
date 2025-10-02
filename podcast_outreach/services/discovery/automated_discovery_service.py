@@ -20,6 +20,7 @@ from podcast_outreach.services.business_logic.enhanced_discovery_workflow import
 from podcast_outreach.services.enrichment.discovery import DiscoveryService
 from podcast_outreach.services.events.event_bus import get_event_bus, Event, EventType
 from podcast_outreach.services.events.notification_service import get_notification_service
+from podcast_outreach.services.discovery.keyword_expansion_service import KeywordExpansionService
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,7 @@ class AutomatedDiscoveryService:
         self.discovery_service = DiscoveryService()
         self.enhanced_workflow = EnhancedDiscoveryWorkflow()
         self.notification_service = get_notification_service()
+        self.keyword_expansion_service = KeywordExpansionService()
         self._heartbeat_task = None
         self._should_stop = False
         
@@ -335,14 +337,21 @@ class AutomatedDiscoveryService:
             results["total_podcasts_found"] = len(all_discovered_media)
             
             logger.info(f"Found {len(all_discovered_media)} total podcasts for campaign {campaign_id}")
-            
+
+            # Check if we should expand keywords (no podcasts found and still have quota)
             if not all_discovered_media:
-                logger.warning(f"No podcasts found for campaign {campaign_id}")
-                bg_pool = await get_background_task_pool()
-                await campaign_queries.update_campaign(campaign_id, {
-                    'auto_discovery_status': 'completed'
-                })
-                return results
+                should_expand_check = await self.keyword_expansion_service.should_expand_keywords(campaign_id)
+
+                if should_expand_check.get('should_expand', False):
+                    logger.info(f"No podcasts found but expanding keywords for campaign {campaign_id}")
+                    # Continue to keyword expansion logic below
+                else:
+                    logger.warning(f"No podcasts found for campaign {campaign_id}, cannot expand: {should_expand_check.get('reason')}")
+                    bg_pool = await get_background_task_pool()
+                    await campaign_queries.update_campaign(campaign_id, {
+                        'auto_discovery_status': 'completed'
+                    })
+                    return results
             
             # STEP 2: Process in batches with progressive discovery creation
             logger.info(f"=== STARTING PHASE 2: Creating campaign_media_discoveries records for {len(all_discovered_media)} discovered media ===")
@@ -430,7 +439,126 @@ class AutomatedDiscoveryService:
                 
                 # If we haven't reached match limit, continue with next batch
                 logger.info(f"Processed batch. Matches so far: {results['matches']}/{remaining_matches}")
-            
+
+            # ============================================================
+            # KEYWORD EXPANSION: Check if we should generate new keywords
+            # ============================================================
+            if results["matches"] < remaining_matches and len(processed_media_ids) >= len(all_discovered_media):
+                # We've processed all available media but haven't reached match limit
+                # Check if keyword expansion is appropriate
+                logger.info(f"Campaign {campaign_id}: Processed all media ({len(processed_media_ids)}) but only got {results['matches']}/{remaining_matches} matches")
+
+                should_expand_check = await self.keyword_expansion_service.should_expand_keywords(campaign_id)
+
+                if should_expand_check.get('should_expand', False):
+                    logger.info(
+                        f"✨ EXPANDING KEYWORDS for campaign {campaign_id} - "
+                        f"Round {should_expand_check['expansion_count'] + 1}/{self.keyword_expansion_service.MAX_EXPANSION_ROUNDS}"
+                    )
+
+                    # Generate new keywords
+                    new_keywords = await self.keyword_expansion_service.generate_expansion_keywords(
+                        campaign_id,
+                        keywords,
+                        campaign
+                    )
+
+                    if new_keywords:
+                        expansion_round = should_expand_check['expansion_count'] + 1
+
+                        # Update campaign with new keywords
+                        update_success = await self.keyword_expansion_service.update_campaign_with_expanded_keywords(
+                            campaign_id,
+                            new_keywords,
+                            expansion_round
+                        )
+
+                        if update_success:
+                            logger.info(
+                                f"✅ Successfully added {len(new_keywords)} new keywords for campaign {campaign_id}: {', '.join(new_keywords[:5])}..."
+                            )
+
+                            # Update progress to indicate keyword expansion
+                            bg_pool = await get_background_task_pool()
+                            await campaign_queries.update_campaign(campaign_id, {
+                                'auto_discovery_progress': {
+                                    'stage': 'keywords_expanded',
+                                    'expansion_round': expansion_round,
+                                    'new_keywords_added': len(new_keywords),
+                                    'matches_so_far': results["matches"]
+                                }
+                            })
+
+                            # RECURSIVE CALL: Continue discovery with new keywords
+                            # Fetch the updated campaign data
+                            updated_campaign = await campaign_queries.get_campaign_by_id(campaign_id)
+                            if updated_campaign:
+                                # Re-calculate remaining matches
+                                pool = await get_db_pool()
+                                async with pool.acquire() as conn:
+                                    match_data = await conn.fetchrow("""
+                                        SELECT
+                                            cp.current_weekly_matches,
+                                            cp.weekly_match_allowance,
+                                            cp.weekly_match_allowance - cp.current_weekly_matches as remaining_matches
+                                        FROM campaigns c
+                                        JOIN client_profiles cp ON c.person_id = cp.person_id
+                                        WHERE c.campaign_id = $1
+                                    """, campaign_id)
+
+                                if match_data and match_data['remaining_matches'] > 0:
+                                    updated_campaign['remaining_auto_matches'] = match_data['remaining_matches']
+
+                                    # Fetch podcasts for NEW keywords only
+                                    logger.info(f"🔄 Fetching podcasts for {len(new_keywords)} new keywords for campaign {campaign_id}")
+                                    new_media = await self._fetch_podcasts_for_keywords(updated_campaign, new_keywords)
+
+                                    if new_media:
+                                        logger.info(f"Found {len(new_media)} additional podcasts with expanded keywords")
+
+                                        # Process new media through the same pipeline
+                                        for media_id, keyword in new_media:
+                                            # Check if we've reached match limit
+                                            if results["matches"] >= match_data['remaining_matches']:
+                                                logger.info(f"Reached match limit during expansion processing")
+                                                results["paused"] = True
+                                                break
+
+                                            # Check if discovery already exists
+                                            exists = await media_queries.check_campaign_media_discovery_exists(campaign_id, media_id, pool=bg_pool)
+                                            if not exists:
+                                                discovery_created = await media_queries.track_campaign_media_discovery(campaign_id, media_id, keyword, pool=bg_pool)
+                                                if discovery_created:
+                                                    results["discoveries_created"] += 1
+
+                                                    # Run through vetting pipeline
+                                                    pipeline_result = await self.enhanced_workflow.process_discovery(
+                                                        campaign_id=campaign_id,
+                                                        media_id=media_id,
+                                                        discovery_keyword=keyword,
+                                                        is_client=True,
+                                                        person_id=person_id
+                                                    )
+
+                                                    if pipeline_result.get('match_id'):
+                                                        results["matches"] += 1
+                                                        logger.info(f"Created match from expanded keywords: {results['matches']}/{match_data['remaining_matches']}")
+
+                                        results["total_podcasts_found"] += len(new_media)
+                                        logger.info(f"Keyword expansion added {len(new_media)} podcasts, total matches: {results['matches']}")
+                                    else:
+                                        logger.warning(f"No new podcasts found with expanded keywords")
+                                else:
+                                    logger.info(f"Match limit reached or campaign not found after keyword expansion")
+                        else:
+                            logger.error(f"Failed to update campaign with expanded keywords")
+                    else:
+                        logger.warning(f"No new keywords generated for campaign {campaign_id}")
+                else:
+                    logger.info(
+                        f"Keyword expansion not triggered for campaign {campaign_id}: {should_expand_check.get('reason')}"
+                    )
+
             # Update final status with progress
             new_status = 'paused' if results["paused"] else 'completed'
             bg_pool = await get_background_task_pool()
