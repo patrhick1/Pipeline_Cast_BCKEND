@@ -404,7 +404,7 @@ class PitchGeneratorService:
             
             # Use the follow_up_delay_days for days_since_last_email
             # This represents how many days after the previous email this follow-up will be sent
-            days_since_last_email = follow_up_delay_days if follow_up_delay_days else 7  # Default to 7 days
+            days_since_last_email = follow_up_delay_days if follow_up_delay_days else 3  # Default to 3 business days
             
             # Fetch the actual previous pitch content if parent_pitch_gen_id is provided
             if parent_pitch_gen_id:
@@ -786,15 +786,15 @@ class PitchGeneratorService:
             
             # Set default follow_up_delay_days based on pitch type if not provided
             if follow_up_delay_days is None and pitch_type != 'initial':
-                # Default delays for different follow-up types (in days)
+                # Default delays for different follow-up types (in business days, excluding weekends)
                 default_delays = {
-                    'follow_up_1': 7,  # 7 days after initial
-                    'follow_up_2': 7,  # 7 days after follow_up_1
-                    'follow_up_3': 7,  # 7 days after follow_up_2
-                    'follow_up_4': 7,  # 7 days after follow_up_3
+                    'follow_up_1': 3,  # 3 business days after initial
+                    'follow_up_2': 3,  # 3 business days after follow_up_1
+                    'follow_up_3': 3,  # 3 business days after follow_up_2
+                    'follow_up_4': 3,  # 3 business days after follow_up_3
                     'follow_up_breakup': 14,  # Breakup email could be longer wait
                 }
-                follow_up_delay_days = default_delays.get(pitch_type, 7)
+                follow_up_delay_days = default_delays.get(pitch_type, 3)
                 logger.info(f"Setting default follow_up_delay_days={follow_up_delay_days} for pitch_type={pitch_type}")
             
             pitch_gen_data = {

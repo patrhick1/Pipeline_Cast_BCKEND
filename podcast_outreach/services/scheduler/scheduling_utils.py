@@ -8,6 +8,34 @@ from podcast_outreach.database.queries import pitch_generations as pitch_gen_que
 
 logger = logging.getLogger(__name__)
 
+def add_business_days(start_date: datetime, business_days: int) -> datetime:
+    """
+    Add business days to a date, skipping weekends (Saturday and Sunday).
+
+    Args:
+        start_date: The starting datetime
+        business_days: Number of business days to add
+
+    Returns:
+        datetime: The resulting datetime after adding business days
+
+    Example:
+        If start_date is Friday and business_days is 3:
+        - Day 1: Monday
+        - Day 2: Tuesday
+        - Day 3: Wednesday
+    """
+    current = start_date
+    days_added = 0
+
+    while days_added < business_days:
+        current += timedelta(days=1)
+        # Skip weekends (5=Saturday, 6=Sunday in Python's weekday())
+        if current.weekday() < 5:  # Monday=0, Friday=4
+            days_added += 1
+
+    return current
+
 async def schedule_next_pitch_in_sequence(match_id: int, current_sequence_number: int, last_send_time: datetime):
     """
     Finds the next pitch in a sequence and schedules it based on its delay.
@@ -36,8 +64,8 @@ async def schedule_next_pitch_in_sequence(match_id: int, current_sequence_number
         logger.error(f"Could not find pitch record for pitch_gen_id {next_pitch_gen['pitch_gen_id']}. Cannot schedule.")
         return
 
-    # Calculate the scheduled time
-    scheduled_time = last_send_time + timedelta(days=delay_days)
+    # Calculate the scheduled time using business days (excluding weekends)
+    scheduled_time = add_business_days(last_send_time, delay_days)
 
     # Update the pitch record to be scheduled
     update_data = {

@@ -23,6 +23,7 @@ from ..schemas.pitch_schemas import (
 from podcast_outreach.services.pitches.generator import PitchGeneratorService
 from podcast_outreach.services.pitches.sender_v2 import PitchSenderServiceV2
 from podcast_outreach.services.pitches.template_selector import get_followup_template_id, get_initial_pitch_template_id
+from podcast_outreach.services.scheduler.scheduling_utils import add_business_days
 
 # Import modular queries
 from podcast_outreach.database.queries import pitches as pitch_queries
@@ -1062,20 +1063,21 @@ async def send_pitch_sequence(
             # Get or set default delay
             delay_days = pitch.get('follow_up_delay_days')
             if delay_days is None:
-                # Use default delays based on pitch type
+                # Use default delays based on pitch type (in business days, excluding weekends)
                 default_delays = {
-                    'follow_up_1': 7,
-                    'follow_up_2': 7,
-                    'follow_up_3': 7,
-                    'follow_up_4': 7,
+                    'follow_up_1': 3,
+                    'follow_up_2': 3,
+                    'follow_up_3': 3,
+                    'follow_up_4': 3,
                     'follow_up_breakup': 14
                 }
                 pitch_type = pitch.get('pitch_type', '')
-                delay_days = default_delays.get(pitch_type, 7)
-                logger.info(f"Using default delay of {delay_days} days for {pitch_type}")
+                delay_days = default_delays.get(pitch_type, 3)
+                logger.info(f"Using default delay of {delay_days} business days for {pitch_type}")
             
             cumulative_delay += delay_days
-            scheduled_time = send_time + timedelta(days=cumulative_delay)
+            # Calculate scheduled time using business days (excluding weekends)
+            scheduled_time = add_business_days(send_time, cumulative_delay)
             
             # Get or create pitch record for the follow-up
             pitch_record = await pitch_queries.get_pitch_by_pitch_gen_id(pitch['pitch_gen_id'])
@@ -1643,7 +1645,7 @@ async def generate_followups_bulk_for_campaign(
                     pitch_template_id=selected_template_id,
                     pitch_type=next_pitch_type,
                     parent_pitch_gen_id=last_pitch_of_type['pitch_gen_id'],
-                    follow_up_delay_days=7  # Default delay
+                    follow_up_delay_days=3  # Default delay (3 business days)
                 )
 
                 if result.get("status") == "success":
