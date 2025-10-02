@@ -12,6 +12,7 @@ from podcast_outreach.database.queries import media as media_queries
 from podcast_outreach.database.queries import episodes as episode_queries
 from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.database.queries import match_suggestions as match_queries
+from podcast_outreach.database.queries.match_suggestions import QuotaExceededError
 from podcast_outreach.database.queries import review_tasks as review_task_queries
 from podcast_outreach.database.connection import get_db_pool
 from podcast_outreach.services.matches.enhanced_vetting_agent import EnhancedVettingAgent
@@ -291,10 +292,14 @@ async def _create_match_and_review_task(discovery: Dict[str, Any]) -> Dict[str, 
             "vetting_checklist": discovery.get("vetting_criteria_met", {}),
             "best_matching_episode_id": best_episode_id  # Include best episode
         }
-        
-        match_suggestion = await match_queries.create_match_suggestion_in_db(match_payload)
-        if not match_suggestion:
-            return {"success": False, "error": "Failed to create match suggestion"}
+
+        try:
+            match_suggestion = await match_queries.create_match_suggestion_in_db(match_payload)
+            if not match_suggestion:
+                return {"success": False, "error": "Failed to create match suggestion"}
+        except QuotaExceededError as e:
+            logger.warning(f"Match creation blocked due to quota limit: {e}")
+            return {"success": False, "error": "Weekly match quota exceeded", "quota_exceeded": True}
         
         match_id = match_suggestion["match_id"]
         

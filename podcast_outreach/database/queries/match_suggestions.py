@@ -11,18 +11,40 @@ from podcast_outreach.database.queries import review_tasks # For process_match_s
 
 logger = get_logger(__name__)
 
+# Custom Exception for better error handling
+class QuotaExceededError(Exception):
+    """Raised when a client has exceeded their weekly match quota."""
+    pass
+
 async def create_match_suggestion_in_db(suggestion: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Insert a match suggestion and return it."""
+    """
+    Insert a match suggestion, but only if the client has not exceeded their weekly quota.
+    Returns the created suggestion or raises QuotaExceededError if the limit is reached.
+    """
+
+    # Parameters for the check and insert
+    campaign_id = suggestion["campaign_id"]
+    vetting_score = suggestion.get("vetting_score")
+
+    # The combined query to check the limit and insert if allowed
+    # This is an efficient way to handle the logic in a single database round-trip
     query = """
+    WITH pre_check AS (
+        SELECT check_match_limit_before_insert($1, $2) as can_create
+    )
     INSERT INTO match_suggestions (
-        campaign_id, media_id, match_score, matched_keywords, ai_reasoning, status, 
-        client_approved, approved_at, vetting_score, vetting_reasoning, 
+        campaign_id, media_id, match_score, matched_keywords, ai_reasoning, status,
+        client_approved, approved_at, vetting_score, vetting_reasoning,
         vetting_checklist, last_vetted_at, best_matching_episode_id
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13)
+    )
+    SELECT $1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14
+    FROM pre_check
+    WHERE pre_check.can_create = TRUE
     RETURNING *;
     """
+
     keywords = suggestion.get("matched_keywords") or []
-    
+
     # Validate vetting_checklist is a dict, not a JSON string
     vetting_checklist = suggestion.get("vetting_checklist")
     if vetting_checklist and isinstance(vetting_checklist, str):
@@ -32,36 +54,48 @@ async def create_match_suggestion_in_db(suggestion: Dict[str, Any]) -> Optional[
         except json.JSONDecodeError:
             logger.error("Failed to parse vetting_checklist JSON string")
             vetting_checklist = None
-    
+
     # Convert vetting_checklist dict to JSON string for asyncpg
     if vetting_checklist and isinstance(vetting_checklist, dict):
         vetting_checklist_json = json.dumps(vetting_checklist)
     else:
         vetting_checklist_json = vetting_checklist
-    
+
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         try:
             row = await conn.fetchrow(
                 query,
-                suggestion["campaign_id"],
-                suggestion["media_id"],
-                suggestion.get("match_score"),
-                keywords,
-                suggestion.get("ai_reasoning"),
-                suggestion.get("status", "pending"),
-                suggestion.get("client_approved", False),
-                suggestion.get("approved_at"),
-                suggestion.get("vetting_score"),
-                suggestion.get("vetting_reasoning"),
-                vetting_checklist_json,
-                suggestion.get("last_vetted_at"),
-                suggestion.get("best_matching_episode_id")
+                campaign_id,                                  # $1
+                vetting_score,                                 # $2
+                suggestion["media_id"],                        # $3
+                suggestion.get("match_score"),                 # $4
+                keywords,                                      # $5
+                suggestion.get("ai_reasoning"),                # $6
+                suggestion.get("status", "pending"),           # $7
+                suggestion.get("client_approved", False),      # $8
+                suggestion.get("approved_at"),                 # $9
+                vetting_score,                                 # $10
+                suggestion.get("vetting_reasoning"),           # $11
+                vetting_checklist_json,                        # $12
+                suggestion.get("last_vetted_at"),              # $13
+                suggestion.get("best_matching_episode_id")     # $14
             )
-            logger.info(f"Match suggestion created: {row.get('match_id')}")
-            return dict(row) if row else None
+
+            if row:
+                logger.info(f"Match suggestion created: {row.get('match_id')}")
+                return dict(row)
+            else:
+                # If no row is returned, it means the check failed (can_create was false)
+                logger.warning(f"Match suggestion for campaign {campaign_id} blocked. Quota exceeded.")
+                raise QuotaExceededError(f"Weekly match quota exceeded for campaign {campaign_id}.")
+
+        except QuotaExceededError:
+            # Re-raise the specific error so the calling service can handle it
+            raise
         except Exception as e:
             logger.exception("Error creating match suggestion: %s", e)
+            # Re-raise the original exception for other database errors
             raise
 
 async def get_match_suggestions_by_ids(match_ids: List[int]) -> Dict[int, Dict[str, Any]]:

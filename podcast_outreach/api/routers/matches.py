@@ -11,6 +11,7 @@ from ..schemas.discovery_schemas import DiscoveryResponse, DiscoveryStatus, Disc
 
 # Import modular queries
 from podcast_outreach.database.queries import match_suggestions as match_queries
+from podcast_outreach.database.queries.match_suggestions import QuotaExceededError
 from podcast_outreach.database.queries import campaigns as campaign_queries # For validation
 from podcast_outreach.database.queries import media as media_queries # For validation
 from podcast_outreach.database.queries import people as people_queries # For enrichment
@@ -257,6 +258,12 @@ async def create_match_suggestion_api(suggestion_data: MatchSuggestionCreate, us
         if not created_db_suggestion:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to create match suggestion in database.")
         return MatchSuggestionInDB(**created_db_suggestion)
+    except QuotaExceededError as e:
+        logger.warning(f"Quota exceeded when creating match: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Weekly match quota exceeded. {str(e)}"
+        )
     except Exception as e:
         logger.exception(f"Error in create_match_suggestion_api: {e}")
         raise HTTPException(status_code=500, detail=str(e))

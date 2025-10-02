@@ -14,6 +14,7 @@ from podcast_outreach.database.queries import client_profiles as client_profile_
 from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.database.queries import media as media_queries
 from podcast_outreach.database.queries import match_suggestions as match_suggestion_queries
+from podcast_outreach.database.queries.match_suggestions import QuotaExceededError
 from podcast_outreach.database.queries import review_tasks as review_task_queries
 
 # Import actual API clients and MediaFetcher for discovery logic
@@ -598,8 +599,16 @@ async def client_request_match_review(
             "approved_at": datetime.now(timezone.utc),
             "ai_reasoning": f"Client (Person ID: {person_id}) requested review for this podcast."
         }
-        created_match = await match_suggestion_queries.create_match_suggestion_in_db(match_suggestion_data)
-        
+
+        try:
+            created_match = await match_suggestion_queries.create_match_suggestion_in_db(match_suggestion_data)
+        except QuotaExceededError as e:
+            logger.warning(f"Quota exceeded for client {person_id} when requesting match for media {media_id_to_match}: {e}")
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Weekly match quota exceeded. You've reached your plan's weekly limit for new podcast matches."
+            )
+
         if created_match and created_match.get('match_id'):
             review_task_data = {
                 "task_type": "match_suggestion_internal_vetting", # Specific task for team

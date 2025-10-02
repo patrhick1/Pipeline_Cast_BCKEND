@@ -22,6 +22,7 @@ from podcast_outreach.database.queries import media as media_queries
 from podcast_outreach.database.queries import episodes as episode_queries
 from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.database.queries import match_suggestions as match_queries
+from podcast_outreach.database.queries.match_suggestions import QuotaExceededError
 from podcast_outreach.database.queries import review_tasks as review_task_queries
 from podcast_outreach.services.matches.enhanced_vetting_agent import EnhancedVettingAgent
 from podcast_outreach.services.enrichment.enrichment_orchestrator import EnrichmentOrchestrator
@@ -689,8 +690,16 @@ class EnhancedDiscoveryWorkflow:
                 "vetting_reasoning": discovery["vetting_reasoning"],
                 "created_by_client": is_client  # Track if created by client
             }
-            
-            match = await match_queries.create_match_suggestion_in_db(match_data)
+
+            try:
+                match = await match_queries.create_match_suggestion_in_db(match_data)
+            except QuotaExceededError as e:
+                logger.warning(f"Match creation blocked due to quota limit: {e}")
+                result["status"] = "error"
+                result["errors"].append("Weekly match quota exceeded")
+                result["quota_exceeded"] = True
+                return result
+
             if not match:
                 result["status"] = "error"
                 result["errors"].append("Failed to create match suggestion")

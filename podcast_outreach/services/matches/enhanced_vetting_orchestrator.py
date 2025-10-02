@@ -9,6 +9,7 @@ from podcast_outreach.database.queries import campaign_media_discoveries as cmd_
 from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.database.queries import media as media_queries
 from podcast_outreach.database.queries import match_suggestions as match_queries
+from podcast_outreach.database.queries.match_suggestions import QuotaExceededError
 from podcast_outreach.database.queries import review_tasks as review_task_queries
 from podcast_outreach.services.enrichment.host_name_enricher import HostNameEnricher
 from .enhanced_vetting_agent import EnhancedVettingAgent
@@ -226,9 +227,21 @@ class EnhancedVettingOrchestrator:
                 'last_vetted_at': datetime.now(timezone.utc),
                 'best_matching_episode_id': best_episode_id
             }
-            
-            created_match = await match_queries.create_match_suggestion_in_db(match_data)
-            
+
+            try:
+                created_match = await match_queries.create_match_suggestion_in_db(match_data)
+            except QuotaExceededError as e:
+                logger.warning(f"Match creation blocked due to quota limit for campaign {discovery['campaign_id']}: {e}")
+                # Mark vetting as completed but don't create match
+                await cmd_queries.update_vetting_status(
+                    discovery['id'],
+                    'completed',
+                    vetting_results['vetting_score'],
+                    vetting_results.get('vetting_reasoning', ''),
+                    vetting_results.get('criteria_met', {})
+                )
+                return False  # Quota exceeded prevents match creation
+
             if created_match and created_match.get('match_id'):
                 match_id = created_match['match_id']
                 
