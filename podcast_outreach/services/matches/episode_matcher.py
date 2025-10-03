@@ -310,14 +310,25 @@ class EpisodeMatcher:
             media_data = await media_queries.get_media_by_id_from_db(media_id)
             podcast_name = media_data.get('name', '') if media_data else ''
 
-            # Get episodes needing embeddings (must have transcript OR episode_summary)
+            # Get episodes needing embeddings (must have content available)
+            # Excludes episodes pending transcription (transcribe=TRUE but no content yet)
             async with pool.acquire() as conn:
                 episodes = await conn.fetch("""
-                    SELECT episode_id, title, transcript, ai_episode_summary, episode_summary
+                    SELECT episode_id, title, transcript, ai_episode_summary, episode_summary, transcribe
                     FROM episodes
                     WHERE media_id = $1
-                        AND (transcript IS NOT NULL OR episode_summary IS NOT NULL)
                         AND has_chunked_embeddings = FALSE
+                        AND (
+                            ai_episode_summary IS NOT NULL
+                            OR transcript IS NOT NULL
+                            OR (episode_summary IS NOT NULL AND episode_summary != '')
+                        )
+                        -- Exclude episodes pending transcription
+                        AND NOT (
+                            transcribe = TRUE
+                            AND transcript IS NULL
+                            AND (episode_summary IS NULL OR episode_summary = '')
+                        )
                     ORDER BY publish_date DESC
                     LIMIT $2
                 """, media_id, limit)
@@ -333,6 +344,11 @@ class EpisodeMatcher:
                 try:
                     # STEP 1: Ensure AI summary exists
                     if not ai_summary:
+                        # Check if episode is pending transcription
+                        if episode.get('transcribe') and not transcript and not episode_summary:
+                            logger.info(f"Episode {episode_id} pending transcription (transcribe=TRUE), skipping for now")
+                            continue
+
                         # Use transcript if available, otherwise use episode_summary
                         if transcript:
                             logger.info(f"Episode {episode_id} needs AI summary from transcript...")
@@ -352,7 +368,7 @@ class EpisodeMatcher:
                                 episode_summary=episode_summary
                             )
                         else:
-                            logger.warning(f"Episode {episode_id} has no transcript or episode_summary, skipping")
+                            logger.warning(f"Episode {episode_id} has no content source, skipping")
                             continue
 
                         if ai_summary:

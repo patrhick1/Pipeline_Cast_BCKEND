@@ -88,6 +88,7 @@ async def generate_episode_embeddings(db_service: DatabaseService, batch_size: i
 
         # Get episodes needing embeddings
         # Accepts episodes with EITHER transcript OR episode_summary
+        # Excludes episodes pending transcription (transcribe=TRUE but no content yet)
         pool = await get_db_pool()
         async with pool.acquire() as conn:
             episodes_needing_embeddings = await conn.fetch("""
@@ -98,11 +99,22 @@ async def generate_episode_embeddings(db_service: DatabaseService, batch_size: i
                     e.transcript,
                     e.ai_episode_summary,
                     e.episode_summary,
+                    e.transcribe,
                     m.name as podcast_name
                 FROM episodes e
                 JOIN media m ON e.media_id = m.media_id
-                WHERE (e.transcript IS NOT NULL OR e.episode_summary IS NOT NULL)
-                    AND e.has_chunked_embeddings = FALSE
+                WHERE e.has_chunked_embeddings = FALSE
+                    AND (
+                        e.ai_episode_summary IS NOT NULL
+                        OR e.transcript IS NOT NULL
+                        OR (e.episode_summary IS NOT NULL AND e.episode_summary != '')
+                    )
+                    -- Exclude episodes pending transcription
+                    AND NOT (
+                        e.transcribe = TRUE
+                        AND e.transcript IS NULL
+                        AND (e.episode_summary IS NULL OR e.episode_summary = '')
+                    )
                 ORDER BY e.publish_date DESC
                 LIMIT $1
             """, batch_size)
@@ -127,6 +139,11 @@ async def generate_episode_embeddings(db_service: DatabaseService, batch_size: i
             try:
                 # STEP 1: Ensure AI summary exists
                 if not ai_summary:
+                    # Check if episode is pending transcription
+                    if episode_row.get('transcribe') and not transcript and not episode_summary:
+                        logger.info(f"Episode {episode_id} pending transcription (transcribe=TRUE), skipping for now")
+                        continue
+
                     # Use transcript if available, otherwise use episode_summary
                     if transcript:
                         logger.info(f"Episode {episode_id} needs AI summary from transcript...")
@@ -146,7 +163,7 @@ async def generate_episode_embeddings(db_service: DatabaseService, batch_size: i
                             episode_summary=episode_summary
                         )
                     else:
-                        logger.warning(f"Episode {episode_id} has no transcript or episode_summary, skipping")
+                        logger.warning(f"Episode {episode_id} has no content source, skipping")
                         failed += 1
                         continue
 
