@@ -58,9 +58,22 @@ async def run_smart_send_for_campaigns():
                 
                 logger.info(f"Smart Send | Campaign {campaign_id} has a remaining quota of {remaining_quota} for today.")
 
-                # 4. Fetch pitches to send
+                # 4. Atomically claim pitches to send (prevents race conditions)
                 pitches_to_send = await conn.fetch(
-                    "SELECT * FROM pitches WHERE campaign_id = $1 AND pitch_state = 'ready_to_send' ORDER BY created_at ASC LIMIT $2",
+                    """
+                    UPDATE pitches
+                    SET pitch_state = 'sending'
+                    WHERE pitch_id IN (
+                        SELECT pitch_id
+                        FROM pitches
+                        WHERE campaign_id = $1
+                          AND pitch_state = 'ready_to_send'
+                        ORDER BY created_at ASC
+                        LIMIT $2
+                        FOR UPDATE SKIP LOCKED
+                    )
+                    RETURNING *;
+                    """,
                     campaign_id,
                     remaining_quota
                 )
@@ -69,18 +82,30 @@ async def run_smart_send_for_campaigns():
                     logger.info(f"Smart Send | No pitches in 'ready_to_send' state for campaign {campaign_id}.")
                     continue
 
-                logger.info(f"Smart Send | Found {len(pitches_to_send)} pitches to send for campaign {campaign_id}.")
+                logger.info(f"Smart Send | Found {len(pitches_to_send)} pitches to send for campaign {campaign_id} (atomically claimed).")
 
                 # 5. Send pitches
                 for pitch in pitches_to_send:
                     pitch_gen_id = pitch.get('pitch_gen_id')
                     if not pitch_gen_id:
                         continue
-                    
-                    logger.info(f"Smart Send | Sending pitch {pitch['pitch_id']} (gen_id: {pitch_gen_id}) for campaign {campaign_id}.")
-                    await sender_service.send_pitch(pitch_gen_id)
-                    # Add a small delay between sends to avoid rate limiting issues
-                    await asyncio.sleep(2)
+
+                    try:
+                        logger.info(f"Smart Send | Sending pitch {pitch['pitch_id']} (gen_id: {pitch_gen_id}) for campaign {campaign_id}.")
+                        result = await sender_service.send_pitch(pitch_gen_id)
+
+                        if not result.get("success"):
+                            # Rollback from 'sending' to 'send_failed'
+                            logger.error(f"Smart Send | Failed to send pitch {pitch['pitch_id']}: {result.get('message')}")
+                            await pitch_queries.update_pitch_in_db(pitch['pitch_id'], {"pitch_state": "send_failed"})
+
+                        # Add a small delay between sends to avoid rate limiting issues
+                        await asyncio.sleep(2)
+
+                    except Exception as e:
+                        logger.exception(f"Smart Send | Error sending pitch {pitch['pitch_id']}: {e}")
+                        # Rollback from 'sending' to 'send_failed'
+                        await pitch_queries.update_pitch_in_db(pitch['pitch_id'], {"pitch_state": "send_failed"})
 
             except Exception as e:
                 logger.exception(f"Smart Send | An error occurred while processing campaign {campaign_id}: {e}")
