@@ -197,14 +197,23 @@ async def upload_questionnaire(request: QuestionnaireUploadRequest):
 
 
 @router.get("/campaigns", response_model=List[CampaignListItem])
-async def get_campaigns_for_operations():
+async def get_campaigns_for_operations(campaign_id: str = None):
     """
     Get list of campaigns for staff operations (media kit generation, etc.).
+    Optionally filter by campaign_id.
+
+    Args:
+        campaign_id: Optional campaign UUID to filter by
 
     Requires staff or admin role.
     """
     try:
         campaigns = await MediaKitOperationsService.get_campaigns_for_selection()
+
+        # Filter by campaign_id if provided
+        if campaign_id:
+            campaigns = [c for c in campaigns if str(c.campaign_id) == campaign_id]
+
         return campaigns
 
     except Exception as e:

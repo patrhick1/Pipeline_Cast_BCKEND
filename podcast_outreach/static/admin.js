@@ -1355,56 +1355,86 @@ async function loadMediaKitTools() {
         const content = `
             <div class="data-table-container">
                 <div class="table-header">
-                    <h2 class="table-title">Media Kit Tools</h2>
+                    <h2 class="table-title">Upload Questionnaire & Generate Media Kit</h2>
                     <div class="table-controls">
                         <button class="btn btn-success" onclick="loadMediaKitTools()">Refresh</button>
                     </div>
                 </div>
 
                 <div style="padding: 2rem;">
-                    <!-- Media Kit Generation Section -->
-                    <div class="tool-section">
-                        <h3>Generate Media Kit</h3>
-                        <p>Generate media kit, keywords, and embeddings for a campaign.</p>
-
-                        <div class="form-group">
-                            <label>Select Campaign *</label>
-                            <select id="mediakit_campaign_select" class="form-control">
-                                <option value="">-- Select a campaign --</option>
-                                ${campaigns.map(c => `
-                                    <option value="${c.campaign_id}">
-                                        ${escapeHtml(c.campaign_name)} - ${escapeHtml(c.client_name || 'Unknown Client')}
-                                        ${c.has_media_kit ? ' (Has Media Kit)' : ''}
-                                    </option>
-                                `).join('')}
-                            </select>
-                        </div>
-
-                        <div class="form-group">
-                            <label>
-                                <input type="checkbox" id="mediakit_llm_refinement" checked>
-                                Use LLM for keyword refinement
-                            </label>
-                        </div>
-
-                        <div class="form-group">
-                            <label>
-                                <input type="checkbox" id="mediakit_force_regenerate">
-                                Force regeneration (even if media kit exists)
-                            </label>
-                        </div>
-
-                        <button onclick="handleGenerateMediaKit()" class="btn btn-primary">Generate Media Kit</button>
-
-                        <div id="mediakitGenerationResult" style="margin-top: 1rem;"></div>
-                    </div>
-
-                    <hr style="margin: 2rem 0; border: none; border-top: 1px solid var(--border-color);">
-
                     <!-- Questionnaire Upload Section -->
                     <div class="tool-section">
                         <h3>Upload Questionnaire JSON</h3>
-                        <p>Upload questionnaire data from a JSON file and optionally generate media kit.</p>
+                        <p>Upload questionnaire data from a JSON file to generate media kit, bio, and angles for a campaign.</p>
+
+                        <!-- Example Structure -->
+                        <div style="margin-bottom: 1.5rem; padding: 1rem; background-color: #f8f9fa; border-left: 4px solid #007bff; border-radius: 4px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; cursor: pointer;" onclick="toggleQuestionnaireExample()">
+                                <strong style="color: #007bff;">📋 View Example JSON Structure</strong>
+                                <span id="exampleToggleIcon" style="color: #007bff;">▼</span>
+                            </div>
+                            <div id="questionnaireExample" style="display: none; margin-top: 1rem;">
+                                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
+                                    <p style="margin: 0; color: #666; font-size: 0.9rem;">
+                                        Your questionnaire JSON should follow this structure:
+                                    </p>
+                                    <button class="btn btn-sm btn-secondary" onclick="copyExampleJSON()" style="padding: 0.25rem 0.75rem; font-size: 0.85rem;">
+                                        📋 Copy Example
+                                    </button>
+                                </div>
+                                <pre id="exampleJSON" style="background-color: #fff; padding: 1rem; border-radius: 4px; overflow-x: auto; font-size: 0.85rem; max-height: 400px; overflow-y: auto;">{
+  "contactInfo": {
+    "fullName": "Sarah Johnson",
+    "email": "sarah@example.com",
+    "phone": "(555) 123-4567",
+    "website": "https://sarahjohnson.com",
+    "socialMedia": [
+      {
+        "platform": "linkedin",
+        "url": "https://linkedin.com/in/sarahjohnson"
+      },
+      {
+        "platform": "twitter",
+        "url": "https://twitter.com/sarahjohnson"
+      }
+    ]
+  },
+  "professionalBio": {
+    "aboutWork": "Founder and CEO of Tech Innovations Inc., a software consulting firm...",
+    "expertiseTopics": "AI Strategy, Digital Transformation, Cloud Computing, Cybersecurity",
+    "achievements": "Built 3 successful startups | Featured in Forbes 30 Under 30 | TEDx Speaker",
+    "uniquePerspectives": "Combines technical expertise with business strategy..."
+  },
+  "suggestedTopics": {
+    "topics": "AI in Business, Startup Growth, Tech Leadership, Innovation Strategy",
+    "keyStoriesOrMessages": "How we scaled from 2 to 200 employees in 18 months..."
+  },
+  "sampleQuestions": {
+    "frequentlyAsked": "What's the biggest mistake startups make? | How do you scale culture?",
+    "loveToBeAsked": "What inspired your journey into AI? | How do you balance innovation and profit?"
+  },
+  "socialProof": {
+    "testimonials": "Featured in TechCrunch, Wired, and The Wall Street Journal",
+    "notableStats": "15+ years in tech, $50M+ in funding raised, 200+ team members"
+  },
+  "mediaExperience": {
+    "previousAppearances": [
+      "TechTalks Podcast - 'Building AI-First Companies' (2024)",
+      "Startup Grind - 'Scaling Your Startup' (2023)"
+    ],
+    "speakingClips": []
+  },
+  "promotionPrefs": {
+    "preferredIntro": "Serial entrepreneur and AI strategist who has built multiple successful tech companies",
+    "itemsToPromote": "New book 'AI for Everyone', Tech Innovations consulting services"
+  },
+  "finalNotes": {
+    "idealPodcastDescription": "Business and technology podcasts for entrepreneurs and tech leaders",
+    "anythingElse": "Passionate about making AI accessible to all businesses..."
+  }
+}</pre>
+                            </div>
+                        </div>
 
                         <div class="form-group">
                             <label>Select Campaign *</label>
@@ -1454,55 +1484,47 @@ async function loadMediaKitTools() {
     }
 }
 
-async function handleGenerateMediaKit() {
-    const campaignId = document.getElementById('mediakit_campaign_select').value;
+function toggleQuestionnaireExample() {
+    const exampleDiv = document.getElementById('questionnaireExample');
+    const toggleIcon = document.getElementById('exampleToggleIcon');
 
-    if (!campaignId) {
-        showToast('Please select a campaign', 'warning');
-        return;
+    if (exampleDiv.style.display === 'none') {
+        exampleDiv.style.display = 'block';
+        toggleIcon.textContent = '▲';
+    } else {
+        exampleDiv.style.display = 'none';
+        toggleIcon.textContent = '▼';
     }
+}
 
-    showLoading();
+function copyExampleJSON() {
+    const exampleJSON = document.getElementById('exampleJSON');
+    const text = exampleJSON.textContent;
 
-    try {
-        const requestData = {
-            campaign_id: campaignId,
-            use_llm_keyword_refinement: document.getElementById('mediakit_llm_refinement').checked,
-            force_regenerate: document.getElementById('mediakit_force_regenerate').checked
-        };
-
-        const response = await apiCall('/api/staff/media-kits/generate', {
-            method: 'POST',
-            body: JSON.stringify(requestData)
+    // Use modern clipboard API
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => {
+            showToast('Example JSON copied to clipboard!', 'success');
+        }).catch(err => {
+            console.error('Failed to copy:', err);
+            showToast('Failed to copy to clipboard', 'error');
         });
-
-        if (response.success) {
-            const resultDiv = document.getElementById('mediakitGenerationResult');
-            resultDiv.innerHTML = `
-                <div class="alert alert-success">
-                    <h4>✅ Media Kit Generated Successfully!</h4>
-                    <p><strong>Campaign ID:</strong> ${response.campaign_id}</p>
-                    ${response.media_kit_slug ? `<p><strong>Media Kit URL:</strong> /media-kit/${response.media_kit_slug}</p>` : ''}
-                    <p><strong>Keywords Generated:</strong> ${response.keywords_count || 0}</p>
-                    <p><strong>Embedding Generated:</strong> ${response.embedding_generated ? 'Yes' : 'No'}</p>
-                    ${response.warnings && response.warnings.length > 0 ? `
-                        <p><strong>Warnings:</strong></p>
-                        <ul>${response.warnings.map(w => `<li>${escapeHtml(w)}</li>`).join('')}</ul>
-                    ` : ''}
-                </div>
-            `;
-            showToast('Media kit generated successfully!', 'success');
-        } else {
-            showToast(response.message || 'Failed to generate media kit', 'error');
+    } else {
+        // Fallback for older browsers
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        try {
+            document.execCommand('copy');
+            showToast('Example JSON copied to clipboard!', 'success');
+        } catch (err) {
+            console.error('Failed to copy:', err);
+            showToast('Failed to copy to clipboard', 'error');
         }
-
-    } catch (error) {
-        console.error('Error generating media kit:', error);
-        showToast('Error generating media kit', 'error');
-        const resultDiv = document.getElementById('mediakitGenerationResult');
-        resultDiv.innerHTML = `<div class="alert alert-error">❌ Error: ${escapeHtml(error.message || 'Unknown error')}</div>`;
-    } finally {
-        hideLoading();
+        document.body.removeChild(textarea);
     }
 }
 
@@ -1571,10 +1593,15 @@ async function handleUploadQuestionnaire() {
                     <p><strong>Campaign ID:</strong> ${response.campaign_id}</p>
                     <p><strong>Questionnaire Saved:</strong> ${response.questionnaire_saved ? 'Yes' : 'No'}</p>
                     <p><strong>Media Kit Generated:</strong> ${response.media_kit_generated ? 'Yes' : 'No'}</p>
-                    ${response.media_kit_slug ? `<p><strong>Media Kit URL:</strong> /media-kit/${response.media_kit_slug}</p>` : ''}
+                    ${response.media_kit_slug ? `
+                        <p><strong>Media Kit URL:</strong> <a href="/media-kit/${response.media_kit_slug}" target="_blank">/media-kit/${response.media_kit_slug}</a></p>
+                    ` : ''}
+                    ${response.media_kit_generated ? `
+                        <p><em>✨ Bio, angles, and keywords have been automatically generated from the questionnaire.</em></p>
+                    ` : ''}
                 </div>
             `;
-            showToast('Questionnaire uploaded successfully!', 'success');
+            showToast('Questionnaire uploaded and media kit generated!', 'success');
 
             // Clear the form
             document.getElementById('questionnaire_json').value = '';

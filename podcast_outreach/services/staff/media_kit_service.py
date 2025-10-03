@@ -248,12 +248,14 @@ class MediaKitOperationsService:
 
                 # Check if media kit exists
                 media_kit_service = MediaKitGenerator()
-                media_kit = await media_kit_service.get_media_kit_by_campaign_id(
-                    uuid.UUID(campaign['campaign_id'])
-                )
+                campaign_id = campaign['campaign_id']
+                # Handle both UUID objects and strings
+                if isinstance(campaign_id, str):
+                    campaign_id = uuid.UUID(campaign_id)
+                media_kit = await media_kit_service.get_media_kit_by_campaign_id(campaign_id)
 
                 campaign_list.append({
-                    "campaign_id": campaign['campaign_id'],
+                    "campaign_id": str(campaign['campaign_id']),
                     "campaign_name": campaign.get('campaign_name', 'Unnamed Campaign'),
                     "person_id": campaign['person_id'],
                     "client_name": person.get('full_name') if person else None,

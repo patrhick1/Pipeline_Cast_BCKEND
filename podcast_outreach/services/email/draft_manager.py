@@ -68,14 +68,31 @@ class DraftManager:
             # Store in our database
             async with get_db_async() as db:
                 # Get or create thread
+                # The thread_id parameter can be either:
+                # 1. A Nylas thread ID (string like "19986dcf6893c48f") - most common
+                # 2. An internal thread_id (integer) - less common but should be supported
                 internal_thread_id = None
                 if thread_id:
-                    thread = await db.fetch_one(
-                        "SELECT thread_id FROM email_threads WHERE nylas_thread_id = $1",
-                        thread_id
-                    )
-                    if thread:
-                        internal_thread_id = thread["thread_id"]
+                    # Try to convert to integer first (in case it's an internal thread_id)
+                    try:
+                        internal_thread_id = int(thread_id)
+                        # Verify this internal thread_id exists
+                        thread_check = await db.fetch_one(
+                            "SELECT thread_id FROM email_threads WHERE thread_id = $1",
+                            internal_thread_id
+                        )
+                        if not thread_check:
+                            internal_thread_id = None
+                    except (ValueError, TypeError):
+                        # It's not an integer, so it must be a Nylas thread ID
+                        thread = await db.fetch_one(
+                            "SELECT thread_id FROM email_threads WHERE nylas_thread_id = $1",
+                            thread_id
+                        )
+                        if thread:
+                            internal_thread_id = thread["thread_id"]
+                        else:
+                            logger.warning(f"Thread with nylas_thread_id {thread_id} not found when creating draft")
 
                 # Get sender details from grant_id
                 sender_email = None
@@ -387,8 +404,15 @@ class DraftManager:
                     SELECT
                         em.message_id, em.nylas_message_id, em.grant_id, em.recipient_emails,
                         em.cc_emails, em.bcc_emails, em.subject, em.body_html, em.thread_id,
-                        em.sender_email, em.sender_name,
-                        et.nylas_thread_id
+                        em.sender_email, em.sender_name, em.is_reply,
+                        et.nylas_thread_id,
+                        -- Get the latest message in the thread to use as reply_to_message_id
+                        (SELECT nylas_message_id FROM email_messages
+                         WHERE thread_id = em.thread_id
+                         AND nylas_message_id IS NOT NULL
+                         AND message_status = 'sent'
+                         ORDER BY message_date DESC
+                         LIMIT 1) as reply_to_message_id
                     FROM email_messages em
                     LEFT JOIN email_threads et ON em.thread_id = et.thread_id
                     WHERE em.message_id = $1 AND em.message_status IN ('draft', 'scheduled', 'failed')
@@ -423,14 +447,37 @@ class DraftManager:
                 # Send via Nylas
                 nylas_client = NylasAPIClient(grant_id=draft["grant_id"])
 
+                # For proper email threading in Gmail/Outlook, we need both:
+                # 1. thread_id - tells Nylas which conversation this belongs to
+                # 2. reply_to_message_id - adds proper In-Reply-To and References headers
                 result = nylas_client.send_email(
                     to_emails=draft["recipient_emails"],
                     cc_emails=draft["cc_emails"] if draft["cc_emails"] else None,
                     bcc_emails=draft["bcc_emails"] if draft["bcc_emails"] else None,
                     subject=draft["subject"],
                     body=draft["body_html"],
-                    thread_id=draft["nylas_thread_id"] if draft["nylas_thread_id"] else None
+                    thread_id=draft["nylas_thread_id"] if draft["nylas_thread_id"] else None,
+                    reply_to_message_id=draft["reply_to_message_id"] if draft.get("reply_to_message_id") else None
                 )
+
+                # If draft was sent without a thread_id but Nylas created/returned one,
+                # we should link the message to the proper thread
+                returned_thread_id = result.get("thread_id")
+                if returned_thread_id and not draft["thread_id"]:
+                    # Find or create the thread record for this nylas_thread_id
+                    thread_record = await db.fetch_one(
+                        "SELECT thread_id FROM email_threads WHERE nylas_thread_id = $1",
+                        returned_thread_id
+                    )
+
+                    if thread_record:
+                        # Update the message to link it to the thread
+                        await db.execute(
+                            "UPDATE email_messages SET thread_id = $1 WHERE message_id = $2",
+                            thread_record["thread_id"],
+                            draft_id
+                        )
+                        logger.info(f"Linked draft {draft_id} to existing thread {thread_record['thread_id']}")
 
                 # Update draft to sent status with sender info
                 sent_message = await db.fetch_one("""

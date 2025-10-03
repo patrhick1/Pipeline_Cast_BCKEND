@@ -116,49 +116,48 @@ class MediaTranscriber:
 
     def _download_audio_sync(self, url: str) -> Optional[Tuple[str, bool]]:
         """Synchronous download using requests library with proper cleanup.
-        
+
         Returns:
             Tuple of (file_path, needs_compression) or None if download fails
         """
         parsed_url = urlparse(url)
         file_extension = os.path.splitext(parsed_url.path)[1] or ".mp3"
-        
+
         tmp_file = tempfile.NamedTemporaryFile(delete=False, suffix=file_extension)
         tmp_path = tmp_file.name
         tmp_file.close()
-        
+
         session = requests.Session()
         session.headers.update({
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
         })
-        
+
         download_successful = False
         needs_compression = False
-        
+
         try:
             # Check file size BEFORE download
             head_resp = session.head(url, allow_redirects=True, timeout=30)
             logger.info(f"HEAD request status: {head_resp.status_code}, final URL: {head_resp.url}")
-            
+
             # Check Content-Length if available
             content_length = head_resp.headers.get('content-length')
             if content_length:
                 file_size_mb = int(content_length) / (1024 * 1024)
-                MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", "500"))
                 COMPRESS_THRESHOLD_MB = int(os.getenv("COMPRESS_THRESHOLD_MB", "500"))
                 MAX_DOWNLOAD_SIZE_MB = int(os.getenv("MAX_DOWNLOAD_SIZE_MB", "2000"))  # 2GB absolute max
-                
+
+                # CRITICAL FIX: Reject files >2GB BEFORE downloading
                 if file_size_mb > MAX_DOWNLOAD_SIZE_MB:
-                    # File is too large even for compression
-                    error_msg = f"File too large even for compression: {file_size_mb:.1f} MB (max: {MAX_DOWNLOAD_SIZE_MB} MB)"
-                    logger.error(f"Error downloading audio from {url}: {error_msg}")
+                    error_msg = f"File too large for processing: {file_size_mb:.1f} MB (max: {MAX_DOWNLOAD_SIZE_MB} MB)"
+                    logger.error(f"Rejecting download from {url}: {error_msg}")
                     raise ValueError(error_msg)
-                
+
+                # Files >500MB will be compressed after download
                 if file_size_mb > COMPRESS_THRESHOLD_MB:
-                    # File will need compression after download
                     logger.info(f"File size {file_size_mb:.1f} MB exceeds threshold {COMPRESS_THRESHOLD_MB} MB - will compress after download")
                     needs_compression = True
-                
+
                 logger.info(f"File size from HEAD: {file_size_mb:.1f} MB")
             
             # Download the file
@@ -638,7 +637,7 @@ Provide a comprehensive but concise summary (400-600 words) that captures the ep
             # Fallback to basic summary if AI fails
             return f"Episode: {episode_title}\n\nBasic content from transcript: {transcript[:800]}..."
 
-    def compress_audio(self, audio_path: str, target_bitrate: str = "64k") -> str:
+    async def compress_audio(self, audio_path: str, target_bitrate: str = "64k") -> str:
         """Compress audio file using FFmpeg (memory-efficient streaming).
 
         Args:
@@ -674,7 +673,7 @@ Provide a comprehensive but concise summary (400-600 words) that captures the ep
             ]
 
             logger.info(f"Compressing to {compressed_path} with bitrate {target_bitrate}...")
-            result = subprocess.run(cmd, capture_output=True, text=True)
+            result = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True)
 
             if result.returncode != 0:
                 logger.error(f"FFmpeg compression failed: {result.stderr}")
@@ -707,16 +706,15 @@ Provide a comprehensive but concise summary (400-600 words) that captures the ep
         async with GLOBAL_TRANSCRIPTION_SEMAPHORE:
             if not os.path.exists(audio_path):
                 raise FileNotFoundError(f"Audio file not found at: {audio_path}")
-            
+
             # Check file size before processing
             file_size = os.path.getsize(audio_path)
             if file_size < 1024:  # Less than 1KB
                 raise ValueError(f"Audio file too small ({file_size} bytes), likely corrupted: {audio_path}")
-            
-            # Skip extremely large files (> 500MB)
-            MAX_FILE_SIZE = 500 * 1024 * 1024  # 500MB
-            if file_size > MAX_FILE_SIZE:
-                raise ValueError(f"Audio file too large ({file_size / (1024*1024):.1f} MB), skipping to avoid timeout: {audio_path}")
+
+            # NOTE: Size limit checking now happens during download (in _download_audio_sync)
+            # Files >2000MB are rejected before download
+            # Files 500-2000MB are downloaded and compressed before reaching here
 
             transcript, summary, embedding = "", None, None
             should_cleanup = False  # Flag to determine if we should clean up the input file
