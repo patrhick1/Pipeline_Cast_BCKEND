@@ -48,53 +48,87 @@ class PitchSenderServiceV2:
             self.nylas_clients[grant_id] = NylasAPIClient(grant_id=grant_id)
         return self.nylas_clients[grant_id]
 
+    async def _get_parent_grant_id(self, parent_pitch_gen_id: int) -> Optional[str]:
+        """
+        Get the grant_id that was used to send the parent pitch.
+        This ensures follow-ups use the SAME sender email for thread consistency.
+
+        Args:
+            parent_pitch_gen_id: The pitch_gen_id of the parent pitch
+
+        Returns:
+            The grant_id used to send the parent, or None if not found
+        """
+        # Get parent pitch record
+        parent_pitch = await pitch_queries.get_pitch_by_pitch_gen_id(parent_pitch_gen_id)
+        if not parent_pitch or not parent_pitch.get('nylas_message_id'):
+            logger.warning(f"Parent pitch_gen_id {parent_pitch_gen_id} has no nylas_message_id")
+            return None
+
+        # Look up the grant_id from email_messages table
+        from podcast_outreach.database.connection import get_db_async
+        async with get_db_async() as db:
+            query = """
+            SELECT grant_id FROM email_messages
+            WHERE nylas_message_id = $1
+            LIMIT 1
+            """
+            result = await db.fetch_one(query, parent_pitch['nylas_message_id'])
+
+            if result and result.get('grant_id'):
+                logger.info(f"Found parent's grant_id: {result['grant_id']}")
+                return result['grant_id']
+            else:
+                logger.warning(f"No grant_id found in email_messages for nylas_message_id: {parent_pitch['nylas_message_id']}")
+                return None
+
     async def _determine_nylas_grant_id(self,
                                       campaign_data: Dict[str, Any],
-                                      current_user: Optional[Dict[str, Any]] = None) -> Optional[Any]:
+                                      current_user: Optional[Dict[str, Any]] = None,
+                                      pitch_gen: Optional[Dict[str, Any]] = None) -> Optional[Any]:
         """
         Determine which Nylas grant ID to use for sending.
 
-        For admin/staff sending for paid_premium clients:
-        - Select from the admin sending accounts pool
-
-        For all other cases:
-        - Use the campaign's configured grant_id
+        Priority order:
+        1. If follow-up: Use SAME grant_id as parent (for thread consistency)
+        2. If paid_premium client: Use admin sending account
+        3. Otherwise: Use campaign's configured grant_id
 
         Args:
             campaign_data: Campaign information
-            current_user: Current user context (optional)
+            current_user: Current user context (optional, only used for logging)
+            pitch_gen: Pitch generation data (optional, used to check for parent)
 
         Returns:
             Either a string grant_id or a dict with admin account info, or None
         """
-        # Check if we should use an admin sending account
-        use_admin_account = False
-
-        if current_user:
-            user_role = current_user.get('role')
-
-            # Check if user is admin or staff
-            if user_role in ['admin', 'staff']:
-                # Get the client's plan type
-                person_id = campaign_data.get('person_id')
-                if person_id:
-                    client_profile = await client_profile_queries.get_client_profile_by_person_id(person_id)
-                    if client_profile and client_profile.get('plan_type') == 'paid_premium':
-                        use_admin_account = True
-                        logger.info(f"Admin/staff {current_user.get('email')} sending for premium client")
-
-        if use_admin_account:
-            # Get an available admin sending account
-            admin_account = await admin_account_queries.get_available_admin_sending_account()
-            if admin_account:
-                # Return the full account object so we can track usage
-                return admin_account
+        # HIGHEST PRIORITY: If this is a follow-up, use parent's SAME grant_id
+        # This ensures all emails in a thread come from the same sender email
+        if pitch_gen and pitch_gen.get('parent_pitch_gen_id'):
+            parent_grant_id = await self._get_parent_grant_id(pitch_gen['parent_pitch_gen_id'])
+            if parent_grant_id:
+                logger.info(f"Follow-up: Reusing parent's grant_id for thread consistency")
+                return parent_grant_id
             else:
-                logger.warning("No available admin sending accounts, falling back to campaign grant_id")
-                # Fall back to campaign's grant_id if no admin accounts available
-                return campaign_data.get('nylas_grant_id')
+                logger.warning(f"Follow-up: Could not find parent's grant_id, falling back to normal logic")
 
-        # Default: Use the campaign's grant_id
+        # Check plan type for premium clients
+        person_id = campaign_data.get('person_id')
+        if person_id:
+            client_profile = await client_profile_queries.get_client_profile_by_person_id(person_id)
+            if client_profile and client_profile.get('plan_type') == 'paid_premium':
+                # Premium client - ALWAYS use admin account (manual or automated)
+                admin_account = await admin_account_queries.get_available_admin_sending_account()
+                if admin_account:
+                    sender_context = current_user.get('email') if current_user else 'automated'
+                    logger.info(f"Using admin account for premium client (sent by: {sender_context})")
+                    return admin_account
+                else:
+                    logger.warning("No available admin sending accounts for premium client, falling back to campaign grant_id")
+                    # Fall back to campaign's grant_id if no admin accounts available
+                    return campaign_data.get('nylas_grant_id')
+
+        # Default: Use the campaign's grant_id (for free/basic plans)
         return campaign_data.get('nylas_grant_id')
     
     async def send_pitch(self, pitch_gen_id: int, current_user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -180,7 +214,7 @@ class PitchSenderServiceV2:
 
         # Determine which Nylas grant ID to use
         grant_id = await self._determine_nylas_grant_id(
-            campaign_data, current_user
+            campaign_data, current_user, pitch_gen
         )
 
         if isinstance(grant_id, dict):
@@ -338,7 +372,8 @@ class PitchSenderServiceV2:
                 "nylas_draft_id": None,
                 "tracking_label": tracking_label,
                 "send_status": "sent",
-                "recipient_email": successful_emails  # Store all successful emails
+                "recipient_email": successful_emails,  # Store all successful emails
+                "email_provider": "nylas"  # CRITICAL: Mark that this was sent via Nylas
             }
             await pitch_queries.update_pitch_in_db(pitch_record['pitch_id'], update_data)
 

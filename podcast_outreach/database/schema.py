@@ -811,7 +811,7 @@ def create_pitches_table(conn):
         nylas_message_id VARCHAR(255),
         nylas_thread_id VARCHAR(255),
         nylas_draft_id VARCHAR(255),
-        email_provider VARCHAR(50) DEFAULT 'instantly',
+        email_provider VARCHAR(50) DEFAULT 'nylas',
         opened_ts TIMESTAMPTZ,
         clicked_ts TIMESTAMPTZ,
         bounce_type VARCHAR(50),
