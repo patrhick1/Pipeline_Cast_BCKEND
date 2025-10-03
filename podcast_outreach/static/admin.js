@@ -1136,3 +1136,459 @@ async function clearServerSearch() {
     }
     await loadMediaManagement(1, '');
 }
+
+// ============= Client Management Functions =============
+
+async function loadClientManagement() {
+    setActiveNav(document.querySelector('[onclick="loadClientManagement()"]'));
+    showLoading();
+
+    try {
+        // Load all clients
+        const clients = await apiCall('/api/staff/clients');
+        currentData = clients;
+        currentEditType = 'clients';
+
+        const content = `
+            <div class="data-table-container">
+                <div class="table-header">
+                    <h2 class="table-title">Client Management</h2>
+                    <div class="table-controls">
+                        <button class="btn btn-primary" onclick="showCreateClientForm()">Create Client Account</button>
+                        <button class="btn btn-success" onclick="loadClientManagement()">Refresh</button>
+                    </div>
+                </div>
+
+                <div class="client-form-container" id="clientFormContainer" style="display: none; padding: 1.5rem; background: #f8fafc; border-bottom: 1px solid var(--border-color);">
+                    <h3>Create New Client Account</h3>
+                    <form id="createClientForm" onsubmit="handleCreateClient(event)">
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label>Email *</label>
+                                <input type="email" id="client_email" required>
+                            </div>
+                            <div class="form-group">
+                                <label>Full Name *</label>
+                                <input type="text" id="client_full_name" required>
+                            </div>
+                        </div>
+
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label>Company Name</label>
+                                <input type="text" id="client_company_name">
+                            </div>
+                            <div class="form-group">
+                                <label>Plan Type *</label>
+                                <select id="client_plan_type" required>
+                                    <option value="free">Free Plan (50 matches/week)</option>
+                                    <option value="paid_basic">Paid Basic (200 matches/week)</option>
+                                    <option value="paid_premium">Paid Premium (500 matches/week)</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label>Custom Password (optional, default: Welcome123!)</label>
+                                <input type="password" id="client_password" minlength="8" placeholder="Leave empty for default">
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label>
+                                <input type="checkbox" id="client_create_campaign">
+                                Create initial campaign
+                            </label>
+                        </div>
+
+                        <div id="campaignFields" style="display: none;">
+                            <div class="form-row">
+                                <div class="form-group">
+                                    <label>Campaign Name</label>
+                                    <input type="text" id="client_campaign_name">
+                                </div>
+                                <div class="form-group">
+                                    <label>Campaign Bio/Description</label>
+                                    <textarea id="client_campaign_bio" rows="3"></textarea>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="form-actions">
+                            <button type="submit" class="btn btn-primary">Create Client Account</button>
+                            <button type="button" class="btn btn-secondary" onclick="hideClientForm()">Cancel</button>
+                        </div>
+                    </form>
+                </div>
+
+                <div style="overflow-x: auto;">
+                    <table class="data-table" id="dataTable">
+                        <thead>
+                            <tr>
+                                <th>Person ID</th>
+                                <th>Email</th>
+                                <th>Full Name</th>
+                                <th>Plan Type</th>
+                                <th>Created</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tableBody">
+                            ${renderClientRows(clients)}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        `;
+
+        document.getElementById('mainContent').innerHTML = content;
+
+        // Add event listener for campaign checkbox
+        document.getElementById('client_create_campaign').addEventListener('change', function() {
+            document.getElementById('campaignFields').style.display = this.checked ? 'block' : 'none';
+        });
+
+    } catch (error) {
+        console.error('Error loading client management:', error);
+        showToast('Error loading clients', 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
+function renderClientRows(clients) {
+    if (!clients || clients.length === 0) {
+        return '<tr><td colspan="6" style="text-align: center; padding: 2rem;">No clients found</td></tr>';
+    }
+
+    return clients.map(client => `
+        <tr>
+            <td>${client.person_id}</td>
+            <td>${escapeHtml(client.email || 'N/A')}</td>
+            <td>${escapeHtml(client.full_name || 'N/A')}</td>
+            <td><span class="badge badge-${client.plan_type || 'free'}">${formatPlanType(client.plan_type)}</span></td>
+            <td>${formatDate(client.created_at)}</td>
+            <td><span class="badge badge-success">${client.is_active ? 'Active' : 'Inactive'}</span></td>
+        </tr>
+    `).join('');
+}
+
+function formatPlanType(planType) {
+    const planNames = {
+        'free': 'Free',
+        'paid_basic': 'Basic',
+        'paid_premium': 'Premium'
+    };
+    return planNames[planType] || 'Unknown';
+}
+
+function showCreateClientForm() {
+    const formContainer = document.getElementById('clientFormContainer');
+    if (formContainer) {
+        formContainer.style.display = 'block';
+        document.getElementById('client_email').focus();
+    }
+}
+
+function hideClientForm() {
+    const formContainer = document.getElementById('clientFormContainer');
+    if (formContainer) {
+        formContainer.style.display = 'none';
+        document.getElementById('createClientForm').reset();
+    }
+}
+
+async function handleCreateClient(event) {
+    event.preventDefault();
+    showLoading();
+
+    try {
+        const createCampaign = document.getElementById('client_create_campaign').checked;
+        const password = document.getElementById('client_password').value.trim();
+
+        const requestData = {
+            email: document.getElementById('client_email').value.trim(),
+            full_name: document.getElementById('client_full_name').value.trim(),
+            company_name: document.getElementById('client_company_name').value.trim() || null,
+            plan_type: document.getElementById('client_plan_type').value,
+            password: password || null,
+            create_campaign: createCampaign,
+            campaign_name: createCampaign ? document.getElementById('client_campaign_name').value.trim() || null : null,
+            campaign_bio: createCampaign ? document.getElementById('client_campaign_bio').value.trim() || null : null
+        };
+
+        const response = await apiCall('/api/staff/clients/create', {
+            method: 'POST',
+            body: JSON.stringify(requestData)
+        });
+
+        if (response.success) {
+            showToast(`Client account created: ${response.email}`, 'success');
+            if (response.default_password_used) {
+                showToast('Default password used: Welcome123! - Ask client to change it', 'warning');
+            }
+            hideClientForm();
+            await loadClientManagement();
+        } else {
+            showToast(response.message || 'Failed to create client', 'error');
+        }
+
+    } catch (error) {
+        console.error('Error creating client:', error);
+        showToast('Error creating client account', 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
+// ============= Media Kit Tools Functions =============
+
+async function loadMediaKitTools() {
+    setActiveNav(document.querySelector('[onclick="loadMediaKitTools()"]'));
+    showLoading();
+
+    try {
+        // Load campaigns for selection
+        const campaigns = await apiCall('/api/staff/campaigns');
+
+        const content = `
+            <div class="data-table-container">
+                <div class="table-header">
+                    <h2 class="table-title">Media Kit Tools</h2>
+                    <div class="table-controls">
+                        <button class="btn btn-success" onclick="loadMediaKitTools()">Refresh</button>
+                    </div>
+                </div>
+
+                <div style="padding: 2rem;">
+                    <!-- Media Kit Generation Section -->
+                    <div class="tool-section">
+                        <h3>Generate Media Kit</h3>
+                        <p>Generate media kit, keywords, and embeddings for a campaign.</p>
+
+                        <div class="form-group">
+                            <label>Select Campaign *</label>
+                            <select id="mediakit_campaign_select" class="form-control">
+                                <option value="">-- Select a campaign --</option>
+                                ${campaigns.map(c => `
+                                    <option value="${c.campaign_id}">
+                                        ${escapeHtml(c.campaign_name)} - ${escapeHtml(c.client_name || 'Unknown Client')}
+                                        ${c.has_media_kit ? ' (Has Media Kit)' : ''}
+                                    </option>
+                                `).join('')}
+                            </select>
+                        </div>
+
+                        <div class="form-group">
+                            <label>
+                                <input type="checkbox" id="mediakit_llm_refinement" checked>
+                                Use LLM for keyword refinement
+                            </label>
+                        </div>
+
+                        <div class="form-group">
+                            <label>
+                                <input type="checkbox" id="mediakit_force_regenerate">
+                                Force regeneration (even if media kit exists)
+                            </label>
+                        </div>
+
+                        <button onclick="handleGenerateMediaKit()" class="btn btn-primary">Generate Media Kit</button>
+
+                        <div id="mediakitGenerationResult" style="margin-top: 1rem;"></div>
+                    </div>
+
+                    <hr style="margin: 2rem 0; border: none; border-top: 1px solid var(--border-color);">
+
+                    <!-- Questionnaire Upload Section -->
+                    <div class="tool-section">
+                        <h3>Upload Questionnaire JSON</h3>
+                        <p>Upload questionnaire data from a JSON file and optionally generate media kit.</p>
+
+                        <div class="form-group">
+                            <label>Select Campaign *</label>
+                            <select id="questionnaire_campaign_select" class="form-control">
+                                <option value="">-- Select a campaign --</option>
+                                ${campaigns.map(c => `
+                                    <option value="${c.campaign_id}">
+                                        ${escapeHtml(c.campaign_name)} - ${escapeHtml(c.client_name || 'Unknown Client')}
+                                        ${c.has_questionnaire ? ' (Has Questionnaire)' : ''}
+                                    </option>
+                                `).join('')}
+                            </select>
+                        </div>
+
+                        <div class="form-group">
+                            <label>Questionnaire JSON *</label>
+                            <textarea id="questionnaire_json" rows="10" class="form-control" placeholder='Paste JSON here or use the file upload below...'></textarea>
+                        </div>
+
+                        <div class="form-group">
+                            <label>Or upload JSON file:</label>
+                            <input type="file" id="questionnaire_file" accept=".json" onchange="handleQuestionnaireFileUpload(event)">
+                        </div>
+
+                        <div class="form-group">
+                            <label>
+                                <input type="checkbox" id="questionnaire_generate_mediakit" checked>
+                                Automatically generate media kit after upload
+                            </label>
+                        </div>
+
+                        <button onclick="handleUploadQuestionnaire()" class="btn btn-primary">Upload Questionnaire</button>
+
+                        <div id="questionnaireUploadResult" style="margin-top: 1rem;"></div>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        document.getElementById('mainContent').innerHTML = content;
+
+    } catch (error) {
+        console.error('Error loading media kit tools:', error);
+        showToast('Error loading media kit tools', 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
+async function handleGenerateMediaKit() {
+    const campaignId = document.getElementById('mediakit_campaign_select').value;
+
+    if (!campaignId) {
+        showToast('Please select a campaign', 'warning');
+        return;
+    }
+
+    showLoading();
+
+    try {
+        const requestData = {
+            campaign_id: campaignId,
+            use_llm_keyword_refinement: document.getElementById('mediakit_llm_refinement').checked,
+            force_regenerate: document.getElementById('mediakit_force_regenerate').checked
+        };
+
+        const response = await apiCall('/api/staff/media-kits/generate', {
+            method: 'POST',
+            body: JSON.stringify(requestData)
+        });
+
+        if (response.success) {
+            const resultDiv = document.getElementById('mediakitGenerationResult');
+            resultDiv.innerHTML = `
+                <div class="alert alert-success">
+                    <h4>✅ Media Kit Generated Successfully!</h4>
+                    <p><strong>Campaign ID:</strong> ${response.campaign_id}</p>
+                    ${response.media_kit_slug ? `<p><strong>Media Kit URL:</strong> /media-kit/${response.media_kit_slug}</p>` : ''}
+                    <p><strong>Keywords Generated:</strong> ${response.keywords_count || 0}</p>
+                    <p><strong>Embedding Generated:</strong> ${response.embedding_generated ? 'Yes' : 'No'}</p>
+                    ${response.warnings && response.warnings.length > 0 ? `
+                        <p><strong>Warnings:</strong></p>
+                        <ul>${response.warnings.map(w => `<li>${escapeHtml(w)}</li>`).join('')}</ul>
+                    ` : ''}
+                </div>
+            `;
+            showToast('Media kit generated successfully!', 'success');
+        } else {
+            showToast(response.message || 'Failed to generate media kit', 'error');
+        }
+
+    } catch (error) {
+        console.error('Error generating media kit:', error);
+        showToast('Error generating media kit', 'error');
+        const resultDiv = document.getElementById('mediakitGenerationResult');
+        resultDiv.innerHTML = `<div class="alert alert-error">❌ Error: ${escapeHtml(error.message || 'Unknown error')}</div>`;
+    } finally {
+        hideLoading();
+    }
+}
+
+function handleQuestionnaireFileUpload(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = function(e) {
+        try {
+            const content = e.target.result;
+            // Validate JSON
+            JSON.parse(content);
+            document.getElementById('questionnaire_json').value = content;
+            showToast('JSON file loaded successfully', 'success');
+        } catch (error) {
+            showToast('Invalid JSON file', 'error');
+            event.target.value = '';
+        }
+    };
+    reader.readAsText(file);
+}
+
+async function handleUploadQuestionnaire() {
+    const campaignId = document.getElementById('questionnaire_campaign_select').value;
+    const jsonText = document.getElementById('questionnaire_json').value.trim();
+
+    if (!campaignId) {
+        showToast('Please select a campaign', 'warning');
+        return;
+    }
+
+    if (!jsonText) {
+        showToast('Please provide questionnaire JSON', 'warning');
+        return;
+    }
+
+    // Validate JSON
+    let questionnaireData;
+    try {
+        questionnaireData = JSON.parse(jsonText);
+    } catch (error) {
+        showToast('Invalid JSON format', 'error');
+        return;
+    }
+
+    showLoading();
+
+    try {
+        const requestData = {
+            campaign_id: campaignId,
+            questionnaire_data: questionnaireData,
+            generate_media_kit: document.getElementById('questionnaire_generate_mediakit').checked
+        };
+
+        const response = await apiCall('/api/staff/media-kits/upload-questionnaire', {
+            method: 'POST',
+            body: JSON.stringify(requestData)
+        });
+
+        if (response.success) {
+            const resultDiv = document.getElementById('questionnaireUploadResult');
+            resultDiv.innerHTML = `
+                <div class="alert alert-success">
+                    <h4>✅ Questionnaire Uploaded Successfully!</h4>
+                    <p><strong>Campaign ID:</strong> ${response.campaign_id}</p>
+                    <p><strong>Questionnaire Saved:</strong> ${response.questionnaire_saved ? 'Yes' : 'No'}</p>
+                    <p><strong>Media Kit Generated:</strong> ${response.media_kit_generated ? 'Yes' : 'No'}</p>
+                    ${response.media_kit_slug ? `<p><strong>Media Kit URL:</strong> /media-kit/${response.media_kit_slug}</p>` : ''}
+                </div>
+            `;
+            showToast('Questionnaire uploaded successfully!', 'success');
+
+            // Clear the form
+            document.getElementById('questionnaire_json').value = '';
+            document.getElementById('questionnaire_file').value = '';
+        } else {
+            showToast(response.message || 'Failed to upload questionnaire', 'error');
+        }
+
+    } catch (error) {
+        console.error('Error uploading questionnaire:', error);
+        showToast('Error uploading questionnaire', 'error');
+        const resultDiv = document.getElementById('questionnaireUploadResult');
+        resultDiv.innerHTML = `<div class="alert alert-error">❌ Error: ${escapeHtml(error.message || 'Unknown error')}</div>`;
+    } finally {
+        hideLoading();
+    }
+}

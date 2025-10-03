@@ -8,7 +8,7 @@ import logging
 import os
 from datetime import datetime
 
-from podcast_outreach.api.dependencies import get_admin_user
+from podcast_outreach.api.dependencies import get_admin_user, get_staff_user
 from podcast_outreach.database.queries import media as media_queries
 from podcast_outreach.database.queries import people as people_queries
 from podcast_outreach.database.queries import admin_sending_accounts as admin_account_queries
@@ -18,10 +18,11 @@ FRONTEND_ORIGIN = os.getenv("FRONTEND_ORIGIN", "http://localhost:3000")
 
 logger = logging.getLogger(__name__)
 
+# Router now accessible to both staff and admin users
 router = APIRouter(
     prefix="/api/admin",
-    tags=["admin"],
-    dependencies=[Depends(get_admin_user)]
+    tags=["admin", "staff"],
+    dependencies=[Depends(get_staff_user)]  # Staff and admin can access
 )
 
 # Create a separate router for OAuth callbacks that doesn't require authentication
