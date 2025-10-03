@@ -170,13 +170,31 @@ class TaskManager:
                 await self._run_business_logic_task(run_vetting_pipeline_logic)
             finally:
                 self.cleanup_task(task_id)
-        
+
         try:
             loop = asyncio.get_event_loop()
             task = loop.create_task(_cleanup_wrapper())
             return task
         except RuntimeError:
             logger.warning("No event loop running for vetting_pipeline")
+            return self._executor.submit(asyncio.run, _cleanup_wrapper())
+
+    def run_embedding_generation(self, task_id: str, batch_size: int = 20):
+        """Run episode embedding generation task"""
+        from podcast_outreach.services.business_logic.media_processing import generate_episode_embeddings
+
+        async def _cleanup_wrapper():
+            try:
+                await self._run_business_logic_task(generate_episode_embeddings, batch_size=batch_size)
+            finally:
+                self.cleanup_task(task_id)
+
+        try:
+            loop = asyncio.get_event_loop()
+            task = loop.create_task(_cleanup_wrapper())
+            return task
+        except RuntimeError:
+            logger.warning("No event loop running for embedding_generation")
             return self._executor.submit(asyncio.run, _cleanup_wrapper())
     
     def run_pitch_generation(self, task_id: str):

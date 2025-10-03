@@ -201,27 +201,17 @@ class ChunkedEmbeddingService:
                         result['chunks_created'] = existing
                         return result
 
-                # Prepare content for embedding
+                # Prepare content for embedding - USE ONLY AI SUMMARY
                 title = episode.get('title', 'Untitled Episode')
-                content_parts = [f"Episode Title: {title}"]
+                ai_summary = episode.get('ai_episode_summary')
 
-                # Add AI summary if available
-                if episode.get('ai_episode_summary'):
-                    content_parts.append(f"Summary: {episode['ai_episode_summary']}")
+                # MUST have AI summary for quality embeddings
+                if not ai_summary:
+                    result['error'] = f"Episode {episode_id} has no AI summary. Generate AI summary first before embeddings."
+                    return result
 
-                # ALWAYS add transcript if available (for comprehensive embedding)
-                if episode.get('transcript'):
-                    # For very long transcripts, use reasonable portion
-                    transcript = episode['transcript']
-                    if len(transcript) > 50000:  # ~12500 tokens
-                        transcript = transcript[:50000] + "..."
-                    content_parts.append(f"Transcript: {transcript}")
-
-                # Add episode description if no transcript or summary
-                elif episode.get('episode_summary'):
-                    content_parts.append(f"Description: {episode['episode_summary']}")
-
-                full_content = '\n\n'.join(content_parts)
+                # Use ONLY title + AI summary (AI summary already contains all key info from transcript)
+                full_content = f"Episode Title: {title}\n\nSummary: {ai_summary}"
 
                 # Chunk the content using LangChain
                 chunks = self._chunk_text(full_content)

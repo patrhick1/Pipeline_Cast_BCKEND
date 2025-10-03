@@ -39,16 +39,20 @@ async def create_person_in_db(person_data: Dict[str, Any]) -> Optional[Dict[str,
     columns = [
         "company_id", "full_name", "email", "linkedin_profile_url", "twitter_profile_url",
         "instagram_profile_url", "tiktok_profile_url", "dashboard_username",
-        "dashboard_password_hash", "attio_contact_id", "role"
+        "dashboard_password_hash", "attio_contact_id", "role",
+        "email_verified", "email_verified_at", "onboarding_completed"
     ]
     values_placeholders = [f"${i+1}" for i in range(len(columns))]
-    
+
     insert_values = [
         person_data.get('company_id'), person_data.get('full_name'), person_data.get('email'),
         person_data.get('linkedin_profile_url'), person_data.get('twitter_profile_url'),
         person_data.get('instagram_profile_url'), person_data.get('tiktok_profile_url'),
         person_data.get('dashboard_username'), person_data.get('dashboard_password_hash'),
-        person_data.get('attio_contact_id'), person_data.get('role')
+        person_data.get('attio_contact_id'), person_data.get('role'),
+        person_data.get('email_verified', False),  # Default to False if not provided
+        person_data.get('email_verified_at'),  # Timestamp or None
+        person_data.get('onboarding_completed', False)  # Default to False if not provided
     ]
 
     # Dynamically add JSONB fields if they are present in person_data

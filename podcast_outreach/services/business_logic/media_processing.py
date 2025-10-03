@@ -37,11 +37,11 @@ async def transcribe_episodes(db_service: DatabaseService) -> bool:
     """
     # Check if we're in production
     is_production = os.getenv('IS_PRODUCTION', 'False').lower() == 'true'
-    
+
     if not is_production:
         logger.info("Skipping episode transcription - not in production environment (IS_PRODUCTION=False)")
         return True  # Return True to avoid error state, just skip the task
-    
+
     try:
         logger.info("Running episode transcription (production environment)")
         # Import here to avoid circular imports
@@ -56,4 +56,138 @@ async def transcribe_episodes(db_service: DatabaseService) -> bool:
             return True  # Return True to avoid blocking other tasks
     except Exception as e:
         logger.error(f"Error during episode transcription: {e}", exc_info=True)
+        return False
+
+async def generate_episode_embeddings(db_service: DatabaseService, batch_size: int = 20) -> bool:
+    """
+    Generate chunked embeddings for episodes following the correct workflow:
+    1. Ensure episode has AI summary (generate if needed from transcript)
+    2. Then generate embeddings from AI summary + transcript
+
+    This enables high-quality semantic episode matching.
+
+    Args:
+        db_service: Database service with connection pool
+        batch_size: Number of episodes to process in one run (default: 20)
+
+    Returns:
+        bool: True if successful, False on error
+    """
+    try:
+        logger.info(f"Running embedding generation for up to {batch_size} episodes")
+
+        # Import services
+        from podcast_outreach.services.embeddings.chunked_embedder import get_chunked_embedder
+        from podcast_outreach.services.media.transcriber import MediaTranscriber
+        from podcast_outreach.database.queries import episodes as episode_queries
+        from podcast_outreach.database.queries import media as media_queries
+        from podcast_outreach.database.connection import get_db_pool
+
+        chunked_embedder = get_chunked_embedder()
+        transcriber = MediaTranscriber()
+
+        # Get episodes needing embeddings
+        # Accepts episodes with EITHER transcript OR episode_summary
+        pool = await get_db_pool()
+        async with pool.acquire() as conn:
+            episodes_needing_embeddings = await conn.fetch("""
+                SELECT
+                    e.episode_id,
+                    e.title,
+                    e.media_id,
+                    e.transcript,
+                    e.ai_episode_summary,
+                    e.episode_summary,
+                    m.name as podcast_name
+                FROM episodes e
+                JOIN media m ON e.media_id = m.media_id
+                WHERE (e.transcript IS NOT NULL OR e.episode_summary IS NOT NULL)
+                    AND e.has_chunked_embeddings = FALSE
+                ORDER BY e.publish_date DESC
+                LIMIT $1
+            """, batch_size)
+
+        if not episodes_needing_embeddings:
+            logger.info("No episodes need embedding generation at this time")
+            return True
+
+        logger.info(f"Found {len(episodes_needing_embeddings)} episodes needing embeddings")
+
+        processed = 0
+        failed = 0
+
+        for episode_row in episodes_needing_embeddings:
+            episode_id = episode_row['episode_id']
+            title = episode_row['title'] or "Untitled"
+            podcast_name = episode_row['podcast_name'] or "Unknown"
+            transcript = episode_row['transcript']
+            episode_summary = episode_row['episode_summary']
+            ai_summary = episode_row['ai_episode_summary']
+
+            try:
+                # STEP 1: Ensure AI summary exists
+                if not ai_summary:
+                    # Use transcript if available, otherwise use episode_summary
+                    if transcript:
+                        logger.info(f"Episode {episode_id} needs AI summary from transcript...")
+                        ai_summary = await transcriber.summarize_transcript(
+                            transcript=transcript,
+                            episode_title=title,
+                            podcast_name=podcast_name,
+                            episode_summary=episode_summary or ''
+                        )
+                    elif episode_summary:
+                        logger.info(f"Episode {episode_id} needs AI summary from episode_summary (no transcript)...")
+                        # Use episode_summary as the "transcript" input
+                        ai_summary = await transcriber.summarize_transcript(
+                            transcript=episode_summary,
+                            episode_title=title,
+                            podcast_name=podcast_name,
+                            episode_summary=episode_summary
+                        )
+                    else:
+                        logger.warning(f"Episode {episode_id} has no transcript or episode_summary, skipping")
+                        failed += 1
+                        continue
+
+                    if ai_summary:
+                        # Save AI summary
+                        await episode_queries.update_episode_by_dict(episode_id, {
+                            'ai_episode_summary': ai_summary
+                        })
+                        logger.info(f"[OK] Generated AI summary for episode {episode_id} ({len(ai_summary)} chars)")
+                    else:
+                        logger.warning(f"Failed to generate AI summary for episode {episode_id}, skipping embeddings")
+                        failed += 1
+                        continue
+
+                # STEP 2: Now generate embeddings (uses AI summary + transcript)
+                logger.info(f"Generating embeddings for episode {episode_id}: {title[:50]}...")
+
+                embedding_result = await chunked_embedder.create_episode_embeddings(
+                    episode_id=episode_id,
+                    force_recreate=False
+                )
+
+                if embedding_result['success']:
+                    logger.info(f"[OK] Created {embedding_result['chunks_created']} embedding chunks for episode {episode_id}")
+                    processed += 1
+                else:
+                    logger.error(f"[FAIL] Chunked embedding failed for episode {episode_id}: {embedding_result.get('error')}")
+                    failed += 1
+
+                # Rate limiting: small delay between episodes
+                import asyncio
+                await asyncio.sleep(0.2)
+
+            except Exception as e:
+                logger.error(f"✗ Error generating embeddings for episode {episode_id}: {e}")
+                failed += 1
+                continue
+
+        logger.info(f"Embedding generation completed: {processed} processed, {failed} failed out of {len(episodes_needing_embeddings)} episodes")
+        return True
+
+    except Exception as e:
+        logger.error(f"Error during embedding generation: {e}", exc_info=True)
         return False

@@ -6,6 +6,10 @@ import numpy as np
 
 from podcast_outreach.database.queries import episodes as episode_queries
 from podcast_outreach.database.queries import campaigns as campaign_queries
+from podcast_outreach.database.connection import get_db_pool
+from podcast_outreach.services.media.analyzer import MediaAnalyzerService
+from podcast_outreach.services.embeddings.chunked_embedder import get_chunked_embedder
+from podcast_outreach.services.ai.openai_client import OpenAIService
 
 logger = logging.getLogger(__name__)
 
@@ -21,10 +25,18 @@ class EpisodeMatcher:
         Find the best matching episode for a campaign from a specific podcast.
         Uses chunked embeddings for better semantic matching across full episode content.
 
+        Before selecting, ensures episodes have:
+        1. AI analysis (if needed)
+        2. Embeddings (generates if missing)
+
         Returns:
             episode_id of the best match, or None if no episodes found
         """
         try:
+            # PROACTIVE STEP: Ensure episodes are ready for semantic matching
+            await self._ensure_episodes_ready_for_matching(media_id)
+
+            # Continue with normal matching logic
             # Get campaign embedding
             campaign = await campaign_queries.get_campaign_by_id(campaign_id)
             if not campaign:
@@ -51,7 +63,6 @@ class EpisodeMatcher:
             campaign_embedding_np = np.array(campaign_embedding_list)
 
             # Use chunked embeddings for better matching
-            from podcast_outreach.database.connection import get_db_pool
             pool = await get_db_pool()
 
             async with pool.acquire() as conn:
@@ -158,6 +169,227 @@ class EpisodeMatcher:
             logger.error(f"Error calculating cosine similarity: {e}")
             return 0.0
     
+    async def _ensure_episodes_ready_for_matching(self, media_id: int) -> bool:
+        """
+        Proactively ensure episodes for this media have AI analysis and embeddings.
+        This runs BEFORE attempting episode selection to ensure quality matches.
+
+        Steps:
+        1. Check if episodes exist for this media
+        2. Check if they have AI analysis (themes, keywords, etc.)
+        3. Check if they have embeddings
+        4. Generate missing analysis/embeddings if needed
+
+        Args:
+            media_id: The podcast media ID
+
+        Returns:
+            bool: True if episodes are ready, False if issues occurred
+        """
+        try:
+            pool = await get_db_pool()
+
+            async with pool.acquire() as conn:
+                # Check status of episodes for this media
+                status = await conn.fetchrow("""
+                    SELECT
+                        COUNT(*) as total_episodes,
+                        COUNT(CASE WHEN transcript IS NOT NULL OR ai_episode_summary IS NOT NULL THEN 1 END) as has_content,
+                        COUNT(CASE WHEN ai_analysis_done = TRUE THEN 1 END) as analyzed,
+                        COUNT(CASE WHEN has_chunked_embeddings = TRUE THEN 1 END) as has_embeddings
+                    FROM episodes
+                    WHERE media_id = $1
+                """, media_id)
+
+                if not status or status['total_episodes'] == 0:
+                    logger.info(f"No episodes found for media {media_id}")
+                    return False
+
+                total = status['total_episodes']
+                has_content = status['has_content']
+                analyzed = status['analyzed']
+                has_embeddings = status['has_embeddings']
+
+                logger.info(
+                    f"Media {media_id} episodes status: {total} total, "
+                    f"{has_content} with content, {analyzed} analyzed, {has_embeddings} with embeddings"
+                )
+
+                # If most episodes lack embeddings, proactively generate them
+                if has_content > 0 and has_embeddings < has_content * 0.5:  # Less than 50% have embeddings
+                    logger.info(
+                        f"Media {media_id} needs embeddings: only {has_embeddings}/{has_content} episodes have embeddings. "
+                        "Generating now before episode selection..."
+                    )
+                    await self._generate_embeddings_for_media(media_id, limit=5)
+
+                # If episodes lack AI analysis, run it
+                if has_content > 0 and analyzed < has_content * 0.5:  # Less than 50% analyzed
+                    logger.info(
+                        f"Media {media_id} needs AI analysis: only {analyzed}/{has_content} episodes analyzed. "
+                        "Running analysis now..."
+                    )
+                    await self._analyze_episodes_for_media(media_id, limit=5)
+
+                return True
+
+        except Exception as e:
+            logger.error(f"Error ensuring episodes ready for media {media_id}: {e}")
+            return False
+
+    async def _analyze_episodes_for_media(self, media_id: int, limit: int = 5) -> int:
+        """
+        Run AI analysis on episodes that lack it.
+        Uses existing MediaAnalyzerService.analyze_episode() method.
+
+        Args:
+            media_id: The podcast media ID
+            limit: Max number of episodes to analyze
+
+        Returns:
+            int: Number of episodes analyzed
+        """
+        try:
+            analyzer = MediaAnalyzerService()
+            pool = await get_db_pool()
+
+            # Get episodes needing analysis
+            async with pool.acquire() as conn:
+                episodes = await conn.fetch("""
+                    SELECT episode_id
+                    FROM episodes
+                    WHERE media_id = $1
+                        AND (transcript IS NOT NULL OR ai_episode_summary IS NOT NULL)
+                        AND ai_analysis_done = FALSE
+                    ORDER BY publish_date DESC
+                    LIMIT $2
+                """, media_id, limit)
+
+            analyzed = 0
+            for episode in episodes:
+                try:
+                    # REUSING: MediaAnalyzerService.analyze_episode() from services/media/analyzer.py
+                    result = await analyzer.analyze_episode(episode['episode_id'])
+                    if result.get('status') == 'success':
+                        analyzed += 1
+                        logger.info(f"✓ Analyzed episode {episode['episode_id']}")
+                except Exception as e:
+                    logger.error(f"Failed to analyze episode {episode['episode_id']}: {e}")
+
+            if analyzed > 0:
+                logger.info(f"Completed AI analysis for {analyzed} episodes of media {media_id}")
+
+            return analyzed
+
+        except Exception as e:
+            logger.error(f"Error analyzing episodes for media {media_id}: {e}")
+            return 0
+
+    async def _generate_embeddings_for_media(self, media_id: int, limit: int = 5) -> int:
+        """
+        Generate embeddings for episodes that lack them.
+        Follows correct workflow: AI summary → Embeddings
+        Uses existing ChunkedEmbeddingService.create_episode_embeddings() method.
+
+        Args:
+            media_id: The podcast media ID
+            limit: Max number of episodes to process
+
+        Returns:
+            int: Number of episodes with embeddings generated
+        """
+        try:
+            from podcast_outreach.services.media.transcriber import MediaTranscriber
+            from podcast_outreach.database.queries import media as media_queries
+
+            chunked_embedder = get_chunked_embedder()
+            transcriber = MediaTranscriber()
+            pool = await get_db_pool()
+
+            # Get podcast name for AI summary generation
+            media_data = await media_queries.get_media_by_id_from_db(media_id)
+            podcast_name = media_data.get('name', '') if media_data else ''
+
+            # Get episodes needing embeddings (must have transcript OR episode_summary)
+            async with pool.acquire() as conn:
+                episodes = await conn.fetch("""
+                    SELECT episode_id, title, transcript, ai_episode_summary, episode_summary
+                    FROM episodes
+                    WHERE media_id = $1
+                        AND (transcript IS NOT NULL OR episode_summary IS NOT NULL)
+                        AND has_chunked_embeddings = FALSE
+                    ORDER BY publish_date DESC
+                    LIMIT $2
+                """, media_id, limit)
+
+            processed = 0
+            for episode in episodes:
+                episode_id = episode['episode_id']
+                title = episode['title'] or "Untitled"
+                transcript = episode['transcript']
+                episode_summary = episode['episode_summary']
+                ai_summary = episode['ai_episode_summary']
+
+                try:
+                    # STEP 1: Ensure AI summary exists
+                    if not ai_summary:
+                        # Use transcript if available, otherwise use episode_summary
+                        if transcript:
+                            logger.info(f"Episode {episode_id} needs AI summary from transcript...")
+                            ai_summary = await transcriber.summarize_transcript(
+                                transcript=transcript,
+                                episode_title=title,
+                                podcast_name=podcast_name,
+                                episode_summary=episode_summary or ''
+                            )
+                        elif episode_summary:
+                            logger.info(f"Episode {episode_id} needs AI summary from episode_summary (no transcript)...")
+                            # Use episode_summary as the "transcript" input
+                            ai_summary = await transcriber.summarize_transcript(
+                                transcript=episode_summary,
+                                episode_title=title,
+                                podcast_name=podcast_name,
+                                episode_summary=episode_summary
+                            )
+                        else:
+                            logger.warning(f"Episode {episode_id} has no transcript or episode_summary, skipping")
+                            continue
+
+                        if ai_summary:
+                            await episode_queries.update_episode_by_dict(episode_id, {
+                                'ai_episode_summary': ai_summary
+                            })
+                            logger.info(f"[OK] Generated AI summary for episode {episode_id}")
+
+                    # STEP 2: Generate embeddings
+                    # REUSING: ChunkedEmbeddingService.create_episode_embeddings() from services/embeddings/chunked_embedder.py
+                    result = await chunked_embedder.create_episode_embeddings(
+                        episode_id=episode_id,
+                        force_recreate=False
+                    )
+
+                    if result['success']:
+                        logger.info(f"[OK] Created {result['chunks_created']} chunks for episode {episode_id}")
+                        processed += 1
+                    else:
+                        logger.warning(f"Embedding generation failed for episode {episode_id}: {result.get('error')}")
+
+                    # Rate limiting
+                    import asyncio
+                    await asyncio.sleep(0.2)
+
+                except Exception as e:
+                    logger.error(f"Failed to generate embeddings for episode {episode_id}: {e}")
+
+            if processed > 0:
+                logger.info(f"Completed embedding generation for {processed} episodes of media {media_id}")
+
+            return processed
+
+        except Exception as e:
+            logger.error(f"Error generating embeddings for media {media_id}: {e}")
+            return 0
+
     async def _get_fallback_episode(self, media_id: int) -> Optional[int]:
         """Get the most recent episode as a fallback when no embeddings are available."""
         try:
@@ -166,11 +398,10 @@ class EpisodeMatcher:
             if most_recent:
                 logger.info(f"Selected most recent episode {most_recent['episode_id']} as fallback for media {media_id}")
                 return most_recent['episode_id']
-            
+
             # If that doesn't work, try getting any episode
-            from podcast_outreach.database.connection import get_db_pool
             pool = await get_db_pool()
-            
+
             async with pool.acquire() as conn:
                 episode_id = await conn.fetchval(
                     "SELECT episode_id FROM episodes WHERE media_id = $1 LIMIT 1",
@@ -179,10 +410,10 @@ class EpisodeMatcher:
                 if episode_id:
                     logger.info(f"Selected episode {episode_id} as last resort fallback for media {media_id}")
                     return episode_id
-            
+
             logger.warning(f"No episodes found at all for media {media_id}")
             return None
-            
+
         except Exception as e:
             logger.error(f"Error getting fallback episode: {e}")
             return None

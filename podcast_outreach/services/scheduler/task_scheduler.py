@@ -53,6 +53,7 @@ class TaskScheduler:
             'vetting_pipeline': asyncio.Semaphore(1),           # Only 1 concurrent
             'enrichment_pipeline': asyncio.Semaphore(1),        # Only 1 concurrent
             'transcription_pipeline': asyncio.Semaphore(2),     # Max 2 concurrent
+            'embedding_generation_pipeline': asyncio.Semaphore(1), # Only 1 concurrent
             'episode_sync': asyncio.Semaphore(1),               # Only 1 concurrent
             'qualitative_assessment': asyncio.Semaphore(1),     # Only 1 concurrent
             'workflow_health_check': asyncio.Semaphore(1),      # Only 1 concurrent
@@ -79,8 +80,16 @@ class TaskScheduler:
             schedule_type=ScheduleType.INTERVAL,
             interval_seconds=30 * 60  # 30 minutes
         ))
-        
-        # Vetting pipeline - every 15 minutes  
+
+        # Embedding generation pipeline - every 30 minutes
+        self.register_task(ScheduledTask(
+            name="embedding_generation_pipeline",
+            task_function=self._run_embedding_generation_pipeline,
+            schedule_type=ScheduleType.INTERVAL,
+            interval_seconds=30 * 60  # 30 minutes
+        ))
+
+        # Vetting pipeline - every 15 minutes
         self.register_task(ScheduledTask(
             name="vetting_pipeline",
             task_function=self._run_vetting_pipeline,
@@ -352,7 +361,13 @@ class TaskScheduler:
         task_id = f"scheduled_transcription_{int(datetime.now().timestamp())}"
         self.task_manager.start_task(task_id, "scheduled_transcription_pipeline")
         self.task_manager.run_transcription(task_id)
-    
+
+    async def _run_embedding_generation_pipeline(self):
+        """Run embedding generation pipeline"""
+        task_id = f"scheduled_embedding_gen_{int(datetime.now().timestamp())}"
+        self.task_manager.start_task(task_id, "scheduled_embedding_generation")
+        self.task_manager.run_embedding_generation(task_id, batch_size=20)
+
     async def _run_vetting_pipeline(self):
         """Run vetting pipeline"""
         task_id = f"scheduled_vetting_{int(datetime.now().timestamp())}"
