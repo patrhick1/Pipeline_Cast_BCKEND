@@ -265,9 +265,6 @@ async def nylas_webhook_events(
                         # Check if this is a reply in one of our threads
                         pitch_in_thread = await pitches_nylas.get_pitch_by_nylas_thread_id(thread_id)
                         if pitch_in_thread:
-                            # This is a reply to our pitch!
-                            logger.info(f"Detected reply in thread {thread_id} for pitch {pitch_in_thread['pitch_id']}")
-                            
                             # Extract email content from the webhook payload
                             from_email = (event_object.get("from") or [{}])[0].get("email", "")
                             from_name = (event_object.get("from") or [{}])[0].get("name", "")
@@ -275,7 +272,32 @@ async def nylas_webhook_events(
                             snippet = event_object.get("snippet", "")
                             body = event_object.get("body", "")
                             message_date = event_object.get("date")
-                            
+
+                            # CRITICAL: Filter out our own sent messages from being treated as replies
+                            # Query admin_sending_accounts table to get list of system email addresses
+                            from podcast_outreach.database.queries import admin_sending_accounts as admin_account_queries
+
+                            admin_accounts = await admin_account_queries.get_active_admin_accounts()
+                            admin_emails = {account['email_address'].lower() for account in admin_accounts}
+
+                            # Also check for noreply@ addresses (fallback sender)
+                            is_system_message = (
+                                from_email.lower() in admin_emails or
+                                from_email.lower().startswith('noreply@') or
+                                '@podcastguestlaunch.com' in from_email.lower()  # Fallback domain
+                            )
+
+                            if is_system_message:
+                                logger.info(f"Skipping system-sent message in thread {thread_id} from {from_email} (not a real reply)")
+                                # This is our own follow-up or system message, not a reply from podcast host
+                                return JSONResponse(content={
+                                    "status": "ignored",
+                                    "message": "System message ignored"
+                                })
+
+                            # This is a REAL reply from a podcast host!
+                            logger.info(f"Detected REAL reply in thread {thread_id} for pitch {pitch_in_thread['pitch_id']}")
+
                             # Log the email content
                             logger.info(f"Reply from: {from_name} <{from_email}>")
                             logger.info(f"Subject: {subject}")
