@@ -108,7 +108,13 @@ class PitchSenderServiceV2:
             parent_grant_id = await self._get_parent_grant_id(pitch_gen['parent_pitch_gen_id'])
             if parent_grant_id:
                 logger.info(f"Follow-up: Reusing parent's grant_id for thread consistency")
-                return parent_grant_id
+                # Check if this grant_id belongs to an admin account
+                admin_account = await admin_account_queries.get_admin_account_by_grant_id(parent_grant_id)
+                if admin_account:
+                    logger.info(f"Follow-up using admin account: {admin_account['email_address']}")
+                    return admin_account  # Return full admin account dict
+                else:
+                    return parent_grant_id  # Return string grant_id for campaign accounts
             else:
                 logger.warning(f"Follow-up: Could not find parent's grant_id, falling back to normal logic")
 
@@ -326,53 +332,62 @@ class PitchSenderServiceV2:
                 else:
                     logger.warning(f"Parent pitch {parent_pitch_gen_id} has no message ID - sending as new thread")
         
-        # Send to ALL emails in the list
-        message_ids = []
-        any_success = False
-        
-        for email in email_list:
-            try:
-                # Use v3 send method directly (no draft creation)
-                send_result = nylas_client.send_email(
-                    to_emails=[email],
-                    subject=subject,
-                    body=body,
-                    thread_id=thread_id,  # Include thread_id if this is a follow-up
-                    reply_to_message_id=reply_to_message_id,  # Make it a reply to parent
-                    tracking=False,  # Disabled for better deliverability
-                    track_opens=False,  # Open tracking disabled to improve deliverability
-                    track_links=True  # Keep link tracking for engagement metrics
-                )
-                
-                message_id = send_result.get("id") or send_result.get("message_id")
-                message_ids.append(message_id)
-                result["sent_to"].append(email)
-                any_success = True
-                
-                # Store the thread_id from response if this is an initial pitch
-                if not thread_id and send_result.get("thread_id"):
-                    thread_id = send_result.get("thread_id")
-                
-                logger.info(f"Successfully sent to {email}. Message ID: {message_id}, Thread ID: {thread_id}")
-                
-            except Exception as e:
-                logger.error(f"Failed to send to {email} via Nylas v3: {e}")
-                result["failed"].append({"email": email, "error": str(e)})
-        
-        if any_success:
+        # Send ONE email with primary recipient and CC for additional emails
+        # This prevents creating multiple separate emails in the thread
+        primary_email = email_list[0]
+        cc_emails = email_list[1:] if len(email_list) > 1 else None
+
+        try:
+            # Use v3 send method directly (no draft creation)
+            send_result = nylas_client.send_email(
+                to_emails=[primary_email],
+                cc_emails=cc_emails,  # CC additional recipients
+                subject=subject,
+                body=body,
+                thread_id=thread_id,  # Include thread_id if this is a follow-up
+                reply_to_message_id=reply_to_message_id,  # Make it a reply to parent
+                tracking=False,  # Disabled for better deliverability
+                track_opens=False,  # Open tracking disabled to improve deliverability
+                track_links=True  # Keep link tracking for engagement metrics
+            )
+
+            message_id = send_result.get("id") or send_result.get("message_id")
+
+            # Store the thread_id from response if this is an initial pitch
+            if not thread_id and send_result.get("thread_id"):
+                thread_id = send_result.get("thread_id")
+
+            # Track all recipients (TO + CC)
+            result["sent_to"] = [primary_email] + (cc_emails if cc_emails else [])
+
+            if cc_emails:
+                logger.info(f"Successfully sent to {primary_email} with CC: {', '.join(cc_emails)}. Message ID: {message_id}, Thread ID: {thread_id}")
+            else:
+                logger.info(f"Successfully sent to {primary_email}. Message ID: {message_id}, Thread ID: {thread_id}")
+
+        except Exception as e:
+            logger.error(f"Failed to send email via Nylas v3: {e}")
+            result["failed"].append({"emails": email_list, "error": str(e)})
+            message_id = None
+            thread_id = None
+
+        if message_id and result["sent_to"]:
             # Update pitch record with tracking info and all emails used
-            # Store all emails that were successfully sent to
-            successful_emails = ', '.join(result["sent_to"])
+            # Store all emails in format: "primary@email.com (CC: cc1@email.com, cc2@email.com)"
+            if cc_emails:
+                successful_emails = f"{primary_email} (CC: {', '.join(cc_emails)})"
+            else:
+                successful_emails = primary_email
 
             update_data = {
                 "send_ts": datetime.now(timezone.utc),
                 "pitch_state": "sent",
-                "nylas_message_id": message_ids[0] if message_ids else None,  # Store first message ID
+                "nylas_message_id": message_id,  # Single message ID (one email with CC)
                 "nylas_thread_id": thread_id,  # Store thread_id from response or parent
                 "nylas_draft_id": None,
                 "tracking_label": tracking_label,
                 "send_status": "sent",
-                "recipient_email": successful_emails,  # Store all successful emails
+                "recipient_email": successful_emails,  # Store in format: "primary (CC: others)"
                 "email_provider": "nylas"  # CRITICAL: Mark that this was sent via Nylas
             }
             await pitch_queries.update_pitch_in_db(pitch_record['pitch_id'], update_data)
@@ -384,7 +399,7 @@ class PitchSenderServiceV2:
 
             # --- SAVE TO EMAIL_MESSAGES TABLE ---
             # This is crucial for inbox functionality and proper tracking
-            if message_ids and thread_id:
+            if message_id and thread_id:
                 try:
                     from podcast_outreach.database.connection import get_db_async
                     import uuid
@@ -433,7 +448,7 @@ class PitchSenderServiceV2:
 
                         if internal_thread_id:
                             # Save the sent message to email_messages table
-                            # This is what was missing and causing the issue!
+                            # Store TO email separately from CC emails
                             await db.execute(
                                 """
                                 INSERT INTO email_messages (
@@ -445,12 +460,12 @@ class PitchSenderServiceV2:
                                          'outbound', $12, $13, 'sent', false, false)
                                 ON CONFLICT (nylas_message_id) DO NOTHING
                                 """,
-                                message_ids[0],  # Primary message ID
+                                message_id,  # Single message ID
                                 internal_thread_id,
                                 sender_email,
                                 sender_name,
-                                result["sent_to"],  # recipient_emails as array
-                                [],  # cc_emails
+                                [primary_email],  # recipient_emails as array (TO field)
+                                cc_emails if cc_emails else [],  # cc_emails array
                                 [],  # bcc_emails
                                 subject,
                                 body,  # body_html
@@ -459,7 +474,7 @@ class PitchSenderServiceV2:
                                 pitch_gen.get('pitch_type') != 'initial',  # is_reply
                                 grant_id  # The Nylas grant_id used
                             )
-                            logger.info(f"Successfully saved sent message {message_ids[0]} to email_messages table")
+                            logger.info(f"Successfully saved sent message {message_id} to email_messages table")
                         else:
                             logger.error(f"Failed to get internal_thread_id for saving message to email_messages")
 
@@ -467,7 +482,7 @@ class PitchSenderServiceV2:
                     # Don't fail the whole send operation if saving to email_messages fails
                     logger.error(f"Failed to save sent message to email_messages table: {e}")
                     # But log it prominently so it can be fixed
-                    logger.error(f"Message {message_ids[0]} was sent but not saved to database!")
+                    logger.error(f"Message {message_id} was sent but not saved to database!")
             # --- END: SAVE TO EMAIL_MESSAGES TABLE ---
 
             # --- NEW: Schedule next follow-up if this was the initial pitch ---
@@ -484,7 +499,7 @@ class PitchSenderServiceV2:
             result["message"] = f"Pitch sent via Nylas to {len(result['sent_to'])} email(s)"
             if result["failed"]:
                 result["message"] += f", failed for {len(result['failed'])} email(s)"
-            result["nylas_message_ids"] = message_ids
+            result["nylas_message_id"] = message_id
             
             logger.info(f"Pitch {pitch_record['pitch_id']} sent via Nylas to {len(result['sent_to'])} recipients")
         else:

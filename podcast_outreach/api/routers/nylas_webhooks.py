@@ -43,7 +43,8 @@ async def store_email_message(
     body: str,
     message_date: Optional[int],
     direction: str,
-    raw_message: Dict[str, Any]
+    raw_message: Dict[str, Any],
+    grant_id: Optional[str] = None
 ):
     """Store email message content in the database."""
     async with get_db_async() as db:
@@ -75,16 +76,17 @@ async def store_email_message(
                 INSERT INTO email_messages (
                     nylas_message_id, thread_id, sender_email, sender_name,
                     subject, body_text, snippet, message_date, direction,
-                    is_reply, raw_message, created_at
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
+                    is_reply, raw_message, grant_id, created_at
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
                 ON CONFLICT (nylas_message_id) DO UPDATE
                 SET body_text = EXCLUDED.body_text,
-                    snippet = EXCLUDED.snippet
+                    snippet = EXCLUDED.snippet,
+                    grant_id = EXCLUDED.grant_id
                 RETURNING message_id
             """
-            
+
             message_timestamp = datetime.fromtimestamp(message_date, timezone.utc) if message_date else datetime.now(timezone.utc)
-            
+
             msg_id = await db.fetch_val(
                 insert_message,
                 nylas_message_id,
@@ -97,7 +99,8 @@ async def store_email_message(
                 message_timestamp,
                 direction,
                 True,  # is_reply
-                json.dumps(raw_message)
+                json.dumps(raw_message),
+                grant_id
             )
             
             # Update thread participant
@@ -273,7 +276,8 @@ async def nylas_webhook_events(
                             body = event_object.get("body", "")
                             message_date = event_object.get("date")
 
-                            # CRITICAL: Filter out our own sent messages from being treated as replies
+                            # CRITICAL: Filter out our own sent messages from being treated as HOST replies
+                            # but STILL store them in the database for thread continuity
                             # Query admin_sending_accounts table to get list of system email addresses
                             from podcast_outreach.database.queries import admin_sending_accounts as admin_account_queries
 
@@ -281,18 +285,44 @@ async def nylas_webhook_events(
                             admin_emails = {account['email_address'].lower() for account in admin_accounts}
 
                             # Also check for noreply@ addresses (fallback sender)
-                            is_system_message = (
+                            is_admin_message = (
                                 from_email.lower() in admin_emails or
                                 from_email.lower().startswith('noreply@') or
                                 '@podcastguestlaunch.com' in from_email.lower()  # Fallback domain
                             )
 
-                            if is_system_message:
-                                logger.info(f"Skipping system-sent message in thread {thread_id} from {from_email} (not a real reply)")
-                                # This is our own follow-up or system message, not a reply from podcast host
+                            if is_admin_message:
+                                logger.info(f"Admin/system message detected in thread {thread_id} from {from_email} - storing but not treating as host reply")
+
+                                # Get the grant_id for this admin account
+                                admin_grant_id = None
+                                for account in admin_accounts:
+                                    if account['email_address'].lower() == from_email.lower():
+                                        admin_grant_id = account.get('nylas_grant_id')
+                                        break
+
+                                # Store the admin's follow-up message for thread continuity
+                                await store_email_message(
+                                    nylas_message_id=message_id,
+                                    nylas_thread_id=thread_id,
+                                    pitch_id=pitch_in_thread['pitch_id'],
+                                    campaign_id=pitch_in_thread['campaign_id'],
+                                    media_id=pitch_in_thread['media_id'],
+                                    sender_email=from_email,
+                                    sender_name=from_name,
+                                    subject=subject,
+                                    snippet=snippet,
+                                    body=body,
+                                    message_date=message_date,
+                                    direction="outbound",  # Admin message is outbound
+                                    raw_message=event_object,
+                                    grant_id=admin_grant_id or grant_id  # Use admin's grant_id or webhook grant_id
+                                )
+
+                                # Don't treat as a host reply - just acknowledge storage
                                 return JSONResponse(content={
-                                    "status": "ignored",
-                                    "message": "System message ignored"
+                                    "status": "stored",
+                                    "message": "Admin message stored (not treated as host reply)"
                                 })
 
                             # This is a REAL reply from a podcast host!

@@ -21,10 +21,11 @@ ONE_HOUR_IN_SECONDS = 3600
 from podcast_outreach.config import ENABLE_LLM_TEST_DASHBOARD, PORT, FRONTEND_ORIGIN, IS_PRODUCTION # Import FRONTEND_ORIGIN
 from podcast_outreach.logging_config import setup_logging, get_logger
 from podcast_outreach.api.dependencies import (
-    authenticate_user_details, 
-    prepare_session_data, 
+    authenticate_user_details,
+    prepare_session_data,
     get_current_user,
-    get_admin_user
+    get_admin_user,
+    get_staff_user
 )
 from podcast_outreach.api.middleware import AuthMiddleware 
 from podcast_outreach.database.connection import init_db_pool, close_db_pool  
@@ -348,19 +349,11 @@ async def logout(request: Request): # request is needed to clear session
 
 
 @app.get("/")
-def index(request: Request, user: dict = Depends(get_current_user)):
+def index(request: Request):
     """
-    Root endpoint that renders the main dashboard HTML.
-    Requires authentication.
+    Root endpoint redirects to admin dashboard.
     """
-    return templates.TemplateResponse(
-        "dashboard.html", 
-        {
-            "request": request,
-            "username": user["username"],
-            "role": user["role"]
-        }
-    )
+    return RedirectResponse(url="/admin", status_code=status.HTTP_303_SEE_OTHER)
 
 
 @app.get("/api-status")
@@ -373,14 +366,14 @@ def api_status():
 
 
 @app.get("/admin")
-def admin_dashboard(request: Request, user: dict = Depends(get_admin_user)):
+def admin_dashboard(request: Request, user: dict = Depends(get_staff_user)):
     """
-    Admin dashboard page that shows links to all admin-only features.
-    Admin access required.
+    Staff & Admin dashboard page - main interface for staff operations.
+    Staff or Admin access required.
     """
     import time
     return templates.TemplateResponse(
-        "admin_dashboard.html", 
+        "admin_dashboard.html",
         {
             "request": request,
             "username": user["username"],

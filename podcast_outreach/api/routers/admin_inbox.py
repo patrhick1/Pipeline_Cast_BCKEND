@@ -465,33 +465,55 @@ async def admin_reply_to_thread(
         # Store the sent message in the database
         if result.get("id"):
             async with get_db_async() as db:
-                # Store as an outbound message
+                # First, get the internal thread_id
+                thread_lookup = await db.fetch_one(
+                    "SELECT thread_id FROM email_threads WHERE nylas_thread_id = $1",
+                    thread_id
+                )
+
+                if not thread_lookup:
+                    logger.error(f"Thread {thread_id} not found in database when trying to store admin reply")
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Thread {thread_id} not found in database"
+                    )
+
+                internal_thread_id = thread_lookup["thread_id"]
+
+                # Store as an outbound message with proper error handling
                 store_message_query = """
                     INSERT INTO email_messages (
                         nylas_message_id, thread_id, sender_email, sender_name,
                         recipient_emails, cc_emails, subject, body_html, body_text,
-                        message_date, direction, is_reply, grant_id
+                        message_date, direction, is_reply, grant_id, folder, message_status
                     )
-                    SELECT
-                        $1, et.thread_id, $2, $3, $4, $5, $6, $7, $8,
-                        NOW(), 'outbound', true, $9
-                    FROM email_threads et
-                    WHERE et.nylas_thread_id = $10
-                    ON CONFLICT (nylas_message_id) DO NOTHING
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), 'outbound', true, $10, 'sent', 'sent')
+                    ON CONFLICT (nylas_message_id) DO UPDATE
+                    SET body_html = EXCLUDED.body_html,
+                        body_text = EXCLUDED.body_text,
+                        grant_id = EXCLUDED.grant_id
+                    RETURNING message_id
                 """
-                await db.execute(
-                    store_message_query,
-                    result["id"],
-                    from_email,
-                    admin_info["sending_name"],
-                    to_emails,
-                    cc_emails if cc_emails else [],
-                    subject,
-                    request.body,
-                    request.body,  # Store plain text version too
-                    grant_id,
-                    thread_id
-                )
+
+                try:
+                    msg_id = await db.fetch_val(
+                        store_message_query,
+                        result["id"],
+                        internal_thread_id,
+                        from_email,
+                        admin_info["sending_name"],
+                        to_emails,
+                        cc_emails if cc_emails else [],
+                        subject,
+                        request.body,
+                        request.body,  # Store plain text version too
+                        grant_id
+                    )
+                    logger.info(f"Stored admin reply message {msg_id} in database for thread {thread_id}")
+                except Exception as store_error:
+                    logger.error(f"Failed to store admin reply in database: {store_error}")
+                    # Don't fail the whole request, message was sent successfully
+                    logger.warning("Message was sent via Nylas but storage in database failed")
 
         return {
             "status": "success",

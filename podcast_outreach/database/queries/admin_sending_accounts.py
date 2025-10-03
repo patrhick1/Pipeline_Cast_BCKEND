@@ -211,6 +211,42 @@ async def get_available_admin_sending_account() -> Optional[Dict[str, Any]]:
             conn.close()
 
 
+async def get_admin_account_by_grant_id(grant_id: str) -> Optional[Dict[str, Any]]:
+    """
+    Get admin sending account by its Nylas grant ID.
+
+    Args:
+        grant_id: The Nylas grant ID to look up
+
+    Returns:
+        Admin account record or None if not found
+    """
+    try:
+        conn = await asyncio.to_thread(get_db_connection)
+        cursor = conn.cursor(cursor_factory=RealDictCursor)
+
+        query = """
+            SELECT * FROM admin_sending_accounts
+            WHERE nylas_grant_id = %s AND is_active = TRUE
+            LIMIT 1
+        """
+        cursor.execute(query, (grant_id,))
+
+        account = cursor.fetchone()
+
+        if account:
+            return dict(account)
+        else:
+            return None
+
+    except Exception as e:
+        logger.error(f"Error getting admin account by grant_id {grant_id}: {e}")
+        return None
+    finally:
+        if conn:
+            conn.close()
+
+
 async def get_all_admin_accounts() -> List[Dict[str, Any]]:
     """
     Get all admin sending accounts.
