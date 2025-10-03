@@ -195,7 +195,7 @@ class MediaKitOperationsService:
                 "questionnaire_responses": questionnaire_data
             }
 
-            updated_campaign = await campaign_queries.update_campaign_in_db(
+            updated_campaign = await campaign_queries.update_campaign(
                 campaign_id,
                 update_data
             )

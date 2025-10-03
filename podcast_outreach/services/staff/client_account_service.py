@@ -229,23 +229,24 @@ class ClientAccountService:
         try:
             # Use provided campaign name or generate one
             actual_campaign_name = campaign_name if campaign_name else f"{client_name}'s Campaign"
-            actual_campaign_bio = campaign_bio if campaign_bio else f"Campaign for {client_name}"
 
             campaign_data = {
                 "campaign_id": str(uuid.uuid4()),
                 "person_id": person_id,
                 "campaign_name": actual_campaign_name,
                 "campaign_type": "targetted media campaign",
-                "campaign_bio": actual_campaign_bio,
                 "auto_discovery_enabled": True,
                 "auto_discovery_status": "pending"
             }
+
+            # Do NOT set campaign_bio - leave it null so it can be generated from questionnaire
 
             new_campaign = await campaign_queries.create_campaign_in_db(campaign_data)
 
             if new_campaign:
                 logger.info(f"Created campaign '{actual_campaign_name}' for person {person_id}")
-                return new_campaign['campaign_id']
+                # Convert UUID to string for API response
+                return str(new_campaign['campaign_id'])
             else:
                 logger.warning(f"Failed to create campaign for person {person_id}")
                 return None
