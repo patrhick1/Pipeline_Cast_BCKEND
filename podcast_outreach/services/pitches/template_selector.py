@@ -43,7 +43,7 @@ def get_followup_template_id(
             'follow_up_1': 'admin_follow_up_gentle',
             'follow_up_2': 'admin_follow_up_value',
             'follow_up_3': 'admin_follow_up_urgent',
-            'follow_up_4': 'admin_follow_up_breakup'  # follow_up_4 is the breakup
+            'follow_up_breakup': 'admin_follow_up_breakup'
         }
     else:
         # Regular client templates (1st person)
@@ -51,7 +51,7 @@ def get_followup_template_id(
             'follow_up_1': 'follow_up_gentle',
             'follow_up_2': 'follow_up_value',
             'follow_up_3': 'follow_up_urgent',
-            'follow_up_4': 'follow_up_breakup'  # follow_up_4 is the breakup
+            'follow_up_breakup': 'follow_up_breakup'
         }
 
     # Get the appropriate template

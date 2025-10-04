@@ -226,7 +226,7 @@ async def get_next_sequence_number(match_id: int) -> int:
 async def get_pitch_generation_by_match_and_sequence(match_id: int, sequence_number: int) -> Optional[Dict[str, Any]]:
     """Get a specific pitch generation by match and sequence number."""
     query = """
-    SELECT * FROM pitch_generations 
+    SELECT * FROM pitch_generations
     WHERE match_id = $1 AND sequence_number = $2
     LIMIT 1;
     """
@@ -237,4 +237,45 @@ async def get_pitch_generation_by_match_and_sequence(match_id: int, sequence_num
             return dict(row) if row else None
         except Exception as e:
             logger.exception(f"Error fetching pitch generation for match {match_id} and sequence {sequence_number}: {e}")
+            raise
+
+async def get_pitch_generations_by_campaign_and_type(
+    campaign_id: uuid.UUID,
+    pitch_type: str,
+    exclude_manual: bool = True
+) -> List[Dict[str, Any]]:
+    """
+    Get all pitch generations for a campaign filtered by pitch type.
+
+    Args:
+        campaign_id: The campaign UUID
+        pitch_type: The pitch type to filter by (e.g., 'initial', 'follow_up_1')
+        exclude_manual: If True, exclude manually created pitches (only AI-generated)
+
+    Returns:
+        List of pitch generation records ordered by match_id and sequence_number
+    """
+    if exclude_manual:
+        query = """
+        SELECT * FROM pitch_generations
+        WHERE campaign_id = $1
+          AND pitch_type = $2
+          AND (ai_model_used IS NOT NULL AND ai_model_used != 'manual')
+        ORDER BY match_id, sequence_number ASC;
+        """
+    else:
+        query = """
+        SELECT * FROM pitch_generations
+        WHERE campaign_id = $1
+          AND pitch_type = $2
+        ORDER BY match_id, sequence_number ASC;
+        """
+
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            rows = await conn.fetch(query, campaign_id, pitch_type)
+            return [dict(row) for row in rows]
+        except Exception as e:
+            logger.exception(f"Error fetching pitch generations for campaign {campaign_id} and type {pitch_type}: {e}")
             raise

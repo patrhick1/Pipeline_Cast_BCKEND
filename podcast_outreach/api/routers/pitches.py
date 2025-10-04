@@ -1476,8 +1476,25 @@ async def generate_followup_pitch(
             next_type = 'follow_up_2'
         elif last_pitch['pitch_type'] == 'follow_up_2':
             next_type = 'follow_up_3'
+        elif last_pitch['pitch_type'] == 'follow_up_3':
+            next_type = 'follow_up_breakup'
         else:
-            next_type = 'custom'
+            # All follow-ups have been generated (initial + 4 follow-ups = complete sequence)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"All follow-ups have been generated for this match. Last pitch type: {last_pitch['pitch_type']}"
+            )
+
+        # Check if this follow-up already exists (safeguard against duplicate calls)
+        existing_followup = await pitch_gen_queries.get_pitch_generation_by_match_and_type(
+            match_id=match_id,
+            pitch_type=next_type
+        )
+        if existing_followup:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"{next_type} pitch already exists for this match (pitch_gen_id: {existing_followup['pitch_gen_id']})"
+            )
 
         # Determine the appropriate template based on user role and pitch type
         selected_template_id = get_followup_template_id(
@@ -1492,7 +1509,8 @@ async def generate_followup_pitch(
             match_id=match_id,
             pitch_template_id=selected_template_id,
             pitch_type=next_type,
-            parent_pitch_gen_id=last_pitch['pitch_gen_id']
+            parent_pitch_gen_id=last_pitch['pitch_gen_id'],
+            follow_up_delay_days=3  # Default delay (3 business days)
         )
 
         if result.get("status") == "failed":
@@ -1548,89 +1566,67 @@ async def generate_followups_bulk_for_campaign(
         )
 
     try:
-        # Get all matches in this campaign (no approval required for follow-up planning)
-        matches = await match_queries.get_all_match_suggestions_enriched(
-            campaign_id=campaign_id
+        # Determine the next pitch type based on filter
+        next_pitch_type = None
+        if pitch_type_filter == 'initial':
+            next_pitch_type = 'follow_up_1'
+        elif pitch_type_filter == 'follow_up_1':
+            next_pitch_type = 'follow_up_2'
+        elif pitch_type_filter == 'follow_up_2':
+            next_pitch_type = 'follow_up_3'
+        elif pitch_type_filter == 'follow_up_3':
+            next_pitch_type = 'follow_up_breakup'
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid pitch_type_filter: {pitch_type_filter}. Must be one of: initial, follow_up_1, follow_up_2, follow_up_3"
+            )
+
+        # Get all AI-generated pitches of the specified type directly from pitch_generations table
+        pitches_of_type = await pitch_gen_queries.get_pitch_generations_by_campaign_and_type(
+            campaign_id=campaign_id,
+            pitch_type=pitch_type_filter,
+            exclude_manual=True  # Only AI-generated pitches
         )
 
-        if not matches:
+        if not pitches_of_type:
             return {
                 "status": "completed",
-                "message": "No matches found in this campaign",
+                "message": f"No AI-generated {pitch_type_filter} pitches found in this campaign",
                 "results": {"successful": [], "failed": [], "skipped": []}
             }
+
+        # Group pitches by match_id to check for existing follow-ups
+        from collections import defaultdict
+        pitches_by_match = defaultdict(list)
+        for pitch in pitches_of_type:
+            pitches_by_match[pitch['match_id']].append(pitch)
 
         generator_service = PitchGeneratorService()
         results = {"successful": [], "failed": [], "skipped": []}
         generated_count = 0
 
-        for match in matches:
+        for match_id, match_pitches in pitches_by_match.items():
             # Stop if we've reached the limit
             if generated_count >= limit:
                 break
 
-            match_id = match.get('match_id')
-
             try:
-                # Get existing pitches for this match
-                existing_pitches = await pitch_gen_queries.get_pitch_generations_by_match(match_id)
+                # Get the parent pitch (should be only one of the specified type per match)
+                parent_pitch = match_pitches[0]  # Already filtered by pitch_type
 
-                if not existing_pitches:
-                    results["skipped"].append({
-                        "match_id": match_id,
-                        "reason": "No initial pitch found"
-                    })
-                    continue
+                # Check if the follow-up already exists for this match
+                existing_followup = await pitch_gen_queries.get_pitch_generation_by_match_and_type(
+                    match_id=match_id,
+                    pitch_type=next_pitch_type
+                )
 
-                # Check if the match has pitches of the specified type
-                pitches_of_type = [p for p in existing_pitches if p.get('pitch_type') == pitch_type_filter]
-
-                if not pitches_of_type:
-                    results["skipped"].append({
-                        "match_id": match_id,
-                        "reason": f"No {pitch_type_filter} pitch found"
-                    })
-                    continue
-
-                # Get the most recent pitch of the specified type
-                last_pitch_of_type = max(pitches_of_type, key=lambda x: x.get('sequence_number', 0))
-
-                # Determine the next pitch type
-                next_pitch_type = None
-                if pitch_type_filter == 'initial':
-                    next_pitch_type = 'follow_up_1'
-                elif pitch_type_filter == 'follow_up_1':
-                    next_pitch_type = 'follow_up_2'
-                elif pitch_type_filter == 'follow_up_2':
-                    next_pitch_type = 'follow_up_3'
-                elif pitch_type_filter == 'follow_up_3':
-                    next_pitch_type = 'follow_up_breakup'
-
-                if not next_pitch_type:
-                    results["skipped"].append({
-                        "match_id": match_id,
-                        "reason": f"No follow-up type defined for {pitch_type_filter}"
-                    })
-                    continue
-
-                # Check if this follow-up already exists
-                existing_followup = [p for p in existing_pitches if p.get('pitch_type') == next_pitch_type]
                 if existing_followup:
                     results["skipped"].append({
                         "match_id": match_id,
                         "reason": f"{next_pitch_type} already exists"
                     })
                     continue
-
-                # Only generate if the parent pitch is AI-generated (not manual)
-                if last_pitch_of_type.get('ai_model_used') == 'manual':
-                    results["skipped"].append({
-                        "match_id": match_id,
-                        "reason": f"Parent {pitch_type_filter} pitch is manual, not AI-generated"
-                    })
-                    continue
-
-                # Note: No approval check needed - paid users can plan follow-ups before sending
 
                 # Determine the appropriate template based on user role and pitch type
                 selected_template_id = get_followup_template_id(
@@ -1644,7 +1640,7 @@ async def generate_followups_bulk_for_campaign(
                     match_id=match_id,
                     pitch_template_id=selected_template_id,
                     pitch_type=next_pitch_type,
-                    parent_pitch_gen_id=last_pitch_of_type['pitch_gen_id'],
+                    parent_pitch_gen_id=parent_pitch['pitch_gen_id'],
                     follow_up_delay_days=3  # Default delay (3 business days)
                 )
 
@@ -1653,7 +1649,7 @@ async def generate_followups_bulk_for_campaign(
                         "match_id": match_id,
                         "pitch_gen_id": result.get("pitch_gen_id"),
                         "pitch_type": next_pitch_type,
-                        "parent_pitch_id": last_pitch_of_type['pitch_gen_id']
+                        "parent_pitch_id": parent_pitch['pitch_gen_id']
                     })
                     generated_count += 1
                 else:
