@@ -330,11 +330,11 @@ async def login(
     # Store user details in the session
     session_data = prepare_session_data(user_details)
     request.session.update(session_data) # StarletteSessionMiddleware provides request.session
-    
+
     logger.info(f"User '{user_details['username']}' logged in via form. Session data set.")
-    
+
     # RedirectResponse will carry the session cookie set by the middleware
-    return RedirectResponse(url="/", status_code=status.HTTP_303_SEE_OTHER)
+    return RedirectResponse(url="/admin", status_code=status.HTTP_303_SEE_OTHER)
 
 
 @app.get("/logout")
@@ -351,9 +351,9 @@ async def logout(request: Request): # request is needed to clear session
 @app.get("/")
 def index(request: Request):
     """
-    Root endpoint redirects to admin dashboard.
+    Root endpoint redirects to login page.
     """
-    return RedirectResponse(url="/admin", status_code=status.HTTP_303_SEE_OTHER)
+    return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
 
 
 @app.get("/api-status")

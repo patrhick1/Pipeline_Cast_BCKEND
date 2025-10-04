@@ -1402,7 +1402,12 @@ async function loadMediaKitTools() {
   "professionalBio": {
     "aboutWork": "Founder and CEO of Tech Innovations Inc., a software consulting firm...",
     "expertiseTopics": "AI Strategy, Digital Transformation, Cloud Computing, Cybersecurity",
-    "achievements": "Built 3 successful startups | Featured in Forbes 30 Under 30 | TEDx Speaker",
+    "achievements": [
+      "Built 3 successful startups",
+      "Featured in Forbes 30 Under 30",
+      "TEDx Speaker",
+      "Raised $50M+ in funding"
+    ],
     "uniquePerspectives": "Combines technical expertise with business strategy..."
   },
   "suggestedTopics": {
@@ -1470,11 +1475,64 @@ async function loadMediaKitTools() {
 
                         <div id="questionnaireUploadResult" style="margin-top: 1rem;"></div>
                     </div>
+
+                    <!-- Image Upload Section -->
+                    <div class="tool-section" style="margin-top: 3rem;">
+                        <h3>Upload Media Kit Images</h3>
+                        <p>Upload headshot and logo images for a campaign's media kit.</p>
+
+                        <div class="form-group">
+                            <label>Select Campaign *</label>
+                            <select id="image_campaign_select" class="form-control">
+                                <option value="">-- Select Campaign --</option>
+                                ${campaigns.map(c => `
+                                    <option value="${c.campaign_id}">
+                                        ${escapeHtml(c.campaign_name)} - ${escapeHtml(c.client_name || 'Unknown Client')}
+                                    </option>
+                                `).join('')}
+                            </select>
+                        </div>
+
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; margin-top: 1.5rem;">
+                            <!-- Headshot Upload -->
+                            <div>
+                                <h4 style="margin-bottom: 1rem;">Headshot Image</h4>
+                                <div class="form-group">
+                                    <label>Upload Headshot (JPG, PNG - Max 5MB)</label>
+                                    <input type="file" id="headshot_file" accept="image/jpeg,image/jpg,image/png" onchange="handleHeadshotImageSelect(event)">
+                                </div>
+                                <div id="headshot_preview" style="margin-top: 1rem; display: none;">
+                                    <img id="headshot_preview_img" style="max-width: 200px; max-height: 200px; border-radius: 8px; border: 2px solid #ddd;">
+                                </div>
+                                <div id="current_headshot" style="margin-top: 1rem;"></div>
+                            </div>
+
+                            <!-- Logo Upload -->
+                            <div>
+                                <h4 style="margin-bottom: 1rem;">Logo Image</h4>
+                                <div class="form-group">
+                                    <label>Upload Logo (JPG, PNG - Max 5MB)</label>
+                                    <input type="file" id="logo_file" accept="image/jpeg,image/jpg,image/png" onchange="handleLogoImageSelect(event)">
+                                </div>
+                                <div id="logo_preview" style="margin-top: 1rem; display: none;">
+                                    <img id="logo_preview_img" style="max-width: 200px; max-height: 200px; border-radius: 8px; border: 2px solid #ddd;">
+                                </div>
+                                <div id="current_logo" style="margin-top: 1rem;"></div>
+                            </div>
+                        </div>
+
+                        <button onclick="uploadMediaKitImages()" class="btn btn-primary" style="margin-top: 1.5rem;">Upload Images</button>
+
+                        <div id="imageUploadResult" style="margin-top: 1rem;"></div>
+                    </div>
                 </div>
             </div>
         `;
 
         document.getElementById('mainContent').innerHTML = content;
+
+        // Load current images when campaign is selected
+        document.getElementById('image_campaign_select').addEventListener('change', loadCurrentMediaKitImages);
 
     } catch (error) {
         console.error('Error loading media kit tools:', error);
@@ -1614,6 +1672,235 @@ async function handleUploadQuestionnaire() {
         console.error('Error uploading questionnaire:', error);
         showToast('Error uploading questionnaire', 'error');
         const resultDiv = document.getElementById('questionnaireUploadResult');
+        resultDiv.innerHTML = `<div class="alert alert-error">❌ Error: ${escapeHtml(error.message || 'Unknown error')}</div>`;
+    } finally {
+        hideLoading();
+    }
+}
+
+// ============= Media Kit Image Upload Functions =============
+
+function validateImageFile(file) {
+    // Check file type
+    const validTypes = ['image/jpeg', 'image/jpg', 'image/png'];
+    if (!validTypes.includes(file.type)) {
+        showToast('Please select a JPG or PNG image', 'error');
+        return false;
+    }
+
+    // Check file size (5MB max)
+    const maxSize = 5 * 1024 * 1024; // 5MB in bytes
+    if (file.size > maxSize) {
+        showToast('Image size must be less than 5MB', 'error');
+        return false;
+    }
+
+    return true;
+}
+
+function handleHeadshotImageSelect(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    if (!validateImageFile(file)) {
+        event.target.value = '';
+        return;
+    }
+
+    // Show preview
+    const reader = new FileReader();
+    reader.onload = function(e) {
+        const previewDiv = document.getElementById('headshot_preview');
+        const previewImg = document.getElementById('headshot_preview_img');
+        previewImg.src = e.target.result;
+        previewDiv.style.display = 'block';
+    };
+    reader.readAsDataURL(file);
+}
+
+function handleLogoImageSelect(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    if (!validateImageFile(file)) {
+        event.target.value = '';
+        return;
+    }
+
+    // Show preview
+    const reader = new FileReader();
+    reader.onload = function(e) {
+        const previewDiv = document.getElementById('logo_preview');
+        const previewImg = document.getElementById('logo_preview_img');
+        previewImg.src = e.target.result;
+        previewDiv.style.display = 'block';
+    };
+    reader.readAsDataURL(file);
+}
+
+async function loadCurrentMediaKitImages() {
+    const campaignId = document.getElementById('image_campaign_select').value;
+
+    if (!campaignId) {
+        document.getElementById('current_headshot').innerHTML = '';
+        document.getElementById('current_logo').innerHTML = '';
+        return;
+    }
+
+    try {
+        // Fetch media kit for this campaign
+        const mediaKit = await apiCall(`/campaigns/${campaignId}/media-kit`);
+
+        // Display current headshot
+        const headshotDiv = document.getElementById('current_headshot');
+        if (mediaKit.headshot_image_url) {
+            headshotDiv.innerHTML = `
+                <div style="margin-top: 0.5rem; padding: 0.75rem; background: #f0f9ff; border-radius: 4px;">
+                    <strong style="display: block; margin-bottom: 0.5rem;">Current Headshot:</strong>
+                    <img src="${mediaKit.headshot_image_url}" style="max-width: 150px; max-height: 150px; border-radius: 4px; border: 1px solid #ddd;">
+                </div>
+            `;
+        } else {
+            headshotDiv.innerHTML = '<p style="color: #666; font-size: 0.9rem; margin-top: 0.5rem;">No headshot uploaded yet</p>';
+        }
+
+        // Display current logo
+        const logoDiv = document.getElementById('current_logo');
+        if (mediaKit.logo_image_url) {
+            logoDiv.innerHTML = `
+                <div style="margin-top: 0.5rem; padding: 0.75rem; background: #f0f9ff; border-radius: 4px;">
+                    <strong style="display: block; margin-bottom: 0.5rem;">Current Logo:</strong>
+                    <img src="${mediaKit.logo_image_url}" style="max-width: 150px; max-height: 150px; border-radius: 4px; border: 1px solid #ddd;">
+                </div>
+            `;
+        } else {
+            logoDiv.innerHTML = '<p style="color: #666; font-size: 0.9rem; margin-top: 0.5rem;">No logo uploaded yet</p>';
+        }
+    } catch (error) {
+        // Media kit might not exist yet, that's okay
+        document.getElementById('current_headshot').innerHTML = '<p style="color: #666; font-size: 0.9rem; margin-top: 0.5rem;">No media kit found</p>';
+        document.getElementById('current_logo').innerHTML = '<p style="color: #666; font-size: 0.9rem; margin-top: 0.5rem;">No media kit found</p>';
+    }
+}
+
+async function uploadMediaKitImage(campaignId, file, imageType) {
+    try {
+        // Step 1: Generate presigned upload URL
+        const uploadContext = `media_kit_${imageType}`;
+        const urlResponse = await apiCall('/storage/generate-upload-url', {
+            method: 'POST',
+            body: JSON.stringify({
+                fileName: file.name,
+                uploadContext: uploadContext
+            })
+        });
+
+        if (!urlResponse.uploadUrl) {
+            throw new Error('Failed to generate upload URL');
+        }
+
+        // Step 2: Upload file to S3
+        const uploadResponse = await fetch(urlResponse.uploadUrl, {
+            method: 'PUT',
+            body: file,
+            headers: {
+                'Content-Type': file.type
+            }
+        });
+
+        if (!uploadResponse.ok) {
+            throw new Error('Failed to upload image to S3');
+        }
+
+        // Step 3: Notify backend of upload completion
+        const completeResponse = await apiCall('/storage/upload-complete', {
+            method: 'POST',
+            body: JSON.stringify({
+                objectKey: urlResponse.objectKey,
+                uploadContext: uploadContext,
+                campaignId: campaignId
+            })
+        });
+
+        if (!completeResponse.success) {
+            throw new Error(completeResponse.message || 'Failed to save image URL');
+        }
+
+        return completeResponse.fileUrl;
+
+    } catch (error) {
+        console.error(`Error uploading ${imageType}:`, error);
+        throw error;
+    }
+}
+
+async function uploadMediaKitImages() {
+    const campaignId = document.getElementById('image_campaign_select').value;
+    const headshotFile = document.getElementById('headshot_file').files[0];
+    const logoFile = document.getElementById('logo_file').files[0];
+
+    if (!campaignId) {
+        showToast('Please select a campaign', 'warning');
+        return;
+    }
+
+    if (!headshotFile && !logoFile) {
+        showToast('Please select at least one image to upload', 'warning');
+        return;
+    }
+
+    showLoading();
+    const resultDiv = document.getElementById('imageUploadResult');
+    const results = [];
+
+    try {
+        // Upload headshot if selected
+        if (headshotFile) {
+            try {
+                const headshotUrl = await uploadMediaKitImage(campaignId, headshotFile, 'headshot');
+                results.push(`✅ Headshot uploaded successfully`);
+                showToast('Headshot uploaded successfully', 'success');
+
+                // Clear file input and preview
+                document.getElementById('headshot_file').value = '';
+                document.getElementById('headshot_preview').style.display = 'none';
+            } catch (error) {
+                results.push(`❌ Headshot upload failed: ${error.message}`);
+                showToast('Headshot upload failed', 'error');
+            }
+        }
+
+        // Upload logo if selected
+        if (logoFile) {
+            try {
+                const logoUrl = await uploadMediaKitImage(campaignId, logoFile, 'logo');
+                results.push(`✅ Logo uploaded successfully`);
+                showToast('Logo uploaded successfully', 'success');
+
+                // Clear file input and preview
+                document.getElementById('logo_file').value = '';
+                document.getElementById('logo_preview').style.display = 'none';
+            } catch (error) {
+                results.push(`❌ Logo upload failed: ${error.message}`);
+                showToast('Logo upload failed', 'error');
+            }
+        }
+
+        // Display results
+        if (results.length > 0) {
+            resultDiv.innerHTML = `
+                <div class="alert ${results.some(r => r.includes('❌')) ? 'alert-warning' : 'alert-success'}">
+                    <h4>Upload Results:</h4>
+                    ${results.map(r => `<p>${r}</p>`).join('')}
+                </div>
+            `;
+        }
+
+        // Reload current images
+        await loadCurrentMediaKitImages();
+
+    } catch (error) {
+        console.error('Error in upload process:', error);
         resultDiv.innerHTML = `<div class="alert alert-error">❌ Error: ${escapeHtml(error.message || 'Unknown error')}</div>`;
     } finally {
         hideLoading();
