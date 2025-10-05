@@ -212,19 +212,51 @@ class QuestionnaireSocialProcessor:
         Generates an ideal podcast description using the more flexible and inclusive AI prompt logic.
         """
         logger.debug("Generating ideal podcast description using flexible prompt logic.")
-        
+
         # This method is synchronous, but the generation logic is async.
-        # We can run the async function from here using asyncio.
+        # Check if we're already in an event loop
         try:
-            description = asyncio.run(generate_ideal_description(
-                {'questionnaire_responses': questionnaire_data}, 
+            loop = asyncio.get_running_loop()
+            # Already in async context, create a task instead
+            logger.warning("extract_ideal_podcast_description called from async context - using fallback")
+            # Fallback to a simple description based on questionnaire data
+            expertise = questionnaire_data.get('professionalBio', {}).get('expertiseTopics', 'their industry')
+            if isinstance(expertise, list):
+                expertise = ', '.join(expertise[:3])
+            return f"Podcasts focused on {expertise} or related professional topics."
+        except RuntimeError:
+            # No event loop running, safe to use asyncio.run()
+            try:
+                description = asyncio.run(generate_ideal_description(
+                    {'questionnaire_responses': questionnaire_data},
+                    self.openai_service
+                ))
+                return description
+            except Exception as e:
+                logger.error(f"Error running async description generation: {e}")
+                # Fallback to a simple, safe description in case of error
+                expertise = questionnaire_data.get('professionalBio', {}).get('expertiseTopics', 'their industry')
+                return f"Podcasts focused on {expertise} or related professional topics."
+
+    async def extract_ideal_podcast_description_async(self, questionnaire_data: Dict[str, Any]) -> str:
+        """
+        Async version of extract_ideal_podcast_description for use in async contexts.
+        Generates an ideal podcast description using the more flexible and inclusive AI prompt logic.
+        """
+        logger.debug("Generating ideal podcast description using flexible prompt logic (async).")
+
+        try:
+            description = await generate_ideal_description(
+                {'questionnaire_responses': questionnaire_data},
                 self.openai_service
-            ))
+            )
             return description
         except Exception as e:
-            logger.error(f"Error running async description generation: {e}")
+            logger.error(f"Error generating async description: {e}")
             # Fallback to a simple, safe description in case of error
             expertise = questionnaire_data.get('professionalBio', {}).get('expertiseTopics', 'their industry')
+            if isinstance(expertise, list):
+                expertise = ', '.join(expertise[:3])
             return f"Podcasts focused on {expertise} or related professional topics."
 
     async def process_questionnaire_social_data(

@@ -131,10 +131,7 @@ def create_people_table(conn):
         profile_banner_url        TEXT,
         notification_settings     JSONB DEFAULT '{}'::jsonb,
         privacy_settings          JSONB DEFAULT '{}'::jsonb,
-        stripe_customer_id        VARCHAR(255) UNIQUE,
-        -- Nylas fields
-        nylas_grant_id            VARCHAR(255),
-        nylas_email_account       VARCHAR(255)
+        stripe_customer_id        VARCHAR(255) UNIQUE
     );
 
     """

@@ -29,6 +29,7 @@ MAX_RUNTIME_SECONDS = 1500  # 25 minutes max runtime
 HEARTBEAT_INTERVAL_SECONDS = 30  # Update heartbeat every 30 seconds
 STUCK_THRESHOLD_MINUTES = 5  # Consider stuck if no heartbeat for 5 minutes
 KEYWORD_BATCH_SIZE = 5  # Process keywords in batches of 5
+CONCURRENT_CAMPAIGNS = 5  # Process up to 5 campaigns in parallel
 
 class AutomatedDiscoveryService:
     """
@@ -150,41 +151,81 @@ class AutomatedDiscoveryService:
             # Get campaigns ready for auto-discovery
             ready_campaigns = await self.get_campaigns_ready_for_auto_discovery()
             logger.info(f"Found {len(ready_campaigns)} campaigns ready for auto-discovery")
-            
-            for campaign in ready_campaigns:
-                try:
-                    # Process with timeout protection
-                    campaign_results = await asyncio.wait_for(
-                        self._process_campaign_discovery(campaign),
-                        timeout=MAX_RUNTIME_SECONDS
-                    )
-                    results["campaigns_processed"] += 1
-                    results["discoveries_initiated"] += campaign_results.get("discoveries_created", 0)
-                    results["matches_created"] += campaign_results.get("matches", 0)
-                    if campaign_results.get("paused"):
-                        results["campaigns_paused"] += 1
-                        
-                except asyncio.TimeoutError:
-                    campaign_id = campaign['campaign_id']
-                    logger.error(f"Campaign {campaign_id} discovery timed out after {MAX_RUNTIME_SECONDS}s")
-                    bg_pool = await get_background_task_pool()
-                    await campaign_queries.update_campaign(campaign_id, {
-                        'auto_discovery_status': 'error',
-                        'auto_discovery_error': f'Process timed out after {MAX_RUNTIME_SECONDS} seconds'
-                    })
-                    results["errors"].append({
-                        "campaign_id": str(campaign_id),
-                        "error": f"Timeout after {MAX_RUNTIME_SECONDS}s"
-                    })
-                except Exception as e:
-                    logger.error(f"Error processing campaign {campaign['campaign_id']}: {e}")
-                    results["errors"].append({
-                        "campaign_id": str(campaign['campaign_id']),
-                        "error": str(e)
-                    })
-                    
-                # Small delay between campaigns to avoid overload
-                await asyncio.sleep(2)
+
+            # Process campaigns in parallel batches to improve throughput
+            semaphore = asyncio.Semaphore(CONCURRENT_CAMPAIGNS)
+
+            async def process_campaign_with_semaphore(campaign):
+                """Process a single campaign with concurrency control"""
+                async with semaphore:
+                    try:
+                        # Process with timeout protection
+                        campaign_results = await asyncio.wait_for(
+                            self._process_campaign_discovery(campaign),
+                            timeout=MAX_RUNTIME_SECONDS
+                        )
+                        return {
+                            "success": True,
+                            "campaign_id": campaign['campaign_id'],
+                            "results": campaign_results
+                        }
+                    except asyncio.TimeoutError:
+                        campaign_id = campaign['campaign_id']
+                        logger.error(f"Campaign {campaign_id} discovery timed out after {MAX_RUNTIME_SECONDS}s")
+                        bg_pool = await get_background_task_pool()
+                        await campaign_queries.update_campaign(campaign_id, {
+                            'auto_discovery_status': 'error',
+                            'auto_discovery_error': f'Process timed out after {MAX_RUNTIME_SECONDS} seconds'
+                        })
+                        return {
+                            "success": False,
+                            "campaign_id": campaign_id,
+                            "error": f"Timeout after {MAX_RUNTIME_SECONDS}s"
+                        }
+                    except Exception as e:
+                        campaign_id = campaign['campaign_id']
+                        logger.error(f"Error processing campaign {campaign_id}: {e}")
+                        return {
+                            "success": False,
+                            "campaign_id": campaign_id,
+                            "error": str(e)
+                        }
+
+            # Process all campaigns in parallel batches
+            logger.info(f"Processing {len(ready_campaigns)} campaigns with max {CONCURRENT_CAMPAIGNS} concurrent")
+
+            # Process in batches to avoid overwhelming the system
+            for i in range(0, len(ready_campaigns), CONCURRENT_CAMPAIGNS * 2):
+                batch = ready_campaigns[i:i + CONCURRENT_CAMPAIGNS * 2]
+                batch_num = (i // (CONCURRENT_CAMPAIGNS * 2)) + 1
+                total_batches = (len(ready_campaigns) + (CONCURRENT_CAMPAIGNS * 2) - 1) // (CONCURRENT_CAMPAIGNS * 2)
+
+                logger.info(f"Processing campaign batch {batch_num}/{total_batches} ({len(batch)} campaigns)")
+
+                tasks = [process_campaign_with_semaphore(campaign) for campaign in batch]
+                batch_results = await asyncio.gather(*tasks, return_exceptions=True)
+
+                # Process results
+                for result in batch_results:
+                    if isinstance(result, Exception):
+                        logger.error(f"Unexpected exception in campaign processing: {result}")
+                        results["errors"].append({"general_error": str(result)})
+                    elif result.get("success"):
+                        results["campaigns_processed"] += 1
+                        campaign_results = result.get("results", {})
+                        results["discoveries_initiated"] += campaign_results.get("discoveries_created", 0)
+                        results["matches_created"] += campaign_results.get("matches", 0)
+                        if campaign_results.get("paused"):
+                            results["campaigns_paused"] += 1
+                    else:
+                        results["errors"].append({
+                            "campaign_id": str(result.get("campaign_id")),
+                            "error": result.get("error")
+                        })
+
+                # Small delay between batches
+                if i + CONCURRENT_CAMPAIGNS * 2 < len(ready_campaigns):
+                    await asyncio.sleep(5)
             
             logger.info(f"Auto-discovery check completed: {results}")
             return results
@@ -242,13 +283,15 @@ class AutomatedDiscoveryService:
                 END
             )
         )
-        ORDER BY 
+        ORDER BY
             -- Prioritize paid users
             CASE WHEN cp.plan_type != 'free' THEN 0 ELSE 1 END,
             -- Then by least recent auto-discovery
             c.auto_discovery_last_run ASC NULLS FIRST,
             c.created_at DESC
-        LIMIT 10; -- Process up to 10 campaigns per run
+        -- LIMIT removed to handle growing user base (50+ campaigns)
+        -- Scheduler runs every 30 minutes, processes all eligible campaigns
+        -- Parallel processing added to maintain performance
         """
         pool = await get_background_task_pool()
         async with pool.acquire() as conn:

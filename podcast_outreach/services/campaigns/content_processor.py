@@ -237,8 +237,8 @@ class ClientContentProcessor:
     async def process_and_embed_campaign_data(self, campaign_id: uuid.UUID, use_llm_keyword_refinement: bool = True) -> bool:
         """
         Enhanced processing that fetches campaign data, processes podcast transcriptions,
-        aggregates text, consolidates keywords, generates embedding, updates the campaign,
-        and triggers media kit generation.
+        aggregates text, consolidates keywords, generates ideal podcast description,
+        generates embedding, updates the campaign, and triggers media kit generation.
         """
         logger.info(f"Starting enhanced content processing and embedding for campaign_id: {campaign_id}")
 
@@ -253,11 +253,34 @@ class ClientContentProcessor:
             logger.error(f"Person {campaign_data['person_id']} for campaign {campaign_id} not found.")
             # Decide if this is critical. For embedding, it might be.
             # For now, we'll allow it to proceed if other text sources exist.
-            # return False 
+            # return False
 
-        # 2. Process Podcast Transcriptions (if questionnaire data is available)
+        # 2. Generate ideal podcast description if missing (critical for auto-discovery)
         questionnaire_responses = campaign_data.get('questionnaire_responses')
+        ideal_podcast_description = campaign_data.get('ideal_podcast_description')
+
         if questionnaire_responses and isinstance(questionnaire_responses, dict):
+            # Generate ideal podcast description if missing
+            if not ideal_podcast_description or ideal_podcast_description.strip() == '':
+                logger.info(f"Generating ideal podcast description for campaign {campaign_id}")
+                try:
+                    from podcast_outreach.services.campaigns.questionnaire_social_processor import QuestionnaireSocialProcessor
+                    social_processor = QuestionnaireSocialProcessor()
+                    # Use the async version since we're in an async context
+                    ideal_podcast_description = await social_processor.extract_ideal_podcast_description_async(questionnaire_responses)
+
+                    if ideal_podcast_description:
+                        # Update campaign with ideal podcast description immediately
+                        await campaign_queries.update_campaign(campaign_id, {"ideal_podcast_description": ideal_podcast_description})
+                        logger.info(f"Generated and saved ideal podcast description for campaign {campaign_id}: {ideal_podcast_description[:100]}...")
+                    else:
+                        logger.warning(f"Failed to generate ideal podcast description for campaign {campaign_id}")
+                except Exception as e:
+                    logger.error(f"Error generating ideal podcast description for campaign {campaign_id}: {e}", exc_info=True)
+            else:
+                logger.info(f"Campaign {campaign_id} already has ideal podcast description")
+
+            # Process podcast transcriptions
             transcription_results = await self._process_podcast_transcriptions(campaign_id, questionnaire_responses)
             if transcription_results:
                 logger.info(f"Processed {len(transcription_results)} podcast transcriptions for campaign {campaign_id}")

@@ -354,8 +354,17 @@ class KeywordExpansionService:
 
         # Get questionnaire data if available
         questionnaire = campaign_data.get('questionnaire_responses', {})
+
+        # Handle JSONB that might be returned as string
+        if isinstance(questionnaire, str):
+            try:
+                questionnaire = json.loads(questionnaire)
+            except json.JSONDecodeError:
+                logger.warning(f"Failed to parse questionnaire_responses as JSON, using empty dict")
+                questionnaire = {}
+
         expertise = ""
-        if questionnaire:
+        if questionnaire and isinstance(questionnaire, dict):
             prof_bio = questionnaire.get('professionalBio', {})
             expertise = prof_bio.get('expertiseTopics', '') if isinstance(prof_bio, dict) else ''
 
