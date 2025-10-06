@@ -2,18 +2,19 @@
 import uuid
 from pydantic import BaseModel, Field
 from typing import Optional, List
-from datetime import datetime, date
+from datetime import datetime
 
 class PlacementBase(BaseModel):
     campaign_id: uuid.UUID
     media_id: int
-    current_status: Optional[str] = Field(default="responded", description="Status progression: responded, interested, scheduling, scheduled, recorded, published, paid. Alternative paths: rejected (negative response), cancelled (after scheduling)")
+    current_status: Optional[str] = Field(default="responded", description="Status progression: responded, follow_up, interested, scheduling, scheduled, recorded, published, paid. Alternative paths: rejected (negative response), cancelled (after scheduling)")
     status_ts: Optional[datetime] = Field(default_factory=datetime.utcnow)
-    meeting_date: Optional[date] = None
-    call_date: Optional[date] = None # Could be same as meeting_date or separate
+    meeting_date: Optional[datetime] = None
+    call_date: Optional[datetime] = None # Could be same as meeting_date or separate
     outreach_topic: Optional[str] = None
-    recording_date: Optional[date] = None
-    go_live_date: Optional[date] = None
+    recording_date: Optional[datetime] = None
+    go_live_date: Optional[datetime] = None
+    follow_up_date: Optional[datetime] = None
     episode_link: Optional[str] = None
     notes: Optional[str] = None
     # New fields that might be useful for client/team view
@@ -26,11 +27,12 @@ class PlacementUpdate(BaseModel):
     # Allow updating most fields
     current_status: Optional[str] = None
     status_ts: Optional[datetime] = None
-    meeting_date: Optional[date] = None
-    call_date: Optional[date] = None
+    meeting_date: Optional[datetime] = None
+    call_date: Optional[datetime] = None
     outreach_topic: Optional[str] = None
-    recording_date: Optional[date] = None
-    go_live_date: Optional[date] = None
+    recording_date: Optional[datetime] = None
+    go_live_date: Optional[datetime] = None
+    follow_up_date: Optional[datetime] = None
     episode_link: Optional[str] = None
     notes: Optional[str] = None
     pitch_id: Optional[int] = None

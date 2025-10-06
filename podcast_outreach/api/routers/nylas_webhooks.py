@@ -379,7 +379,7 @@ async def nylas_webhook_events(
                                     "campaign_id": pitch_in_thread['campaign_id'],
                                     "media_id": pitch_in_thread['media_id'],
                                     "pitch_id": pitch_in_thread['pitch_id'],
-                                    "current_status": "in_discussion",
+                                    "current_status": "responded",
                                     "status_ts": datetime.now(timezone.utc),
                                     "system_messages": [{
                                         "timestamp": datetime.now(timezone.utc).isoformat(),

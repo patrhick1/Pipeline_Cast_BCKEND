@@ -357,7 +357,7 @@ class EmailThreadManager:
                 "campaign_id": thread_record["campaign_id"],
                 "media_id": thread_record["media_id"],
                 "pitch_id": thread_record["pitch_id"],
-                "current_status": "in_discussion",
+                "current_status": "responded",
                 "status_ts": datetime.now(timezone.utc),
                 "system_messages": [{
                     "timestamp": datetime.now(timezone.utc).isoformat(),

@@ -759,11 +759,12 @@ def create_placements_table(conn): # Renamed from BOOKINGS
         pitch_id INTEGER REFERENCES pitches(pitch_id) ON DELETE SET NULL,
         current_status VARCHAR(100),
         status_ts TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-        meeting_date DATE,
-        call_date DATE,
+        meeting_date TIMESTAMPTZ,
+        call_date TIMESTAMPTZ,
         outreach_topic TEXT,
-        recording_date DATE,
-        go_live_date DATE,
+        recording_date TIMESTAMPTZ,
+        go_live_date TIMESTAMPTZ,
+        follow_up_date TIMESTAMPTZ,
         episode_link TEXT,
         notes TEXT,
         system_messages JSONB DEFAULT '[]'::jsonb,
@@ -775,6 +776,17 @@ def create_placements_table(conn): # Renamed from BOOKINGS
     CREATE INDEX IF NOT EXISTS idx_placements_pitch_id ON placements (pitch_id);
     CREATE INDEX IF NOT EXISTS idx_placements_email_thread ON placements USING gin (email_thread);
     CREATE INDEX IF NOT EXISTS idx_placements_system_messages ON placements USING gin (system_messages);
+    CREATE INDEX IF NOT EXISTS idx_placements_follow_up_date ON placements (follow_up_date) WHERE follow_up_date IS NOT NULL;
+    COMMENT ON COLUMN placements.meeting_date IS
+    'Pre-interview or prep call date and time with timezone. Used for scheduling initial discussions before recording.';
+    COMMENT ON COLUMN placements.call_date IS
+    'Separate call date and time if needed (different from meeting_date). Useful for follow-up calls or additional discussions.';
+    COMMENT ON COLUMN placements.recording_date IS
+    'Actual podcast recording date and time with timezone. Critical for scheduling the main interview.';
+    COMMENT ON COLUMN placements.go_live_date IS
+    'Episode publication date and time with timezone. When the recorded episode will be publicly available.';
+    COMMENT ON COLUMN placements.follow_up_date IS
+    'Scheduled date and time for follow-up contact after initial placement discussion. Used to track when to check in with podcast host about recording status, episode publication, or other updates.';
     COMMENT ON COLUMN placements.notes IS
     'User-editable notes field for adding context or information about the placement. For system-generated messages, use system_messages field.';
     COMMENT ON COLUMN placements.system_messages IS

@@ -432,10 +432,11 @@ async def patch_placement_api(placement_id: int, placement_update_data: Placemen
     
     Clients can update:
     - current_status (to track booking progress)
-    - meeting_date (pre-interview date)
-    - call_date (separate call if needed)
-    - recording_date (actual podcast recording)
-    - go_live_date (when episode will be published)
+    - meeting_date (pre-interview date and time with timezone)
+    - call_date (separate call date and time if needed)
+    - recording_date (actual podcast recording date and time)
+    - go_live_date (when episode will be published - date and time)
+    - follow_up_date (scheduled follow-up date and time for check-ins)
     - episode_link (once published)
     - notes (any additional notes)
     - outreach_topic (topic being discussed)
