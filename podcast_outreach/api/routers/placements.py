@@ -401,18 +401,28 @@ async def update_placement_api(placement_id: int, placement_update_data: Placeme
         # Fetch and return current if no update data provided
         enriched_current = await _enrich_placement_details(dict(current_placement))
         return PlacementInDB(**enriched_current)
-        
+
+    # Convert empty strings to None for optional text fields
+    text_fields = ['outreach_topic', 'episode_link', 'notes']
+    for field in text_fields:
+        if field in update_data and update_data[field] == '':
+            update_data[field] = None
+
     try:
-        # If the status is being updated, use the placement service
-        if "current_status" in update_data:
-            updated_db_placement = await placement_service.update_placement_status(
+        # Check if status is being updated to create history
+        status_changed = "current_status" in update_data and update_data["current_status"] != current_placement.get("current_status")
+
+        # Update all fields (including status if provided)
+        updated_db_placement = await placement_queries.update_placement_in_db(placement_id, update_data)
+
+        # If status changed, create status history
+        if status_changed:
+            await placement_service.create_status_history(
                 placement_id=placement_id,
+                old_status=current_placement.get("current_status"),
                 new_status=update_data["current_status"],
-                changed_by=user.get("email")
+                changed_by=user.get("email", "unknown")
             )
-        else:
-            # Otherwise, just update the placement directly
-            updated_db_placement = await placement_queries.update_placement_in_db(placement_id, update_data)
 
         if not updated_db_placement:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Placement with ID {placement_id} not found or update failed.")
