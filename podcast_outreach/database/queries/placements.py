@@ -13,10 +13,10 @@ async def create_placement_in_db(placement_data: Dict[str, Any]) -> Optional[Dic
     query = """
     INSERT INTO placements (
         campaign_id, media_id, current_status, status_ts, meeting_date,
-        call_date, outreach_topic, recording_date, go_live_date, episode_link, 
-        notes, pitch_id, email_thread
+        call_date, outreach_topic, recording_date, go_live_date, episode_link,
+        notes, system_messages, pitch_id, email_thread
     ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
     ) RETURNING *;
     """
     pool = await get_db_pool()
@@ -36,6 +36,7 @@ async def create_placement_in_db(placement_data: Dict[str, Any]) -> Optional[Dic
                 placement_data.get('go_live_date'),
                 placement_data.get('episode_link'),
                 placement_data.get('notes'),
+                json.dumps(placement_data.get('system_messages', [])) if placement_data.get('system_messages') else '[]',
                 placement_data.get('pitch_id'),
                 json.dumps(placement_data.get('email_thread', [])) if placement_data.get('email_thread') else '[]'
             )

@@ -119,7 +119,12 @@ class NylasEmailMonitor:
                         "pitch_id": pitch_record['pitch_id'],
                         "current_status": "responded",
                         "status_ts": datetime.now(timezone.utc),
-                        "notes": f"Initial reply received from {sender_email}",
+                        "system_messages": [{
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                            "event": "placement_auto_created",
+                            "message": f"Initial reply received from {sender_email}",
+                            "source": "email_monitor"
+                        }],
                         "email_thread": email_thread
                     }
                     

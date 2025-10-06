@@ -359,7 +359,12 @@ class EmailThreadManager:
                 "pitch_id": thread_record["pitch_id"],
                 "current_status": "in_discussion",
                 "status_ts": datetime.now(timezone.utc),
-                "notes": "Auto-created from email reply",
+                "system_messages": [{
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "event": "placement_auto_created",
+                    "message": "Auto-created from email reply",
+                    "source": "thread_manager"
+                }],
                 "email_thread": thread_summary,
                 "email_thread_id": thread_record["thread_id"]
             }

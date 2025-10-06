@@ -381,7 +381,12 @@ async def nylas_webhook_events(
                                     "pitch_id": pitch_in_thread['pitch_id'],
                                     "current_status": "in_discussion",
                                     "status_ts": datetime.now(timezone.utc),
-                                    "notes": f"Auto-created from reply by {from_name} <{from_email}>",
+                                    "system_messages": [{
+                                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                                        "event": "placement_auto_created",
+                                        "message": f"Auto-created from reply by {from_name} <{from_email}>",
+                                        "source": "nylas_webhook_reply"
+                                    }],
                                     "email_thread": [{
                                         "type": "reply_detected",
                                         "thread_id": thread_id,
@@ -762,11 +767,19 @@ async def handle_booking_confirmation(
     if existing_placement:
         logger.info(f"Placement already exists for pitch {pitch_record['pitch_id']}")
         # Update existing placement with new information
+        # Append to system_messages array
+        existing_system_messages = existing_placement.get('system_messages', [])
+        existing_system_messages.append({
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event": "status_updated",
+            "message": f"Scheduling discussion via email classification: {classification_result.get('classification')}",
+            "source": "nylas_webhook_booking_assistant"
+        })
         await placement_queries.update_placement_in_db(
             existing_placement['placement_id'],
             {
                 "current_status": "scheduling",
-                "notes": f"Scheduling discussion via email classification: {classification_result.get('classification')}"
+                "system_messages": existing_system_messages
             }
         )
         return existing_placement
@@ -782,7 +795,12 @@ async def handle_booking_confirmation(
         "pitch_id": pitch_record['pitch_id'],
         "current_status": "scheduling",
         "status_ts": datetime.now(timezone.utc),
-        "notes": f"Auto-created from email classification: {classification_result.get('classification')}",
+        "system_messages": [{
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event": "placement_auto_created",
+            "message": f"Auto-created from email classification: {classification_result.get('classification')}",
+            "source": "nylas_webhook_booking_assistant"
+        }],
         "email_thread": email_thread,
         "outreach_topic": pitch_record.get('body_snippet', '')[:200]  # First 200 chars
     }

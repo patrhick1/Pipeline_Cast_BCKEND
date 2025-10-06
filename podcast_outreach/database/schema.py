@@ -756,7 +756,7 @@ def create_placements_table(conn): # Renamed from BOOKINGS
         placement_id SERIAL PRIMARY KEY,
         campaign_id UUID REFERENCES campaigns(campaign_id) ON DELETE CASCADE,
         media_id INTEGER REFERENCES media(media_id) ON DELETE RESTRICT,
-        pitch_id INTEGER REFERENCES pitches(pitch_id) ON DELETE SET NULL, 
+        pitch_id INTEGER REFERENCES pitches(pitch_id) ON DELETE SET NULL,
         current_status VARCHAR(100),
         status_ts TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
         meeting_date DATE,
@@ -766,6 +766,7 @@ def create_placements_table(conn): # Renamed from BOOKINGS
         go_live_date DATE,
         episode_link TEXT,
         notes TEXT,
+        system_messages JSONB DEFAULT '[]'::jsonb,
         email_thread JSONB DEFAULT '[]'::jsonb,
         created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
@@ -773,8 +774,13 @@ def create_placements_table(conn): # Renamed from BOOKINGS
     CREATE INDEX IF NOT EXISTS idx_placements_media_id ON placements (media_id);
     CREATE INDEX IF NOT EXISTS idx_placements_pitch_id ON placements (pitch_id);
     CREATE INDEX IF NOT EXISTS idx_placements_email_thread ON placements USING gin (email_thread);
-    COMMENT ON COLUMN placements.email_thread IS 
-    'Stores the full email conversation thread as JSONB array. Each element contains: 
+    CREATE INDEX IF NOT EXISTS idx_placements_system_messages ON placements USING gin (system_messages);
+    COMMENT ON COLUMN placements.notes IS
+    'User-editable notes field for adding context or information about the placement. For system-generated messages, use system_messages field.';
+    COMMENT ON COLUMN placements.system_messages IS
+    'System-generated activity log stored as JSONB array. Each element contains: timestamp, event, message, source. This is read-only for users and separate from user notes.';
+    COMMENT ON COLUMN placements.email_thread IS
+    'Stores the full email conversation thread as JSONB array. Each element contains:
     timestamp, direction (sent/received), from, to, subject, body_text, body_html, message_id, instantly_data';
     """
     execute_sql(conn, sql_statement)
