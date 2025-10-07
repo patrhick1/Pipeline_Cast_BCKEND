@@ -10,6 +10,7 @@ import json
 
 # Service imports
 from podcast_outreach.services.ai.gemini_client import GeminiService
+from podcast_outreach.services.ai.openai_client import OpenAIService
 from podcast_outreach.services.enrichment.social_scraper import SocialDiscoveryService
 from podcast_outreach.services.enrichment.data_merger import DataMergerService
 
@@ -34,11 +35,17 @@ class EnrichmentAgent:
     def __init__(self,
                  gemini_service: GeminiService,
                  social_discovery_service: SocialDiscoveryService,
-                 data_merger_service: DataMergerService):
+                 data_merger_service: DataMergerService,
+                 use_gpt4: bool = False):  # Default to Gemini (cheaper, with AI validation layer)
         self.gemini_service = gemini_service
+        self.openai_service = OpenAIService() if use_gpt4 else None
+        self.use_gpt4 = use_gpt4
         self.social_discovery_service = social_discovery_service
         self.data_merger_service = data_merger_service
-        logger.info("EnrichmentAgent initialized with Gemini, SocialDiscovery, and DataMerger services.")
+        if use_gpt4:
+            logger.info("EnrichmentAgent initialized with GPT-4, SocialDiscovery, and DataMerger services.")
+        else:
+            logger.info("EnrichmentAgent initialized with Gemini, SocialDiscovery, and DataMerger services.")
         
         self.llm_model_name = "gemini-1.5-flash-latest" # Explicitly define LLM model for consistency
         self._url_pattern = re.compile(r'https?://[\w\-./?=&%#:]+')
@@ -73,6 +80,92 @@ class EnrichmentAgent:
             url = match.group(0).strip('.,;)\'')
             return self._normalize_social_url(url) # Normalize after extraction
         return None
+
+    async def _validate_url_with_ai(self, url: str, podcast_name: str, platform: str, host_names: Optional[List[str]] = None) -> bool:
+        """
+        Use Gemini AI to validate if a social media URL actually belongs to the podcast.
+        Returns True if valid, False if suspicious/contaminated.
+        """
+        host_names_str = ", ".join(host_names) if host_names else "Unknown"
+
+        prompt = f"""You are a social media URL validator for podcast discovery.
+
+PODCAST NAME: "{podcast_name}"
+HOST NAMES: {host_names_str}
+PLATFORM: {platform}
+URL TO VALIDATE: {url}
+
+TASK: Determine if this {platform} URL belongs to the podcast "{podcast_name}".
+
+Instructions:
+1. Extract the username/handle from the URL
+2. Check if the username matches:
+   - The podcast name "{podcast_name}", OR
+   - Any of the host names: {host_names_str}
+3. Reject if username contains suspicious patterns:
+   - "unknown" + "pod/podcast/cast" (e.g., "theunknownpod", "football_unknown_podcast")
+   - "generic", "test", "sample", "placeholder"
+4. If uncertain for ANY reason, mark as INVALID
+
+Be VERY strict. When in doubt, return INVALID.
+
+Return ONLY one word:
+- "VALID" if you are CONFIDENT this URL belongs to "{podcast_name}"
+- "INVALID" if the URL seems wrong, suspicious, or you are uncertain"""
+
+        try:
+            response = await self.gemini_service.create_message(
+                prompt=prompt,
+                model='gemini-2.0-flash',
+                max_tokens=10,  # We only need one word
+                temperature=0.1  # Very deterministic
+            )
+
+            response_clean = response.strip().upper()
+            is_valid = "VALID" in response_clean
+
+            if is_valid:
+                logger.info(f"AI validation PASSED for {platform} URL: {url}")
+            else:
+                logger.warning(f"AI validation REJECTED {platform} URL: {url} (Response: {response_clean})")
+
+            return is_valid
+
+        except Exception as e:
+            logger.error(f"AI validation error for {url}: {e}. Defaulting to REJECT.")
+            return False  # If validation fails, reject the URL (safe default)
+
+    def _extract_social_urls_from_description(self, description: str) -> Dict[str, str]:
+        """
+        Extract social media URLs from podcast description.
+        Returns dict with platform names as keys and URLs as values.
+        """
+        if not description:
+            return {}
+
+        social_urls = {}
+
+        # Platform-specific URL patterns
+        patterns = {
+            'twitter': r'https?://(?:www\.|mobile\.|m\.)?(?:twitter\.com|x\.com)/[a-zA-Z0-9_]+',
+            'instagram': r'https?://(?:www\.|m\.)?instagram\.com/[a-zA-Z0-9_.]+',
+            'facebook': r'https?://(?:www\.|m\.|mobile\.)?facebook\.com/[a-zA-Z0-9.]+',
+            'linkedin': r'https?://(?:www\.)?linkedin\.com/(?:company|in)/[a-zA-Z0-9-]+',
+            'youtube': r'https?://(?:www\.)?youtube\.com/(?:@|c/|channel/|user/)?[a-zA-Z0-9_-]+',
+            'tiktok': r'https?://(?:www\.)?tiktok\.com/@[a-zA-Z0-9_.]+',
+        }
+
+        for platform, pattern in patterns.items():
+            matches = re.findall(pattern, description, re.IGNORECASE)
+            if matches:
+                # Take the first match for each platform
+                url = matches[0].strip()
+                # Remove trailing slashes and query parameters for cleaner URLs
+                url = re.sub(r'[?&#].*$', '', url).rstrip('/')
+                social_urls[f'podcast_{platform}_url'] = url
+                logger.info(f"Found {platform} URL in description: {url}")
+
+        return social_urls
 
     def _extract_host_names(self, text: Optional[str]) -> Optional[List[str]]:
         if not text: return None
@@ -136,6 +229,13 @@ class EnrichmentAgent:
         
         logger.info(f"Starting Gemini+Tavily discovery for {podcast_api_id} ({podcast_name})")
 
+        # STEP 1: Check if social URLs exist in description FIRST
+        description_urls = self._extract_social_urls_from_description(podcast_description)
+
+        if description_urls:
+            logger.info(f"Found {len(description_urls)} social URLs in podcast description - will skip Tavily for those platforms")
+            logger.info(f"Description URLs: {list(description_urls.keys())}")
+
         discovery_targets = [
             ("Host Names", 'host_names', 'host_names', False),
             ("Podcast Twitter URL", 'podcast_twitter_url', 'podcast_twitter_url', False),
@@ -159,12 +259,18 @@ class EnrichmentAgent:
             if current_host_names_str: found_info_texts.append(f"Host Names (from initial data): {current_host_names_str}")
 
         for target_name, initial_key, gemini_key, needs_host_context in discovery_targets:
-            # *** MODIFIED LOGIC: ONLY SEARCH IF THE FIELD IS MISSING ***
+            # *** SKIP IF ALREADY IN INITIAL DATA ***
             if initial_key and initial_data.get(initial_key):
                 logger.debug(f"Skipping search for '{target_name}'; already present in initial data.")
                 found_info_texts.append(f"{target_name} (from initial data): {initial_data[initial_key]}")
                 if gemini_key == 'host_names' and not current_host_names_str:
                     current_host_names_str = initial_data[initial_key]
+                continue
+
+            # *** SKIP IF FOUND IN DESCRIPTION ***
+            if gemini_key in description_urls:
+                logger.info(f"Skipping Tavily search for '{target_name}'; found in podcast description.")
+                found_info_texts.append(f"{target_name} (from description): {description_urls[gemini_key]}")
                 continue
             
             query_subject_name = current_host_names_str if needs_host_context and current_host_names_str else podcast_name
@@ -259,14 +365,70 @@ class EnrichmentAgent:
     {escaped_schema_json_string}
     ```
     """
-        structured_output = await self.gemini_service.get_structured_data(
-            prompt_template_str=final_parser_prompt,
-            user_query=combined_text_for_parsing,
-            output_model=GeminiPodcastEnrichment,
-            temperature=0.1,
-            workflow="podcast_info_discovery",
-            related_media_id=initial_data.get('media_id')
-        )
+        # Use GPT-4 or Gemini based on configuration
+        if self.use_gpt4 and self.openai_service:
+            logger.info(f"Using GPT-4 for structured parsing of '{podcast_name}'")
+            # OpenAI requires different call format - use their structured output API
+            from openai import AsyncOpenAI
+            import os
+
+            openai_client = AsyncOpenAI(api_key=os.getenv('OPENAI_API'))
+
+            try:
+                # Enhanced prompt for GPT-4 emphasizing null over guessing
+                gpt4_system_prompt = f"""You are an expert data extraction assistant. CRITICAL: When uncertain, ALWAYS return null. Better to have null than wrong data.
+
+PODCAST: "{podcast_name}"
+
+STRICT RULES:
+1. URL username MUST match podcast name "{podcast_name}" or host name
+2. REJECT URLs with "unknown"+"pod/cast" patterns (e.g., "theunknownpod", "football_unknown_podcast")
+3. When uncertain for ANY reason, return null
+4. Return null if search says "unable to find" or "no official page"
+
+Extract from search results below:"""
+
+                completion = await openai_client.beta.chat.completions.parse(
+                    model="gpt-4o-2024-08-06",
+                    messages=[
+                        {"role": "system", "content": gpt4_system_prompt},
+                        {"role": "user", "content": combined_text_for_parsing}
+                    ],
+                    response_format=GeminiPodcastEnrichment,
+                )
+
+                structured_output = completion.choices[0].message.parsed
+                logger.info(f"GPT-4 structured parsing for '{podcast_name}' successful")
+
+            except Exception as e:
+                logger.error(f"GPT-4 parsing failed for '{podcast_name}': {e}. Falling back to Gemini.")
+                # Fallback to Gemini
+                structured_output = await self.gemini_service.get_structured_data(
+                    prompt_template_str=final_parser_prompt,
+                    user_query=combined_text_for_parsing,
+                    output_model=GeminiPodcastEnrichment,
+                    temperature=0.1,
+                    workflow="podcast_info_discovery",
+                    related_media_id=initial_data.get('media_id')
+                )
+        else:
+            # Use Gemini
+            logger.info(f"Using Gemini for structured parsing of '{podcast_name}'")
+            structured_output = await self.gemini_service.get_structured_data(
+                prompt_template_str=final_parser_prompt,
+                user_query=combined_text_for_parsing,
+                output_model=GeminiPodcastEnrichment,
+                temperature=0.1,
+                workflow="podcast_info_discovery",
+                related_media_id=initial_data.get('media_id')
+            )
+
+        # --- MERGE DESCRIPTION URLs INTO STRUCTURED OUTPUT ---
+        # Override LLM results with description URLs (higher confidence)
+        if structured_output and description_urls:
+            for field_name, url in description_urls.items():
+                setattr(structured_output, field_name, url)
+                logger.info(f"Using description URL for {field_name}: {url}")
 
         # --- NEW FIX: Clean and normalize the structured output ---
         if structured_output:
@@ -327,23 +489,28 @@ class EnrichmentAgent:
                 norm_username = normalize(username)
                 norm_podcast = normalize(podcast_name)
 
-                # Known contaminated patterns - ALWAYS reject (enhanced with regex patterns)
-                contaminated_patterns = [
+                # Known contaminated patterns - ALWAYS reject (check BEFORE normalization)
+                # Check the original username in lowercase to catch patterns before word removal
+                username_lower = username.lower()
+                contaminated_raw_patterns = [
                     'upodcasters', 'unknownpod', 'locationsunknown',
                     'unseenunknown', 'podintotheunknown', 'theunknownpodcast',
-                    'theunknownpod', 'football_unknown_podcast'
+                    'theunknownpod', 'football_unknown_podcast', 'unknown_podcast'
                 ]
-                if norm_username in contaminated_patterns:
-                    logger.warning(f"Rejecting contaminated username '{username}' for podcast '{podcast_name}'")
-                    return False
-
-                # Enhanced "unknown" pattern detection using regex
-                # Reject if username contains "unknown" + "pod" or "podcast" patterns
-                if re.search(r'unknown.{0,5}pod', norm_username) or re.search(r'pod.{0,5}unknown', norm_username):
-                    # Unless the podcast name itself contains "unknown"
-                    if 'unknown' not in norm_podcast:
-                        logger.warning(f"Rejecting username '{username}' with 'unknown+pod' pattern for podcast '{podcast_name}'")
+                for pattern in contaminated_raw_patterns:
+                    if pattern in username_lower.replace('_', '').replace('-', ''):
+                        logger.warning(f"Rejecting contaminated username '{username}' (contains pattern '{pattern}') for podcast '{podcast_name}'")
                         return False
+
+                # Enhanced "unknown" pattern detection
+                # Reject if username contains "unknown" AND ("pod" OR "cast") patterns
+                # Check in the ORIGINAL username before normalization removes words
+                if 'unknown' in username_lower:
+                    if ('pod' in username_lower or 'cast' in username_lower):
+                        # Unless the podcast name itself contains "unknown"
+                        if 'unknown' not in norm_podcast:
+                            logger.warning(f"Rejecting username '{username}' with 'unknown+pod/cast' pattern for podcast '{podcast_name}'")
+                            return False
 
                 # Check if username is contained in podcast name or vice versa
                 if norm_username in norm_podcast or norm_podcast in norm_username:
@@ -407,10 +574,25 @@ class EnrichmentAgent:
                     if username:
                         # Pass host_names to allow validation against host names
                         if not is_username_valid_for_podcast(username, podcast_name, host_names_for_validation):
-                            logger.info(f"Rejecting {platform_name} URL for '{podcast_name}': {field_value}")
+                            logger.info(f"Rejecting {platform_name} URL for '{podcast_name}' (manual validation failed): {field_value}")
                             setattr(structured_output, field_name, None)
                         else:
-                            logger.debug(f"Accepted {platform_name} URL for '{podcast_name}': {field_value}")
+                            # Manual validation passed - now do AI validation
+                            logger.debug(f"Manual validation passed for {platform_name} URL: {field_value}")
+
+                            # AI VALIDATION (Second layer of defense)
+                            ai_valid = await self._validate_url_with_ai(
+                                url=field_value,
+                                podcast_name=podcast_name,
+                                platform=platform_name,
+                                host_names=host_names_for_validation
+                            )
+
+                            if not ai_valid:
+                                logger.warning(f"Rejecting {platform_name} URL for '{podcast_name}' (AI validation failed): {field_value}")
+                                setattr(structured_output, field_name, None)
+                            else:
+                                logger.info(f"✓ Accepted {platform_name} URL for '{podcast_name}' (both validations passed): {field_value}")
 
         else:
             logger.warning(f"Gemini structured parsing did not return data for '{podcast_name}'.")

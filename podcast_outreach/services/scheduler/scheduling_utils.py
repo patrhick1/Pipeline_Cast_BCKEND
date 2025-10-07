@@ -127,8 +127,7 @@ async def schedule_all_remaining_followups(
         'follow_up_1': 3,
         'follow_up_2': 3,
         'follow_up_3': 3,
-        'follow_up_4': 3,
-        'follow_up_breakup': 14
+        'follow_up_breakup': 7
     }
 
     for pitch in remaining_pitches:
