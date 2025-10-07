@@ -637,7 +637,8 @@ async function editMedia(mediaId) {
         </div>
         <div class="form-group">
             <label>Contact Email</label>
-            <input type="email" id="edit_contact_email" value="${escapeHtml(media.contact_email || '')}">
+            <input type="text" id="edit_contact_email" value="${escapeHtml(media.contact_email || '')}" placeholder="email@example.com, another@example.com">
+            <small class="form-text text-muted">Multiple emails can be separated by commas</small>
         </div>
         <div class="form-group">
             <label>Website</label>
