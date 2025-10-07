@@ -1182,7 +1182,7 @@ async def get_comprehensive_media_details(media_id: int, pool: Optional[asyncpg.
     """
     # Main query to get user-relevant media details
     media_query = """
-    SELECT 
+    SELECT
         m.media_id,
         m.name,
         m.title,
@@ -1190,7 +1190,6 @@ async def get_comprehensive_media_details(media_id: int, pool: Optional[asyncpg.
         m.ai_description,
         m.website,
         m.image_url,
-        m.contact_email,
         m.language,
         m.category,
         m.rss_categories,
