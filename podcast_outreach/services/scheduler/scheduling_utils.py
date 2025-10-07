@@ -2,9 +2,11 @@
 
 import logging
 from datetime import datetime, timedelta
+from typing import List, Dict, Any
 
 from podcast_outreach.database.queries import pitches as pitch_queries
 from podcast_outreach.database.queries import pitch_generations as pitch_gen_queries
+from podcast_outreach.database.queries import media as media_queries
 
 logger = logging.getLogger(__name__)
 
@@ -74,3 +76,115 @@ async def schedule_next_pitch_in_sequence(match_id: int, current_sequence_number
     }
     await pitch_queries.update_pitch_in_db(next_pitch_record['pitch_id'], update_data)
     logger.info(f"Successfully scheduled pitch {next_pitch_record['pitch_id']} (match: {match_id}, seq: {next_sequence_number}) for {scheduled_time.isoformat()}")
+
+
+async def schedule_all_remaining_followups(
+    match_id: int,
+    current_sequence_number: int,
+    last_send_time: datetime,
+    campaign_id: str,
+    media_id: int
+) -> List[Dict[str, Any]]:
+    """
+    Schedule ALL remaining follow-ups in a sequence at once.
+    This ensures the entire pitch sequence is scheduled upfront.
+
+    Args:
+        match_id: The match ID
+        current_sequence_number: The sequence number of the pitch that was just sent
+        last_send_time: When the current pitch was sent
+        campaign_id: Campaign UUID for creating pitch records
+        media_id: Media ID for creating pitch records
+
+    Returns:
+        List of scheduled pitch info dicts
+    """
+    logger.info(f"Scheduling all remaining follow-ups for match {match_id} after sequence {current_sequence_number}")
+
+    # Get all pitches for this match
+    all_pitches = await pitch_gen_queries.get_pitch_generations_by_match(match_id)
+    if not all_pitches:
+        logger.warning(f"No pitches found for match {match_id}")
+        return []
+
+    # Sort by sequence_number and filter for pitches after current
+    all_pitches_sorted = sorted(all_pitches, key=lambda x: x.get('sequence_number', 999))
+    remaining_pitches = [p for p in all_pitches_sorted if p.get('sequence_number', 0) > current_sequence_number]
+
+    if not remaining_pitches:
+        logger.info(f"No remaining follow-ups to schedule for match {match_id}")
+        return []
+
+    # Get media data for recipient email
+    media_data = await media_queries.get_media_by_id_from_db(media_id)
+    recipient_email = media_data.get('contact_email') if media_data else None
+
+    scheduled_pitches = []
+    cumulative_delay = 0
+
+    # Default delays for pitch types
+    default_delays = {
+        'follow_up_1': 3,
+        'follow_up_2': 3,
+        'follow_up_3': 3,
+        'follow_up_4': 3,
+        'follow_up_breakup': 14
+    }
+
+    for pitch in remaining_pitches:
+        # Get or set default delay
+        delay_days = pitch.get('follow_up_delay_days')
+        if delay_days is None:
+            pitch_type = pitch.get('pitch_type', '')
+            delay_days = default_delays.get(pitch_type, 3)
+            logger.info(f"Using default delay of {delay_days} business days for {pitch_type}")
+
+        cumulative_delay += delay_days
+        # Calculate scheduled time using business days (excluding weekends)
+        scheduled_time = add_business_days(last_send_time, cumulative_delay)
+
+        # Get or create pitch record for the follow-up
+        pitch_record = await pitch_queries.get_pitch_by_pitch_gen_id(pitch['pitch_gen_id'])
+        if not pitch_record:
+            # Create pitch record for the follow-up
+            pitch_data = {
+                "campaign_id": campaign_id,
+                "media_id": media_id,
+                "pitch_gen_id": pitch['pitch_gen_id'],
+                "pitch_state": "scheduled",
+                "scheduled_send_at": scheduled_time,
+                "sequence_status": "active",
+                "recipient_email": recipient_email,
+                "subject_line": pitch.get('subject_line', ''),
+                "body_snippet": (pitch.get('final_text') or pitch.get('draft_text', ''))[:250],
+                "created_by": "system"
+            }
+            pitch_record = await pitch_queries.create_pitch_in_db(pitch_data)
+            if not pitch_record:
+                logger.warning(f"Failed to create pitch record for follow-up {pitch.get('pitch_gen_id')}")
+                continue
+        else:
+            # Update existing pitch record to scheduled state
+            update_result = await pitch_queries.update_pitch_in_db(
+                pitch_record['pitch_id'],
+                {
+                    "pitch_state": "scheduled",
+                    "scheduled_send_at": scheduled_time,
+                    "sequence_status": "active"
+                }
+            )
+            if not update_result:
+                logger.warning(f"Failed to update pitch record {pitch_record['pitch_id']} to scheduled state")
+                continue
+
+        scheduled_pitches.append({
+            "pitch_gen_id": pitch.get('pitch_gen_id'),
+            "pitch_type": pitch.get('pitch_type'),
+            "sequence_number": pitch.get('sequence_number'),
+            "scheduled_for": scheduled_time.isoformat(),
+            "days_from_now": cumulative_delay,
+            "delay_days": delay_days
+        })
+
+    logger.info(f"Successfully scheduled {len(scheduled_pitches)} follow-ups for match {match_id}")
+    return scheduled_pitches

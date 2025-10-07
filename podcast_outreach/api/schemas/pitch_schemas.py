@@ -137,3 +137,7 @@ class PitchGenerationContentUpdate(BaseModel):
 
     class Config:
         from_attributes = True # Or orm_mode for Pydantic v1 compatibility
+
+class BatchSendRequest(BaseModel):
+    """Request model for batch sending pitches"""
+    pitch_gen_ids: List[int] = Field(..., description="List of pitch generation IDs to send", min_items=1)

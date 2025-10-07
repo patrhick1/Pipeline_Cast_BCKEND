@@ -7,23 +7,24 @@ from datetime import datetime, timedelta, timezone
 
 # Import schemas
 from ..schemas.pitch_schemas import (
-    PitchGenerationRequest, 
-    PitchGenerationResponse, 
-    PitchInDB, 
-    PitchGenerationInDB, 
+    PitchGenerationRequest,
+    PitchGenerationResponse,
+    PitchInDB,
+    PitchGenerationInDB,
     PitchGenerationContentUpdate,
     ManualPitchCreateRequest,
     FollowUpPitchRequest,
     EmailTemplateInfo,
     TemplatePreviewRequest,
-    TemplatePreviewResponse
+    TemplatePreviewResponse,
+    BatchSendRequest
 )
 
 # Import services
 from podcast_outreach.services.pitches.generator import PitchGeneratorService
 from podcast_outreach.services.pitches.sender_v2 import PitchSenderServiceV2
 from podcast_outreach.services.pitches.template_selector import get_followup_template_id, get_initial_pitch_template_id
-from podcast_outreach.services.scheduler.scheduling_utils import add_business_days
+from podcast_outreach.services.scheduler.scheduling_utils import add_business_days, schedule_all_remaining_followups
 
 # Import modular queries
 from podcast_outreach.database.queries import pitches as pitch_queries
@@ -212,8 +213,7 @@ async def get_pitch_generation_capabilities(
                 "ai_pitch_generation": has_ai_access,
                 "view_templates": True,  # Everyone can view templates
                 "use_templates": has_ai_access,  # Only paid users can use templates for AI generation
-                "send_via_nylas": True,  # Everyone can send if configured
-                "send_via_instantly": True,  # Everyone can send if configured
+                "send_via_nylas": True,  # Email sending via Nylas
             },
             "limits": {
                 "ai_generations_per_month": "unlimited" if has_ai_access else 0,
@@ -640,13 +640,13 @@ async def approve_pitch_generation_api(
         logger.exception(f"Error approving pitch generation {pitch_gen_id}: {e}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"An unexpected error occurred during pitch approval: {str(e)}")
 
-@router.post("/{pitch_id}/send", status_code=status.HTTP_202_ACCEPTED, summary="Send Pitch via Instantly.ai")
+@router.post("/{pitch_id}/send", status_code=status.HTTP_202_ACCEPTED, summary="Send Pitch via Nylas")
 async def send_pitch_api(
     pitch_id: int,
     user: dict = Depends(get_current_user)
 ):
     """
-    Sends an approved pitch via Instantly.ai.
+    Sends an approved pitch via Nylas email service.
     Staff or Admin access required.
     """
     sender_service = PitchSenderServiceV2()
@@ -732,81 +732,24 @@ async def send_pitch_via_nylas(
         logger.exception(f"Error sending pitch {pitch_gen_id} via Nylas: {e}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"An unexpected error occurred: {str(e)}")
 
-@router.post("/send-instantly/{pitch_gen_id}", status_code=status.HTTP_202_ACCEPTED, summary="Send Pitch via Instantly")
-async def send_pitch_via_instantly(
-    pitch_gen_id: int,
-    user: dict = Depends(get_current_user)
-):
-    """
-    Sends an approved pitch via Instantly.ai email service.
-    Requires the campaign to have a configured Instantly campaign ID.
-    Clients can send their own pitches, admin/staff can send any pitch.
-    """
-    sender_service_v2 = PitchSenderServiceV2()
-    
-    try:
-        # Verify pitch generation exists and is ready to send
-        pitch_gen_record = await pitch_gen_queries.get_pitch_generation_by_id(pitch_gen_id)
-        if not pitch_gen_record:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Pitch generation {pitch_gen_id} not found.")
-        
-        if not pitch_gen_record.get('send_ready_bool'):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Pitch generation {pitch_gen_id} is not marked as send-ready.")
-        
-        # Get campaign and verify it has Instantly configured
-        campaign_id = pitch_gen_record.get('campaign_id')
-        campaign_data = await campaign_queries.get_campaign_by_id(campaign_id)
-        
-        # Authorization check - clients can only send their own pitches
-        if user.get("role") == "client":
-            if not campaign_data or campaign_data.get('person_id') != user.get('person_id'):
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to send this pitch.")
-        
-        if not campaign_data:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Campaign {campaign_id} not found.")
-        
-        if not campaign_data.get('instantly_campaign_id'):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Campaign {campaign_id} does not have an Instantly campaign ID configured.")
-        
-        # Force the email provider to Instantly for this send
-        campaign_data['email_provider'] = 'instantly'
-        
-        # Send the pitch using the V2 service (which will use Instantly)
-        result = await sender_service_v2.send_pitch(pitch_gen_id=pitch_gen_id, current_user=user)
-        
-        if not result.get("success"):
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=result.get("message"))
-        
-        return {
-            "message": result.get("message"),
-            "status": "accepted",
-            "provider": "instantly",
-            "instantly_lead_id": result.get("instantly_lead_id")
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(f"Error sending pitch {pitch_gen_id} via Instantly: {e}")
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"An unexpected error occurred: {str(e)}")
-
 @router.post("/send-batch-nylas", status_code=status.HTTP_202_ACCEPTED, summary="Send Multiple Pitches via Nylas")
 async def send_pitches_batch_nylas(
-    pitch_gen_ids: List[int],
+    request: BatchSendRequest,
     user: dict = Depends(get_current_user)
 ):
     """
     Sends multiple approved pitches via Nylas email service.
     Each pitch generation must be from a campaign with a configured Nylas grant ID.
     Clients can send their own pitches, admin/staff can send any pitch.
-    
+
     Example request body:
-    [1, 2, 3, 4, 5]
+    {"pitch_gen_ids": [1, 2, 3, 4, 5]}
     """
-    
+
     sender_service_v2 = PitchSenderServiceV2()
     results = {"successful": [], "failed": []}
-    
-    for pitch_gen_id in pitch_gen_ids:
+
+    for pitch_gen_id in request.pitch_gen_ids:
         try:
             # Verify pitch generation exists and is ready to send
             pitch_gen_record = await pitch_gen_queries.get_pitch_generation_by_id(pitch_gen_id)
@@ -880,93 +823,6 @@ async def send_pitches_batch_nylas(
         "status": "completed",
         "message": f"Batch send completed. Success: {len(results['successful'])}, Failed: {len(results['failed'])}",
         "provider": "nylas",
-        "results": results
-    }
-
-@router.post("/send-batch-instantly", status_code=status.HTTP_202_ACCEPTED, summary="Send Multiple Pitches via Instantly")
-async def send_pitches_batch_instantly(
-    pitch_gen_ids: List[int],
-    user: dict = Depends(get_current_user)
-):
-    """
-    Sends multiple approved pitches via Instantly.ai email service.
-    Each pitch generation must be from a campaign with a configured Instantly campaign ID.
-    Staff or Admin access required.
-    
-    Example request body:
-    [1, 2, 3, 4, 5]
-    """
-    if user.get("role") not in ["admin", "staff"]:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to send pitches.")
-    
-    sender_service_v2 = PitchSenderServiceV2()
-    results = {"successful": [], "failed": []}
-    
-    for pitch_gen_id in pitch_gen_ids:
-        try:
-            # Verify pitch generation exists and is ready to send
-            pitch_gen_record = await pitch_gen_queries.get_pitch_generation_by_id(pitch_gen_id)
-            if not pitch_gen_record:
-                results["failed"].append({
-                    "pitch_gen_id": pitch_gen_id,
-                    "error": f"Pitch generation {pitch_gen_id} not found."
-                })
-                continue
-            
-            if not pitch_gen_record.get('send_ready_bool'):
-                results["failed"].append({
-                    "pitch_gen_id": pitch_gen_id,
-                    "error": f"Pitch generation {pitch_gen_id} is not marked as send-ready."
-                })
-                continue
-            
-            # Get campaign and verify it has Instantly configured
-            campaign_id = pitch_gen_record.get('campaign_id')
-            campaign_data = await campaign_queries.get_campaign_by_id(campaign_id)
-            
-            if not campaign_data:
-                results["failed"].append({
-                    "pitch_gen_id": pitch_gen_id,
-                    "error": f"Campaign {campaign_id} not found."
-                })
-                continue
-            
-            if not campaign_data.get('instantly_campaign_id'):
-                results["failed"].append({
-                    "pitch_gen_id": pitch_gen_id,
-                    "error": f"Campaign {campaign_id} does not have an Instantly campaign ID configured."
-                })
-                continue
-            
-            # Force the email provider to Instantly for this send
-            campaign_data['email_provider'] = 'instantly'
-            
-            # Send the pitch using the V2 service
-            result = await sender_service_v2.send_pitch(pitch_gen_id=pitch_gen_id, current_user=user)
-            
-            if result.get("success"):
-                results["successful"].append({
-                    "pitch_gen_id": pitch_gen_id,
-                    "message": result.get("message"),
-                    "instantly_lead_id": result.get("instantly_lead_id")
-                })
-            else:
-                results["failed"].append({
-                    "pitch_gen_id": pitch_gen_id,
-                    "error": result.get("message")
-                })
-                
-        except Exception as e:
-            logger.exception(f"Error sending pitch {pitch_gen_id} via Instantly: {e}")
-            results["failed"].append({
-                "pitch_gen_id": pitch_gen_id,
-                "error": str(e)
-            })
-    
-    return {
-        "status": "completed",
-        "message": f"Batch send completed. Success: {len(results['successful'])}, Failed: {len(results['failed'])}",
-        "provider": "instantly",
         "results": results
     }
 
@@ -1048,80 +904,19 @@ async def send_pitch_sequence(
         
         # 8. Get the send time for scheduling follow-ups
         send_time = datetime.now(timezone.utc)
-        
-        # 9. Schedule ALL follow-ups at once
-        scheduled_pitches = []
-        cumulative_delay = 0
-        
-        # Get campaign and media data for creating pitch records
+
+        # 9. Schedule ALL follow-ups at once using the helper function
         campaign_id = initial_pitch.get('campaign_id')
         media_id = initial_pitch.get('media_id')
-        media_data = await media_queries.get_media_by_id_from_db(media_id)
-        recipient_email = media_data.get('contact_email') if media_data else None
-        
-        for pitch in all_pitches_sorted[1:]:  # Skip the initial pitch (index 0)
-            # Get or set default delay
-            delay_days = pitch.get('follow_up_delay_days')
-            if delay_days is None:
-                # Use default delays based on pitch type (in business days, excluding weekends)
-                default_delays = {
-                    'follow_up_1': 3,
-                    'follow_up_2': 3,
-                    'follow_up_3': 3,
-                    'follow_up_4': 3,
-                    'follow_up_breakup': 14
-                }
-                pitch_type = pitch.get('pitch_type', '')
-                delay_days = default_delays.get(pitch_type, 3)
-                logger.info(f"Using default delay of {delay_days} business days for {pitch_type}")
-            
-            cumulative_delay += delay_days
-            # Calculate scheduled time using business days (excluding weekends)
-            scheduled_time = add_business_days(send_time, cumulative_delay)
-            
-            # Get or create pitch record for the follow-up
-            pitch_record = await pitch_queries.get_pitch_by_pitch_gen_id(pitch['pitch_gen_id'])
-            if not pitch_record:
-                # Create pitch record for the follow-up
-                pitch_data = {
-                    "campaign_id": campaign_id,
-                    "media_id": media_id,
-                    "pitch_gen_id": pitch['pitch_gen_id'],
-                    "pitch_state": "scheduled",
-                    "scheduled_send_at": scheduled_time,
-                    "sequence_status": "active",
-                    "recipient_email": recipient_email,
-                    "subject_line": pitch.get('subject_line', ''),
-                    "body_snippet": (pitch.get('final_text') or pitch.get('draft_text', ''))[:250],
-                    "created_by": "system"
-                }
-                pitch_record = await pitch_queries.create_pitch_in_db(pitch_data)
-                if not pitch_record:
-                    logger.warning(f"Failed to create pitch record for follow-up {pitch.get('pitch_gen_id')}")
-                    continue
-            else:
-                # Update existing pitch record to scheduled state
-                update_result = await pitch_queries.update_pitch_in_db(
-                    pitch_record['pitch_id'], 
-                    {
-                        "pitch_state": "scheduled",
-                        "scheduled_send_at": scheduled_time,
-                        "sequence_status": "active"
-                    }
-                )
-                if not update_result:
-                    logger.warning(f"Failed to update pitch record {pitch_record['pitch_id']} to scheduled state")
-                    continue
-            
-            scheduled_pitches.append({
-                "pitch_gen_id": pitch.get('pitch_gen_id'),
-                "pitch_type": pitch.get('pitch_type'),
-                "sequence_number": pitch.get('sequence_number'),
-                "scheduled_for": scheduled_time.isoformat(),
-                "days_from_now": cumulative_delay,
-                "delay_days": delay_days
-            })
-        
+
+        scheduled_pitches = await schedule_all_remaining_followups(
+            match_id=match_id,
+            current_sequence_number=initial_pitch.get('sequence_number', 1),
+            last_send_time=send_time,
+            campaign_id=campaign_id,
+            media_id=media_id
+        )
+
         logger.info(f"Successfully sent initial pitch and scheduled {len(scheduled_pitches)} follow-ups for match {match_id}")
         
         return {
@@ -1260,15 +1055,18 @@ async def get_pitch_api(pitch_id: int, user: dict = Depends(get_current_user)):
         logger.exception(f"Error in get_pitch_api for ID {pitch_id}: {e}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
-@router.post("/bulk-send", status_code=status.HTTP_202_ACCEPTED, summary="Send Multiple Pitches via Instantly.ai")
+@router.post("/bulk-send", status_code=status.HTTP_202_ACCEPTED, summary="Send Multiple Pitches via Nylas")
 async def send_pitches_bulk_api(
     pitch_ids: List[int],
     user: dict = Depends(get_current_user)
 ):
     """
-    Sends multiple approved pitches via Instantly.ai.
+    Sends multiple approved pitches via Nylas email service.
     Clients can send their own pitches, admin/staff can send any pitch.
     Returns a summary of successes and failures.
+
+    Note: This endpoint uses pitch_ids (not pitch_gen_ids). For batch sending
+    with pitch_gen_ids, use /send-batch-nylas endpoint instead.
     """
     sender_service = PitchSenderServiceV2()
     results = {"successful": [], "failed": []}

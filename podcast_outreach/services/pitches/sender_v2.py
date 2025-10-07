@@ -22,7 +22,7 @@ from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.database.queries import media as media_queries
 from podcast_outreach.database.queries import client_profiles as client_profile_queries
 from podcast_outreach.database.queries import admin_sending_accounts as admin_account_queries
-from podcast_outreach.services.scheduler.scheduling_utils import schedule_next_pitch_in_sequence
+from podcast_outreach.services.scheduler.scheduling_utils import schedule_next_pitch_in_sequence, schedule_all_remaining_followups
 
 logger = get_logger(__name__)
 
@@ -485,15 +485,22 @@ class PitchSenderServiceV2:
                     logger.error(f"Message {message_id} was sent but not saved to database!")
             # --- END: SAVE TO EMAIL_MESSAGES TABLE ---
 
-            # --- NEW: Schedule next follow-up if this was the initial pitch ---
-            if pitch_gen.get('pitch_type') == 'initial':
-                logger.info(f"Initial pitch {pitch_record['pitch_id']} sent. Attempting to schedule next follow-up.")
-                await schedule_next_pitch_in_sequence(
-                    match_id=pitch_gen['match_id'],
-                    current_sequence_number=pitch_gen['sequence_number'],
-                    last_send_time=update_data['send_ts']
-                )
-            # --- END NEW ---
+            # --- Schedule ALL remaining follow-ups in the sequence ---
+            if pitch_gen.get('match_id'):
+                logger.info(f"Pitch {pitch_record['pitch_id']} sent. Scheduling all remaining follow-ups.")
+                try:
+                    scheduled_followups = await schedule_all_remaining_followups(
+                        match_id=pitch_gen['match_id'],
+                        current_sequence_number=pitch_gen.get('sequence_number', 1),
+                        last_send_time=update_data['send_ts'],
+                        campaign_id=campaign_data.get('campaign_id'),
+                        media_id=media_data.get('media_id')
+                    )
+                    logger.info(f"Scheduled {len(scheduled_followups)} follow-ups for match {pitch_gen['match_id']}")
+                except Exception as e:
+                    logger.error(f"Failed to schedule follow-ups for match {pitch_gen['match_id']}: {e}")
+                    # Don't fail the send if scheduling fails
+            # --- END: Schedule follow-ups ---
             
             result["success"] = True
             result["message"] = f"Pitch sent via Nylas to {len(result['sent_to'])} email(s)"
