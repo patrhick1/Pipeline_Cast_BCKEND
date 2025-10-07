@@ -170,8 +170,25 @@ class EnrichmentAgent:
             query_subject_name = current_host_names_str if needs_host_context and current_host_names_str else podcast_name
             query_for_target = f"the host of '{query_subject_name}'" if needs_host_context and current_host_names_str else f"the podcast '{query_subject_name}'"
             if target_name == "Host Names" and not current_host_names_str: query_for_target = f"the podcast '{podcast_name}'"
-            
-            search_query = f"{target_name} for {query_for_target}"
+
+            # Make search query more specific to reduce cross-contamination
+            # Use exact quote matching and platform-specific site searches
+            if "Twitter" in target_name:
+                search_query = f'"{podcast_name}" official twitter account site:twitter.com'
+            elif "LinkedIn" in target_name:
+                search_query = f'"{podcast_name}" official linkedin site:linkedin.com'
+            elif "Instagram" in target_name:
+                search_query = f'"{podcast_name}" official instagram account site:instagram.com'
+            elif "Facebook" in target_name:
+                search_query = f'"{podcast_name}" official facebook page site:facebook.com'
+            elif "YouTube" in target_name:
+                search_query = f'"{podcast_name}" official youtube channel site:youtube.com'
+            elif "TikTok" in target_name:
+                search_query = f'"{podcast_name}" official tiktok account site:tiktok.com'
+            else:
+                # For host names and other queries
+                search_query = f"{target_name} for {query_for_target}"
+
             logger.debug(f"Tavily search for '{target_name}' for {podcast_api_id}. Query: '{search_query}'")
             
             tavily_response = await async_tavily_search(search_query, max_results=2, search_depth="advanced", include_answer=True)
@@ -214,12 +231,23 @@ class EnrichmentAgent:
         final_parser_prompt = f"""You are an expert data extraction assistant.
     Based *only* on the information within the 'Provided Text' section below, extract the required information and structure it according to the 'JSON Schema'.
 
+    PODCAST NAME YOU ARE RESEARCHING: "{podcast_name}"
+
     Key Instructions:
     1. If specific information for a field is not explicitly found in the 'Provided Text', use null for that field. Do not guess or infer. If multiple distinct URLs are found for the *same* field, pick the one that seems most official or appears most frequently. If unsure, pick the first one encountered.
     2. Prioritize information that is clearly labeled or directly answers a search query.
     3. For social media URLs, look for full, valid HTTP/HTTPS links. Ensure the extracted URL corresponds to the type requested (e.g., a LinkedIn Company Page URL for 'podcast_linkedin_url', not a personal profile).
     4. If the text for a specific URL search explicitly states "unable to find", "no official page", or similar, then the value for that URL field in the JSON output should be null.
     5. Host names should ONLY be actual human names (e.g., "John Smith", "Sarah Johnson"). Extract only specific person names, not descriptions, instructions, or generic terms. If multiple hosts are mentioned (e.g., "John Smith and Sarah Johnson"), list them as ["John Smith", "Sarah Johnson"]. If no specific person names are found, use null for the host_names field. Do NOT include any instructional text, descriptions, or generic phrases.
+    6. CRITICAL - Social Media URL Validation: For social media URLs, the username/handle in the URL MUST match or clearly relate to the podcast name "{podcast_name}".
+       - If a URL is found but the username doesn't match the podcast name, set that field to null
+       - Example: For podcast "CyberBytes", accept "@CyberBytes" or "@CyberBytesPod", REJECT "@UPodcasters" or "@TheUnknown" or "@SomeOtherPodcast"
+       - If you cannot find a URL that clearly belongs to "{podcast_name}", return null rather than guessing
+       - Better to return null than to return a URL for the wrong podcast
+    7. REJECT any URLs containing these suspicious patterns UNLESS the podcast name "{podcast_name}" itself contains these exact words:
+       - "unknown" (e.g., reject "UPodcasters", "Unknownpod", "the.unknown.podcast", "locationsunknown")
+       - "generic", "example", "sample", "test", "placeholder"
+       - If "{podcast_name}" contains "unknown", then "unknown" URLs are acceptable, otherwise reject them
 
     Provided Text:
     ---
@@ -243,7 +271,7 @@ class EnrichmentAgent:
         # --- NEW FIX: Clean and normalize the structured output ---
         if structured_output:
             logger.info(f"Gemini structured parsing for '{podcast_name}' successful. Cleaning data...")
-            
+
             # Helper function to convert handle to full URL
             def handle_to_url(handle: Optional[str], platform_base_url: str) -> Optional[str]:
                 if not handle or not isinstance(handle, str) or 'http' in handle:
@@ -251,12 +279,138 @@ class EnrichmentAgent:
                 handle = handle.lstrip('@')
                 return f"{platform_base_url}{handle}"
 
-            # Clean the specific fields by re-assigning them
-            if structured_output.host_twitter_url:
-                structured_output.host_twitter_url = handle_to_url(str(structured_output.host_twitter_url), "https://twitter.com/")
-            
-            if structured_output.podcast_twitter_url:
-                structured_output.podcast_twitter_url = handle_to_url(str(structured_output.podcast_twitter_url), "https://twitter.com/")
+            # Helper function to extract username from URL
+            def extract_username_from_url(url: Optional[str]) -> Optional[str]:
+                if not url or not isinstance(url, str):
+                    return None
+                url_lower = url.lower()
+                # Twitter/X
+                if 'twitter.com/' in url_lower or 'x.com/' in url_lower:
+                    match = re.search(r'(?:twitter\.com|x\.com)/([^/?]+)', url_lower)
+                    return match.group(1) if match else None
+                # Instagram
+                elif 'instagram.com/' in url_lower:
+                    match = re.search(r'instagram\.com/([^/?]+)', url_lower)
+                    return match.group(1) if match else None
+                # LinkedIn
+                elif 'linkedin.com/' in url_lower:
+                    match = re.search(r'linkedin\.com/(?:company|in)/([^/?]+)', url_lower)
+                    return match.group(1) if match else None
+                # Facebook
+                elif 'facebook.com/' in url_lower:
+                    match = re.search(r'facebook\.com/([^/?]+)', url_lower)
+                    return match.group(1) if match else None
+                # YouTube
+                elif 'youtube.com/' in url_lower:
+                    match = re.search(r'youtube\.com/(?:@|c/|channel/|user/)?([^/?]+)', url_lower)
+                    return match.group(1) if match else None
+                # TikTok
+                elif 'tiktok.com/' in url_lower:
+                    match = re.search(r'tiktok\.com/@([^/?]+)', url_lower)
+                    return match.group(1) if match else None
+                return None
+
+            # Helper function to check if username matches podcast name or host names using fuzzy matching
+            def is_username_valid_for_podcast(username: Optional[str], podcast_name: str, host_names: Optional[List[str]] = None) -> bool:
+                if not username or not podcast_name:
+                    return False
+
+                # Normalize both strings: lowercase, remove spaces, special chars
+                def normalize(s: str) -> str:
+                    s = s.lower()
+                    # Remove common words that don't help matching
+                    s = re.sub(r'\b(podcast|the|show|official|pod|with)\b', '', s)
+                    # Remove special characters but keep alphanumeric
+                    s = re.sub(r'[^a-z0-9]', '', s)
+                    return s.strip()
+
+                norm_username = normalize(username)
+                norm_podcast = normalize(podcast_name)
+
+                # Known contaminated patterns - ALWAYS reject (enhanced with regex patterns)
+                contaminated_patterns = [
+                    'upodcasters', 'unknownpod', 'locationsunknown',
+                    'unseenunknown', 'podintotheunknown', 'theunknownpodcast',
+                    'theunknownpod', 'football_unknown_podcast'
+                ]
+                if norm_username in contaminated_patterns:
+                    logger.warning(f"Rejecting contaminated username '{username}' for podcast '{podcast_name}'")
+                    return False
+
+                # Enhanced "unknown" pattern detection using regex
+                # Reject if username contains "unknown" + "pod" or "podcast" patterns
+                if re.search(r'unknown.{0,5}pod', norm_username) or re.search(r'pod.{0,5}unknown', norm_username):
+                    # Unless the podcast name itself contains "unknown"
+                    if 'unknown' not in norm_podcast:
+                        logger.warning(f"Rejecting username '{username}' with 'unknown+pod' pattern for podcast '{podcast_name}'")
+                        return False
+
+                # Check if username is contained in podcast name or vice versa
+                if norm_username in norm_podcast or norm_podcast in norm_username:
+                    return True
+
+                # NEW: Check against host names (allows @AndyFrisella for "REAL AF with Andy Frisella")
+                if host_names:
+                    for host_name in host_names:
+                        if not host_name:
+                            continue
+                        norm_host = normalize(host_name)
+                        # Check exact substring match
+                        if norm_username in norm_host or norm_host in norm_username:
+                            logger.debug(f"Username '{username}' matches host name '{host_name}' for podcast '{podcast_name}'")
+                            return True
+                        # Check if username contains significant part of host name (e.g., "frisella" from "Andy Frisella")
+                        host_parts = norm_host.split()
+                        for part in host_parts:
+                            if len(part) >= 4 and part in norm_username:
+                                logger.debug(f"Username '{username}' contains host name part '{part}' from '{host_name}'")
+                                return True
+
+                # Check for partial matches (at least 60% of username should match podcast name)
+                # Use simple character overlap check
+                if len(norm_username) >= 4 and len(norm_podcast) >= 4:
+                    # Count common characters
+                    common_chars = sum(1 for c in norm_username if c in norm_podcast)
+                    overlap_ratio = common_chars / len(norm_username)
+                    if overlap_ratio >= 0.6:
+                        return True
+
+                logger.warning(f"Username '{username}' does not match podcast '{podcast_name}' or host names - rejecting URL")
+                return False
+
+            # Validate and clean social media URLs
+            # Note: Facebook and YouTube validation added to prevent contamination
+            social_url_fields = [
+                ('podcast_twitter_url', 'Twitter'),
+                ('podcast_instagram_url', 'Instagram'),
+                ('podcast_linkedin_url', 'LinkedIn'),
+                ('podcast_facebook_url', 'Facebook'),  # Now validated
+                ('podcast_youtube_url', 'YouTube'),    # Now validated
+                ('podcast_tiktok_url', 'TikTok'),
+                ('host_twitter_url', 'Host Twitter'),
+            ]
+
+            # Get host_names from structured_output for validation
+            host_names_for_validation = structured_output.host_names if structured_output else None
+
+            for field_name, platform_name in social_url_fields:
+                field_value = getattr(structured_output, field_name, None)
+
+                if field_value:
+                    # Convert handle to URL if needed
+                    if field_name in ['host_twitter_url', 'podcast_twitter_url']:
+                        field_value = handle_to_url(str(field_value), "https://twitter.com/")
+                        setattr(structured_output, field_name, field_value)
+
+                    # Extract username and validate
+                    username = extract_username_from_url(field_value)
+                    if username:
+                        # Pass host_names to allow validation against host names
+                        if not is_username_valid_for_podcast(username, podcast_name, host_names_for_validation):
+                            logger.info(f"Rejecting {platform_name} URL for '{podcast_name}': {field_value}")
+                            setattr(structured_output, field_name, None)
+                        else:
+                            logger.debug(f"Accepted {platform_name} URL for '{podcast_name}': {field_value}")
 
         else:
             logger.warning(f"Gemini structured parsing did not return data for '{podcast_name}'.")

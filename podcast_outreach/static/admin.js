@@ -1705,17 +1705,40 @@ async function handleUploadQuestionnaire() {
 
         if (response.success) {
             const resultDiv = document.getElementById('questionnaireUploadResult');
+            const mediaKitUrl = response.media_kit_slug ? `${BACKEND_URL}/media-kit/${response.media_kit_slug}` : null;
+
             resultDiv.innerHTML = `
                 <div class="alert alert-success">
                     <h4>✅ Questionnaire Uploaded Successfully!</h4>
                     <p><strong>Campaign ID:</strong> ${response.campaign_id}</p>
                     <p><strong>Questionnaire Saved:</strong> ${response.questionnaire_saved ? 'Yes' : 'No'}</p>
+                    ${response.workflow_completed ? `
+                        <p><strong>Complete Workflow:</strong> ✅ Executed (keywords, bio, angles, embeddings)</p>
+                    ` : ''}
+                    ${response.keywords_generated ? `
+                        <p><strong>Keywords Generated:</strong> ${response.keywords_generated}</p>
+                    ` : ''}
+                    ${response.bio_generated ? `
+                        <p><strong>Bio Generated:</strong> ✅ Yes (Full, Summary, Short)</p>
+                    ` : ''}
+                    ${response.angles_generated ? `
+                        <p><strong>Angles Generated:</strong> ✅ Yes (10-12 angles)</p>
+                    ` : ''}
+                    ${response.ideal_podcast_description_generated ? `
+                        <p><strong>Ideal Podcast Description:</strong> ✅ Generated</p>
+                    ` : ''}
+                    ${response.embedding_generated ? `
+                        <p><strong>Campaign Embedding:</strong> ✅ Generated</p>
+                    ` : ''}
                     <p><strong>Media Kit Generated:</strong> ${response.media_kit_generated ? 'Yes' : 'No'}</p>
-                    ${response.media_kit_slug ? `
-                        <p><strong>Media Kit URL:</strong> <a href="/media-kit/${response.media_kit_slug}" target="_blank">/media-kit/${response.media_kit_slug}</a></p>
+                    ${mediaKitUrl ? `
+                        <p><strong>Media Kit URL:</strong> <a href="${mediaKitUrl}" target="_blank" style="color: #007bff; text-decoration: underline;">${mediaKitUrl}</a></p>
                     ` : ''}
                     ${response.media_kit_generated ? `
-                        <p><em>✨ Bio, angles, and keywords have been automatically generated from the questionnaire.</em></p>
+                        <p style="margin-top: 1rem; padding: 0.75rem; background-color: #d4edda; border-radius: 4px; border-left: 4px solid #28a745;">
+                            <strong>✨ Complete automated workflow executed!</strong><br>
+                            <em>Bio, angles, keywords, ideal podcast description, and embeddings have been generated.</em>
+                        </p>
                     ` : ''}
                 </div>
             `;

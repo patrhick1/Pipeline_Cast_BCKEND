@@ -101,6 +101,60 @@ async def update_pitch_generation_in_db(pitch_gen_id: int, update_data: Dict[str
             logger.exception(f"Error updating pitch generation {pitch_gen_id}: {e}")
             raise
 
+async def bulk_approve_pitch_generations(
+    pitch_gen_ids: List[int],
+    reviewer_id: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Bulk approve multiple pitch generations at once.
+
+    Args:
+        pitch_gen_ids: List of pitch generation IDs to approve
+        reviewer_id: Optional reviewer identifier
+
+    Returns:
+        Dictionary with successful/failed results and details
+    """
+    results = {
+        "successful": [],
+        "failed": [],
+        "total": len(pitch_gen_ids),
+        "details": {}
+    }
+
+    for pitch_gen_id in pitch_gen_ids:
+        try:
+            approved = await approve_pitch_generation(pitch_gen_id, reviewer_id)
+            if approved:
+                results["successful"].append(pitch_gen_id)
+                results["details"][pitch_gen_id] = {
+                    "status": "success",
+                    "message": f"Pitch generation {pitch_gen_id} approved successfully"
+                }
+                logger.info(f"Bulk approval: pitch_gen_id {pitch_gen_id} approved")
+            else:
+                results["failed"].append(pitch_gen_id)
+                results["details"][pitch_gen_id] = {
+                    "status": "error",
+                    "message": f"Pitch generation {pitch_gen_id} not found"
+                }
+                logger.warning(f"Bulk approval: pitch_gen_id {pitch_gen_id} not found")
+        except Exception as e:
+            results["failed"].append(pitch_gen_id)
+            results["details"][pitch_gen_id] = {
+                "status": "error",
+                "message": str(e)
+            }
+            logger.error(f"Bulk approval: Error approving pitch_gen_id {pitch_gen_id}: {e}")
+
+    logger.info(
+        f"Bulk approval completed: {len(results['successful'])} successful, "
+        f"{len(results['failed'])} failed out of {results['total']} total"
+    )
+
+    return results
+
+
 async def approve_pitch_generation(pitch_gen_id: int, reviewer_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """
     Approves a pitch generation, setting it as send-ready and updating its status.
@@ -242,7 +296,8 @@ async def get_pitch_generation_by_match_and_sequence(match_id: int, sequence_num
 async def get_pitch_generations_by_campaign_and_type(
     campaign_id: uuid.UUID,
     pitch_type: str,
-    exclude_manual: bool = True
+    exclude_manual: bool = True,
+    only_without_children: bool = False
 ) -> List[Dict[str, Any]]:
     """
     Get all pitch generations for a campaign filtered by pitch type.
@@ -251,25 +306,61 @@ async def get_pitch_generations_by_campaign_and_type(
         campaign_id: The campaign UUID
         pitch_type: The pitch type to filter by (e.g., 'initial', 'follow_up_1')
         exclude_manual: If True, exclude manually created pitches (only AI-generated)
+        only_without_children: If True, only return pitches that:
+                               - Have no follow-ups yet (no other pitch_generations have them as parent_pitch_gen_id)
+                               - Have NOT been sent yet (pitch_state != 'sent')
+                               This is useful for bulk follow-up generation to avoid processing already-sent pitches
 
     Returns:
         List of pitch generation records ordered by match_id and sequence_number
     """
-    if exclude_manual:
-        query = """
-        SELECT * FROM pitch_generations
-        WHERE campaign_id = $1
-          AND pitch_type = $2
-          AND (ai_model_used IS NOT NULL AND ai_model_used != 'manual')
-        ORDER BY match_id, sequence_number ASC;
-        """
+    if only_without_children:
+        # Optimized query that excludes pitches which already have follow-ups
+        # Also excludes pitches that have already been sent (pitch_state = 'sent')
+        if exclude_manual:
+            query = """
+            SELECT pg.* FROM pitch_generations pg
+            LEFT JOIN pitch_generations children
+                ON pg.pitch_gen_id = children.parent_pitch_gen_id
+            LEFT JOIN pitches p
+                ON pg.pitch_gen_id = p.pitch_gen_id
+            WHERE pg.campaign_id = $1
+              AND pg.pitch_type = $2
+              AND (pg.ai_model_used IS NOT NULL AND pg.ai_model_used != 'manual')
+              AND children.pitch_gen_id IS NULL
+              AND (p.pitch_state IS NULL OR p.pitch_state != 'sent')
+            ORDER BY pg.match_id, pg.sequence_number ASC;
+            """
+        else:
+            query = """
+            SELECT pg.* FROM pitch_generations pg
+            LEFT JOIN pitch_generations children
+                ON pg.pitch_gen_id = children.parent_pitch_gen_id
+            LEFT JOIN pitches p
+                ON pg.pitch_gen_id = p.pitch_gen_id
+            WHERE pg.campaign_id = $1
+              AND pg.pitch_type = $2
+              AND children.pitch_gen_id IS NULL
+              AND (p.pitch_state IS NULL OR p.pitch_state != 'sent')
+            ORDER BY pg.match_id, pg.sequence_number ASC;
+            """
     else:
-        query = """
-        SELECT * FROM pitch_generations
-        WHERE campaign_id = $1
-          AND pitch_type = $2
-        ORDER BY match_id, sequence_number ASC;
-        """
+        # Original query - fetch all pitches of the specified type
+        if exclude_manual:
+            query = """
+            SELECT * FROM pitch_generations
+            WHERE campaign_id = $1
+              AND pitch_type = $2
+              AND (ai_model_used IS NOT NULL AND ai_model_used != 'manual')
+            ORDER BY match_id, sequence_number ASC;
+            """
+        else:
+            query = """
+            SELECT * FROM pitch_generations
+            WHERE campaign_id = $1
+              AND pitch_type = $2
+            ORDER BY match_id, sequence_number ASC;
+            """
 
     pool = await get_db_pool()
     async with pool.acquire() as conn:

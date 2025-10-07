@@ -68,14 +68,35 @@ class DataMergerService:
         # Filter out specific URLs that the LLM is hallucinating/cross-contaminating
         # These are legitimate URLs but are being incorrectly assigned to wrong podcasts
         problematic_urls = [
+            # Original cross-contamination patterns
             'twitter.com/masterofnonepod',
             'linkedin.com/company/none-of-your-business-podcast',
             'youtube.com/@noonecanknowaboutthispodca',
+            # Generic/placeholder patterns
             'example.com',
             'placeholder',
             'generic',
             'sample',
-            'test'
+            'test',
+            # Known "Unknown" podcast contamination patterns (172+ podcasts affected)
+            'twitter.com/upodcasters',
+            'twitter.com/unknownpod',
+            'instagram.com/the.unknown.podcast',
+            'instagram.com/theunknownpodcast',
+            'linktr.ee/locationsunknown',
+            'locationsunknown',
+            'linkedin.com/company/unseen-unknown-podcast',
+            'linkedin.com/company/podintotheunknown',
+            'unseenunknown',
+            # New contaminated patterns discovered (Oct 2025)
+            'facebook.com/theunknownpod',
+            'm.facebook.com/theunknownpod',
+            'tiktok.com/@football_unknown_podcast',
+            'tiktok.com/@theunknownpodcast',
+            # Specific contaminated Instagram reels/posts
+            'instagram.com/reel/',
+            # Linktr.ee links (often generic aggregators)
+            'linktr.ee/',
         ]
         
         url_lower = url.lower()

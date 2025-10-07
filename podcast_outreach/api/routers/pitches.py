@@ -17,7 +17,8 @@ from ..schemas.pitch_schemas import (
     EmailTemplateInfo,
     TemplatePreviewRequest,
     TemplatePreviewResponse,
-    BatchSendRequest
+    BatchSendRequest,
+    BulkPitchApprovalRequest
 )
 
 # Import services
@@ -632,13 +633,101 @@ async def approve_pitch_generation_api(
         )
         if not approved_pitch_gen:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Pitch generation with ID {pitch_gen_id} not found or could not be approved.")
-        
+
         return PitchGenerationInDB(**approved_pitch_gen)
     except HTTPException:
         raise
     except Exception as e:
         logger.exception(f"Error approving pitch generation {pitch_gen_id}: {e}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"An unexpected error occurred during pitch approval: {str(e)}")
+
+@router.post("/generations/bulk-approve", status_code=status.HTTP_200_OK, summary="Bulk Approve Multiple Pitch Generations")
+async def bulk_approve_pitch_generations_api(
+    request: BulkPitchApprovalRequest,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Bulk approve multiple AI-generated pitches (initial and follow-ups) at once.
+
+    This endpoint allows approving entire pitch sequences or multiple pitches from
+    different campaigns in a single request. Each pitch is marked as send-ready
+    and its associated review task is completed.
+
+    Access:
+    - Clients can approve pitches from their own campaigns
+    - Admin/staff can approve any pitches
+
+    Example request body:
+    {
+        "pitch_gen_ids": [435, 434, 433, 432, 245, 244, 243],
+        "notes": "Approved batch of initial and follow-up pitches"
+    }
+
+    Returns:
+    - Summary of successful and failed approvals
+    - Detailed results for each pitch_gen_id
+    """
+    try:
+        # Validate that at least one pitch_gen_id is provided
+        if not request.pitch_gen_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No pitch generation IDs provided"
+            )
+
+        # For client users, verify ownership of all pitches first
+        if user.get("role") == "client":
+            person_id = user.get("person_id")
+            for pitch_gen_id in request.pitch_gen_ids:
+                pitch_gen = await pitch_gen_queries.get_pitch_generation_by_id(pitch_gen_id)
+                if not pitch_gen:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=f"Pitch generation {pitch_gen_id} not found"
+                    )
+
+                # Get campaign and verify ownership
+                campaign = await campaign_queries.get_campaign_by_id(pitch_gen.get("campaign_id"))
+                if not campaign or campaign.get("person_id") != person_id:
+                    logger.warning(
+                        f"Client {user.get('username')} attempted to bulk approve pitch_gen_id "
+                        f"{pitch_gen_id} for campaign they don't own"
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail=f"You don't have permission to approve pitch generation {pitch_gen_id}"
+                    )
+
+        # Process bulk approval
+        results = await pitch_gen_queries.bulk_approve_pitch_generations(
+            pitch_gen_ids=request.pitch_gen_ids,
+            reviewer_id=user.get("username")
+        )
+
+        # Log the operation
+        logger.info(
+            f"User {user.get('username')} bulk approved {len(request.pitch_gen_ids)} pitch generations: "
+            f"{len(results['successful'])} successful, {len(results['failed'])} failed"
+        )
+
+        return {
+            "message": f"Bulk approval completed",
+            "total": results["total"],
+            "successful_count": len(results["successful"]),
+            "failed_count": len(results["failed"]),
+            "successful_ids": results["successful"],
+            "failed_ids": results["failed"],
+            "details": results["details"]
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error in bulk pitch approval: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"An unexpected error occurred during bulk approval: {str(e)}"
+        )
 
 @router.post("/{pitch_id}/send", status_code=status.HTTP_202_ACCEPTED, summary="Send Pitch via Nylas")
 async def send_pitch_api(
@@ -1380,11 +1469,13 @@ async def generate_followups_bulk_for_campaign(
                 detail=f"Invalid pitch_type_filter: {pitch_type_filter}. Must be one of: initial, follow_up_1, follow_up_2, follow_up_3"
             )
 
-        # Get all AI-generated pitches of the specified type directly from pitch_generations table
+        # Get all AI-generated pitches of the specified type that don't have follow-ups yet
+        # Using only_without_children=True to pre-filter and avoid unnecessary processing
         pitches_of_type = await pitch_gen_queries.get_pitch_generations_by_campaign_and_type(
             campaign_id=campaign_id,
             pitch_type=pitch_type_filter,
-            exclude_manual=True  # Only AI-generated pitches
+            exclude_manual=True,  # Only AI-generated pitches
+            only_without_children=True  # Only pitches without follow-ups (optimized query)
         )
 
         if not pitches_of_type:
@@ -1411,20 +1502,10 @@ async def generate_followups_bulk_for_campaign(
 
             try:
                 # Get the parent pitch (should be only one of the specified type per match)
-                parent_pitch = match_pitches[0]  # Already filtered by pitch_type
+                parent_pitch = match_pitches[0]  # Already filtered by pitch_type and no children
 
-                # Check if the follow-up already exists for this match
-                existing_followup = await pitch_gen_queries.get_pitch_generation_by_match_and_type(
-                    match_id=match_id,
-                    pitch_type=next_pitch_type
-                )
-
-                if existing_followup:
-                    results["skipped"].append({
-                        "match_id": match_id,
-                        "reason": f"{next_pitch_type} already exists"
-                    })
-                    continue
+                # No need to check for existing follow-up - query already filtered those out
+                # via only_without_children=True parameter
 
                 # Determine the appropriate template based on user role and pitch type
                 selected_template_id = get_followup_template_id(

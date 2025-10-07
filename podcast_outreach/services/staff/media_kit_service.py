@@ -12,6 +12,7 @@ from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.database.queries import people as people_queries
 from podcast_outreach.services.campaigns.content_processor import ClientContentProcessor
 from podcast_outreach.services.media_kits.generator import MediaKitService as MediaKitGenerator
+from podcast_outreach.services.campaigns.questionnaire_processor import QuestionnaireProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -172,64 +173,117 @@ class MediaKitOperationsService:
         generate_media_kit: bool = True
     ) -> Tuple[bool, Dict[str, Any]]:
         """
-        Upload questionnaire data for a campaign and optionally generate media kit.
+        Upload questionnaire data for a campaign and trigger the complete automated workflow.
+
+        This method replicates the exact workflow that happens when users submit questionnaires:
+        1. Process questionnaire (keywords, mock interview)
+        2. Generate bio & angles (via AnglesProcessorPG)
+        3. Generate ideal podcast description
+        4. Process content & generate embeddings
+        5. Generate media kit
 
         Args:
             campaign_id: Campaign UUID
             questionnaire_data: Questionnaire JSON data
-            generate_media_kit: Whether to automatically generate media kit after upload
+            generate_media_kit: Whether to automatically generate media kit after upload (recommended)
 
         Returns:
             Tuple of (success: bool, result: dict with details or error)
         """
         try:
-            logger.info(f"Uploading questionnaire for campaign: {campaign_id}")
+            logger.info(f"="*60)
+            logger.info(f"Starting complete questionnaire processing workflow for campaign: {campaign_id}")
+            logger.info(f"="*60)
 
             # Verify campaign exists
             campaign = await campaign_queries.get_campaign_by_id(campaign_id)
             if not campaign:
                 return False, {"error": f"Campaign {campaign_id} not found"}
 
-            # Update campaign with questionnaire data
-            update_data = {
-                "questionnaire_responses": questionnaire_data
-            }
+            # ============================================================
+            # STEP 1: Process Questionnaire
+            # This triggers the complete automated workflow:
+            # - Generates keywords from questionnaire (20 keywords via LLM)
+            # - Generates mock interview transcript
+            # - Automatically triggers AnglesProcessorPG for bio/angles generation
+            # - Which triggers ClientContentProcessor for embeddings
+            # - Which triggers MediaKitService for media kit generation
+            # ============================================================
+            logger.info(f"STEP 1: Processing questionnaire with QuestionnaireProcessor...")
+            processor = QuestionnaireProcessor()
 
-            updated_campaign = await campaign_queries.update_campaign(
-                campaign_id,
-                update_data
+            processing_result = await processor.process_campaign_questionnaire_submission(
+                campaign_id=campaign_id,
+                questionnaire_data=questionnaire_data
             )
 
+            if not processing_result.get('success'):
+                error_msg = processing_result.get('error', 'Unknown error during questionnaire processing')
+                logger.error(f"Questionnaire processing failed: {error_msg}")
+                return False, {"error": error_msg}
+
+            logger.info(f"✅ STEP 1 Complete: Questionnaire processed successfully")
+            logger.info(f"   - Keywords generated: {processing_result.get('keywords_count', 0)}")
+            logger.info(f"   - Status: {processing_result.get('status', 'unknown')}")
+
+            # ============================================================
+            # STEP 2-5: Automatic Workflow (handled by QuestionnaireProcessor)
+            # - Bio & Angles generation (AnglesProcessorPG)
+            # - Ideal podcast description generation
+            # - Content processing & embeddings (ClientContentProcessor)
+            # - Media kit generation (MediaKitService)
+            # ============================================================
+            logger.info(f"STEP 2-5: Automated workflow triggered (bio, angles, embeddings, media kit)...")
+            logger.info(f"   This happens automatically via the questionnaire processor pipeline")
+
+            # Fetch updated campaign to verify what was generated
+            updated_campaign = await campaign_queries.get_campaign_by_id(campaign_id)
+
             if not updated_campaign:
-                return False, {"error": "Failed to save questionnaire data"}
+                logger.warning(f"Could not fetch updated campaign {campaign_id} after processing")
+            else:
+                logger.info(f"✅ Verifying generated artifacts:")
+                logger.info(f"   - Questionnaire responses: {'✓' if updated_campaign.get('questionnaire_responses') else '✗'}")
+                logger.info(f"   - Questionnaire keywords: {len(updated_campaign.get('questionnaire_keywords', []))} keywords")
+                logger.info(f"   - Mock interview: {'✓' if updated_campaign.get('mock_interview_transcript') else '✗'}")
+                logger.info(f"   - Campaign bio: {'✓' if updated_campaign.get('campaign_bio') else '✗'}")
+                logger.info(f"   - Campaign angles: {'✓' if updated_campaign.get('campaign_angles') else '✗'}")
+                logger.info(f"   - GDoc keywords: {len(updated_campaign.get('gdoc_keywords', []))} keywords")
+                logger.info(f"   - Final keywords: {len(updated_campaign.get('campaign_keywords', []))} keywords")
+                logger.info(f"   - Ideal podcast description: {'✓' if updated_campaign.get('ideal_podcast_description') else '✗'}")
+                logger.info(f"   - Embedding: {'✓' if updated_campaign.get('embedding') else '✗'}")
 
-            logger.info(f"Questionnaire saved for campaign {campaign_id}")
+            # Check if media kit was created
+            media_kit_service = MediaKitGenerator()
+            media_kit = await media_kit_service.get_media_kit_by_campaign_id(campaign_id)
 
+            # Build comprehensive result
             result = {
                 "questionnaire_saved": True,
-                "campaign_id": str(campaign_id)
+                "campaign_id": str(campaign_id),
+                "workflow_completed": True,
+                "keywords_generated": processing_result.get('keywords_count', 0),
+                "bio_generated": bool(updated_campaign.get('campaign_bio')) if updated_campaign else False,
+                "angles_generated": bool(updated_campaign.get('campaign_angles')) if updated_campaign else False,
+                "ideal_podcast_description_generated": bool(updated_campaign.get('ideal_podcast_description')) if updated_campaign else False,
+                "embedding_generated": bool(updated_campaign.get('embedding')) if updated_campaign else False,
+                "media_kit_generated": bool(media_kit),
+                "media_kit_slug": media_kit.get('slug') if media_kit else None,
+                "media_kit_id": str(media_kit.get('media_kit_id')) if media_kit else None
             }
 
-            # Generate media kit if requested
-            if generate_media_kit:
-                logger.info("Generating media kit after questionnaire upload...")
-                success, media_kit_result = await MediaKitOperationsService.generate_media_kit(
-                    campaign_id,
-                    use_llm_keyword_refinement=True,
-                    force_regenerate=True  # Force regeneration after new questionnaire
-                )
-
-                result["media_kit_generated"] = success
-                if success:
-                    result["media_kit_slug"] = media_kit_result.get('media_kit_slug')
-                    result["media_kit_id"] = media_kit_result.get('media_kit_id')
-                else:
-                    result["media_kit_error"] = media_kit_result.get('error', 'Unknown error')
+            logger.info(f"="*60)
+            logger.info(f"✅ Complete workflow finished for campaign {campaign_id}")
+            logger.info(f"="*60)
+            logger.info(f"Final Results:")
+            for key, value in result.items():
+                if key not in ['campaign_id']:
+                    logger.info(f"   - {key}: {value}")
 
             return True, result
 
         except Exception as e:
-            logger.error(f"Error uploading questionnaire: {e}", exc_info=True)
+            logger.error(f"Error in complete questionnaire processing workflow: {e}", exc_info=True)
             return False, {"error": str(e)}
 
     @staticmethod

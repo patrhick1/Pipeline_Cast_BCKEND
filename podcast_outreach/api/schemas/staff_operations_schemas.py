@@ -94,13 +94,20 @@ class QuestionnaireUploadRequest(BaseModel):
         }
 
 class QuestionnaireUploadResponse(BaseModel):
-    """Response schema for questionnaire upload"""
+    """Response schema for questionnaire upload - includes complete workflow results"""
     success: bool = Field(..., description="Whether the operation succeeded")
     message: str = Field(..., description="Success or error message")
     campaign_id: Optional[str] = Field(None, description="Campaign ID")
     questionnaire_saved: bool = Field(False, description="Whether questionnaire was saved")
+    workflow_completed: Optional[bool] = Field(None, description="Whether the complete automated workflow finished")
+    keywords_generated: Optional[int] = Field(None, description="Number of keywords generated from questionnaire")
+    bio_generated: Optional[bool] = Field(None, description="Whether bio was generated")
+    angles_generated: Optional[bool] = Field(None, description="Whether angles were generated")
+    ideal_podcast_description_generated: Optional[bool] = Field(None, description="Whether ideal podcast description was generated")
+    embedding_generated: Optional[bool] = Field(None, description="Whether campaign embedding was generated")
     media_kit_generated: bool = Field(False, description="Whether media kit was generated")
     media_kit_slug: Optional[str] = Field(None, description="Media kit URL slug if generated")
+    media_kit_id: Optional[str] = Field(None, description="Media kit ID if generated")
 
 class CampaignListItem(BaseModel):
     """Schema for campaign list items"""

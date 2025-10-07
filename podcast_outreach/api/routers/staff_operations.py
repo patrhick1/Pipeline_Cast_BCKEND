@@ -179,11 +179,18 @@ async def upload_questionnaire(request: QuestionnaireUploadRequest):
 
         response = QuestionnaireUploadResponse(
             success=True,
-            message="Questionnaire uploaded successfully",
+            message="Questionnaire uploaded and complete workflow executed successfully",
             campaign_id=request.campaign_id,
             questionnaire_saved=result.get('questionnaire_saved', False),
+            workflow_completed=result.get('workflow_completed', False),
+            keywords_generated=result.get('keywords_generated'),
+            bio_generated=result.get('bio_generated'),
+            angles_generated=result.get('angles_generated'),
+            ideal_podcast_description_generated=result.get('ideal_podcast_description_generated'),
+            embedding_generated=result.get('embedding_generated'),
             media_kit_generated=result.get('media_kit_generated', False),
-            media_kit_slug=result.get('media_kit_slug')
+            media_kit_slug=result.get('media_kit_slug'),
+            media_kit_id=result.get('media_kit_id')
         )
 
         logger.info(f"Successfully uploaded questionnaire for campaign {request.campaign_id}")

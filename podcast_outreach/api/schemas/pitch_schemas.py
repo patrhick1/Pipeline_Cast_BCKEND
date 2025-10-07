@@ -141,3 +141,8 @@ class PitchGenerationContentUpdate(BaseModel):
 class BatchSendRequest(BaseModel):
     """Request model for batch sending pitches"""
     pitch_gen_ids: List[int] = Field(..., description="List of pitch generation IDs to send", min_items=1)
+
+class BulkPitchApprovalRequest(BaseModel):
+    """Request model for bulk approving pitch generations"""
+    pitch_gen_ids: List[int] = Field(..., description="List of pitch generation IDs to approve", min_items=1)
+    notes: Optional[str] = Field(None, description="Optional approval notes")
