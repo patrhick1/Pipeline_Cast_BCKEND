@@ -37,16 +37,52 @@ callback_router = APIRouter(
 async def get_media(
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
-    search: Optional[str] = Query(None)
+    search: Optional[str] = Query(None),
+    sort_by: str = Query("priority", regex="^(priority|quality_score|created_at|host_names_confidence|total_reach)$"),
+    sort_order: str = Query("asc", regex="^(asc|desc)$"),
+    filter_priority: Optional[str] = Query(None, regex="^(problem|low_confidence|good|all)$"),
+    min_quality_score: Optional[float] = Query(None, ge=0),
+    has_contact_email: Optional[bool] = Query(None),
+    min_confidence: Optional[float] = Query(None, ge=0, le=1),
+    max_enrichment_attempts: Optional[int] = Query(None, ge=0, le=2)
 ):
-    """Get media with pagination and search."""
+    """
+    Get media with intelligent prioritization, advanced filtering, and search.
+
+    Priority tiers (when sort_by='priority'):
+    - Problem media: 2 enrichment attempts, confidence < 0.8 (needs manual review)
+    - Low confidence: < 2 attempts, confidence < 0.8 (can be re-enriched)
+    - Good media: confidence >= 0.8 (ready for vetting)
+
+    Query Parameters:
+    - skip: Pagination offset
+    - limit: Max results to return (1-1000)
+    - search: Search term (ID, name, title, host names, email, website, description)
+    - sort_by: Sort field (priority, quality_score, created_at, host_names_confidence, total_reach)
+    - sort_order: Sort direction (asc, desc)
+    - filter_priority: Filter by priority tier (problem, low_confidence, good, all)
+    - min_quality_score: Minimum quality score filter
+    - has_contact_email: Filter by contact email presence (true/false)
+    - min_confidence: Minimum host_names_confidence filter (0-1)
+    - max_enrichment_attempts: Maximum enrichment attempts filter (0-2)
+    """
     try:
         if search:
-            # Use search query if provided
+            # Use search query if provided (search ignores advanced filters for now)
             media_list = await media_queries.search_media_by_name(search, skip=skip, limit=limit)
         else:
-            # Get all media with pagination
-            media_list = await media_queries.get_all_media_from_db(skip=skip, limit=limit)
+            # Use prioritized query with advanced filtering
+            media_list = await media_queries.get_all_media_from_db_prioritized(
+                skip=skip,
+                limit=limit,
+                sort_by=sort_by,
+                sort_order=sort_order,
+                filter_priority=filter_priority,
+                min_quality_score=min_quality_score,
+                has_contact_email=has_contact_email,
+                min_confidence=min_confidence,
+                max_enrichment_attempts=max_enrichment_attempts
+            )
 
         return media_list
     except Exception as e:

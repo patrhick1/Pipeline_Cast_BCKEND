@@ -75,17 +75,161 @@ async def get_all_media_from_db(skip: int = 0, limit: int = 100) -> List[Dict[st
             logger.exception(f"Error fetching all media: {e}")
             raise
 
-async def search_media_by_name(search_term: str, skip: int = 0, limit: int = 100) -> List[Dict[str, Any]]:
+async def get_all_media_from_db_prioritized(
+    skip: int = 0,
+    limit: int = 100,
+    sort_by: str = "priority",
+    sort_order: str = "asc",
+    filter_priority: Optional[str] = None,
+    min_quality_score: Optional[float] = None,
+    has_contact_email: Optional[bool] = None,
+    min_confidence: Optional[float] = None,
+    max_enrichment_attempts: Optional[int] = None
+) -> List[Dict[str, Any]]:
     """
-    Search media by name or ID using case-insensitive partial matching.
-    Prioritizes exact ID matches first.
+    Get media with intelligent prioritization for admin review.
+
+    Prioritization tiers:
+    1. Problem media (2 attempts, confidence < 0.8) - NEEDS MANUAL REVIEW
+    2. Low confidence (< 2 attempts, confidence < 0.8) - Can be re-enriched
+    3. Good media (confidence >= 0.8) - Ready for vetting
+
+    Args:
+        skip: Number of records to skip (pagination)
+        limit: Max records to return
+        sort_by: Field to sort by (priority, quality_score, created_at, host_names_confidence, total_reach)
+        sort_order: Sort direction (asc, desc)
+        filter_priority: Filter by priority tier (problem, low_confidence, good, all)
+        min_quality_score: Minimum quality score filter
+        has_contact_email: Filter by contact email presence
+        min_confidence: Minimum host_names_confidence filter
+        max_enrichment_attempts: Maximum enrichment attempts filter
+
+    Returns:
+        List of media dictionaries with priority_tier field added
     """
     pool = await get_db_pool()
-    
+
+    # Build WHERE clauses
+    where_clauses = []
+    params = []
+    param_count = 1
+
+    # Priority filter
+    if filter_priority == "problem":
+        where_clauses.append(
+            f"(host_enrichment_attempts >= 2 AND (host_names_confidence < 0.8 OR host_names_confidence IS NULL))"
+        )
+    elif filter_priority == "low_confidence":
+        where_clauses.append(
+            f"(host_enrichment_attempts < 2 AND (host_names_confidence < 0.8 OR host_names_confidence IS NULL))"
+        )
+    elif filter_priority == "good":
+        where_clauses.append(f"(host_names_confidence >= 0.8)")
+
+    # Quality score filter
+    if min_quality_score is not None:
+        where_clauses.append(f"quality_score >= ${param_count}")
+        params.append(min_quality_score)
+        param_count += 1
+
+    # Contact email filter
+    if has_contact_email is not None:
+        if has_contact_email:
+            where_clauses.append("contact_email IS NOT NULL AND contact_email != ''")
+        else:
+            where_clauses.append("(contact_email IS NULL OR contact_email = '')")
+
+    # Confidence filter
+    if min_confidence is not None:
+        where_clauses.append(f"host_names_confidence >= ${param_count}")
+        params.append(min_confidence)
+        param_count += 1
+
+    # Enrichment attempts filter
+    if max_enrichment_attempts is not None:
+        where_clauses.append(f"COALESCE(host_enrichment_attempts, 0) <= ${param_count}")
+        params.append(max_enrichment_attempts)
+        param_count += 1
+
+    # Build WHERE clause
+    where_sql = ""
+    if where_clauses:
+        where_sql = "WHERE " + " AND ".join(where_clauses)
+
+    # Build ORDER BY clause
+    order_by_sql = ""
+    if sort_by == "priority":
+        # Default priority-based sorting
+        order_by_sql = """
+        ORDER BY
+            CASE
+                WHEN host_enrichment_attempts >= 2
+                     AND (host_names_confidence < 0.8 OR host_names_confidence IS NULL)
+                THEN 1  -- Problem media (TOP PRIORITY)
+
+                WHEN COALESCE(host_enrichment_attempts, 0) < 2
+                     AND (host_names_confidence < 0.8 OR host_names_confidence IS NULL)
+                THEN 2  -- Low confidence (enrichable)
+
+                ELSE 3  -- Good media
+            END ASC,
+            quality_score DESC NULLS LAST,
+            created_at DESC
+        """
+    else:
+        # Custom sorting
+        sort_field_map = {
+            "quality_score": "quality_score",
+            "created_at": "created_at",
+            "host_names_confidence": "host_names_confidence",
+            "total_reach": "total_reach"
+        }
+        sort_field = sort_field_map.get(sort_by, "created_at")
+        sort_dir = "DESC" if sort_order.lower() == "desc" else "ASC"
+        order_by_sql = f"ORDER BY {sort_field} {sort_dir} NULLS LAST"
+
+    # Build final query with priority_tier calculation
+    query = f"""
+    SELECT *,
+        CASE
+            WHEN host_enrichment_attempts >= 2
+                 AND (host_names_confidence < 0.8 OR host_names_confidence IS NULL)
+            THEN 1  -- Problem media
+
+            WHEN COALESCE(host_enrichment_attempts, 0) < 2
+                 AND (host_names_confidence < 0.8 OR host_names_confidence IS NULL)
+            THEN 2  -- Low confidence
+
+            ELSE 3  -- Good media
+        END as priority_tier
+    FROM media
+    {where_sql}
+    {order_by_sql}
+    OFFSET ${param_count} LIMIT ${param_count + 1}
+    """
+
+    params.extend([skip, limit])
+
+    async with pool.acquire() as conn:
+        try:
+            rows = await conn.fetch(query, *params)
+            return [dict(row) for row in rows]
+        except Exception as e:
+            logger.exception(f"Error fetching prioritized media: {e}")
+            raise
+
+async def search_media_by_name(search_term: str, skip: int = 0, limit: int = 100) -> List[Dict[str, Any]]:
+    """
+    Enhanced search for media by ID, name, title, host names, contact email, website, or description.
+    Prioritizes exact ID matches first, then searches across multiple fields.
+    """
+    pool = await get_db_pool()
+
     # Check if search term is a number (potential ID search)
     if search_term.isdigit():
         media_id = int(search_term)
-        
+
         # First, try to find exact ID match
         exact_query = "SELECT * FROM media WHERE media_id = $1;"
         async with pool.acquire() as conn:
@@ -96,29 +240,46 @@ async def search_media_by_name(search_term: str, skip: int = 0, limit: int = 100
                     return [dict(row)]
             except Exception:
                 pass  # Continue to fuzzy search if exact match fails
-        
+
         # If no exact match, do fuzzy search including the number in name
         query = """
-            SELECT * FROM media 
-            WHERE media_id = $1 OR LOWER(name) LIKE LOWER($2) OR LOWER(title) LIKE LOWER($2)
-            ORDER BY 
+            SELECT * FROM media
+            WHERE media_id = $1
+               OR LOWER(name) LIKE LOWER($2)
+               OR LOWER(title) LIKE LOWER($2)
+               OR LOWER(contact_email) LIKE LOWER($2)
+               OR LOWER(website) LIKE LOWER($2)
+            ORDER BY
                 CASE WHEN media_id = $1 THEN 0 ELSE 1 END,
-                created_at DESC 
+                created_at DESC
             OFFSET $3 LIMIT $4;
         """
         search_pattern = f"%{search_term}%"
         params = [media_id, search_pattern, skip, limit]
     else:
-        # Text search - search in both name and title fields
+        # Text search - search across multiple fields
+        # Use array_to_string for host_names array field
         query = """
-            SELECT * FROM media 
-            WHERE LOWER(name) LIKE LOWER($1) OR LOWER(title) LIKE LOWER($1)
-            ORDER BY created_at DESC 
+            SELECT * FROM media
+            WHERE LOWER(name) LIKE LOWER($1)
+               OR LOWER(title) LIKE LOWER($1)
+               OR LOWER(description) LIKE LOWER($1)
+               OR LOWER(contact_email) LIKE LOWER($1)
+               OR LOWER(website) LIKE LOWER($1)
+               OR LOWER(array_to_string(host_names, ', ')) LIKE LOWER($1)
+            ORDER BY
+                -- Prioritize exact name matches
+                CASE
+                    WHEN LOWER(name) = LOWER($1) THEN 0
+                    WHEN LOWER(title) = LOWER($1) THEN 1
+                    ELSE 2
+                END,
+                created_at DESC
             OFFSET $2 LIMIT $3;
         """
         search_pattern = f"%{search_term}%"
         params = [search_pattern, skip, limit]
-    
+
     async with pool.acquire() as conn:
         try:
             rows = await conn.fetch(query, *params)

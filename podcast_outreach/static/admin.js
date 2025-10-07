@@ -76,8 +76,15 @@ let serverItemsPerPage = 100;
 let totalMediaCount = 0;
 let serverSearchTerm = '';
 
+// Global variables for server filters
+let serverFilters = {
+    filter_priority: '',
+    sort_by: 'priority',
+    sort_order: 'asc'
+};
+
 // Load Media Management
-async function loadMediaManagement(page = 1, search = '') {
+async function loadMediaManagement(page = 1, search = '', filters = null) {
     setActiveNav(document.querySelector('[onclick="loadMediaManagement()"]'));
     showLoading();
 
@@ -86,10 +93,23 @@ async function loadMediaManagement(page = 1, search = '') {
         serverSearchTerm = search;
         const skip = (page - 1) * serverItemsPerPage;
 
-        // Load data with server-side pagination
+        // Use provided filters or global serverFilters
+        const activeFilters = filters || serverFilters;
+
+        // Build URL with all parameters
         let url = `/api/admin/media?skip=${skip}&limit=${serverItemsPerPage}`;
         if (search) {
             url += `&search=${encodeURIComponent(search)}`;
+        }
+        // Add filter parameters
+        if (activeFilters.filter_priority) {
+            url += `&filter_priority=${activeFilters.filter_priority}`;
+        }
+        if (activeFilters.sort_by) {
+            url += `&sort_by=${activeFilters.sort_by}`;
+        }
+        if (activeFilters.sort_order) {
+            url += `&sort_order=${activeFilters.sort_order}`;
         }
 
         const data = await apiCall(url);
@@ -109,12 +129,18 @@ async function loadMediaManagement(page = 1, search = '') {
                             <button onclick="performServerSearch()" class="btn btn-sm">Search</button>
                             <button onclick="clearServerSearch()" class="btn btn-sm">Clear</button>
                         </div>
-                        <select class="filter-select" onchange="filterByConfidence(this.value)">
-                            <option value="">All Confidence Levels</option>
-                            <option value="high">High (≥ 0.8)</option>
-                            <option value="medium">Medium (0.5 - 0.8)</option>
-                            <option value="low">Low (< 0.5)</option>
-                            <option value="none">No Confidence</option>
+                        <select class="filter-select" id="priorityFilter" onchange="applyServerFilters()">
+                            <option value="">All Priorities</option>
+                            <option value="problem">⚠️ Problem Media</option>
+                            <option value="low_confidence">⚡ Low Confidence</option>
+                            <option value="good">✓ Good Media</option>
+                        </select>
+                        <select class="filter-select" id="sortByFilter" onchange="applyServerFilters()">
+                            <option value="priority">Sort: Priority (Default)</option>
+                            <option value="quality_score">Sort: Quality Score</option>
+                            <option value="created_at">Sort: Most Recent</option>
+                            <option value="host_names_confidence">Sort: Confidence</option>
+                            <option value="total_reach">Sort: Total Reach</option>
                         </select>
                         <button class="btn btn-primary" onclick="showAddMediaForm()">Add Media</button>
                         <button class="btn btn-success" onclick="refreshAllData()">Refresh</button>
@@ -125,6 +151,7 @@ async function loadMediaManagement(page = 1, search = '') {
                         <thead>
                             <tr>
                                 <th class="sortable" onclick="sortTable('media_id')">ID</th>
+                                <th>Priority</th>
                                 <th class="sortable" onclick="sortTable('name')">Name</th>
                                 <th class="sortable" onclick="sortTable('host_names')">Host Names</th>
                                 <th class="sortable" onclick="sortTable('host_names_confidence')">Confidence</th>
@@ -308,10 +335,11 @@ function renderMediaRows(data) {
     const start = (currentPage - 1) * itemsPerPage;
     const end = start + itemsPerPage;
     const pageData = data.slice(start, end);
-    
+
     return pageData.map(item => `
         <tr>
             <td>${item.media_id}</td>
+            <td>${formatPriorityBadge(item)}</td>
             <td class="editable" onclick="quickEdit(${item.media_id}, 'name', '${escapeHtml(item.name || '')}')">${escapeHtml(item.name || '')}</td>
             <td class="editable" onclick="editHostNames(${item.media_id})">${formatHostNames(item.host_names)}</td>
             <td>${formatConfidence(item.host_names_confidence)}</td>
@@ -368,6 +396,24 @@ function renderRelationsRows(data) {
 }
 
 // Format functions
+function formatPriorityBadge(media) {
+    const enrichmentAttempts = media.host_enrichment_attempts || 0;
+    const confidence = media.host_names_confidence;
+
+    // Problem media: 2 attempts AND confidence < 0.8
+    if (enrichmentAttempts >= 2 && (confidence === null || confidence < 0.8)) {
+        return '<span class="badge badge-danger" title="2 enrichment attempts, needs manual review">⚠️ NEEDS REVIEW</span>';
+    }
+    // Low confidence: < 2 attempts AND confidence < 0.8
+    else if (enrichmentAttempts < 2 && (confidence === null || confidence < 0.8)) {
+        return '<span class="badge badge-warning" title="Can be re-enriched">⚡ Low Confidence</span>';
+    }
+    // Good media: confidence >= 0.8
+    else {
+        return '<span class="badge badge-success" title="Ready for vetting">✓ Ready</span>';
+    }
+}
+
 function formatHostNames(hostNames) {
     if (!hostNames || hostNames.length === 0) {
         return '<span style="color: #999;">No hosts</span>';
@@ -1136,6 +1182,19 @@ async function clearServerSearch() {
         searchInput.value = '';
     }
     await loadMediaManagement(1, '');
+}
+
+// Apply server-side filters
+async function applyServerFilters() {
+    const priorityFilter = document.getElementById('priorityFilter');
+    const sortByFilter = document.getElementById('sortByFilter');
+
+    // Update global filter state
+    serverFilters.filter_priority = priorityFilter ? priorityFilter.value : '';
+    serverFilters.sort_by = sortByFilter ? sortByFilter.value : 'priority';
+
+    // Reload media with filters applied
+    await loadMediaManagement(1, serverSearchTerm, serverFilters);
 }
 
 // ============= Client Management Functions =============
