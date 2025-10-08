@@ -36,7 +36,7 @@ class MediaKitBase(BaseModel):
     # angles_source: Optional[str] = None # Added to DB
     sample_questions: Optional[List[str]] = Field(default_factory=list) # <<< ADDED
     key_achievements: Optional[List[str]] = Field(default_factory=list)
-    previous_appearances: Optional[List[Dict[str, str]]] = Field(default_factory=list)
+    previous_appearances: Optional[List[Dict[str, Any]]] = Field(default_factory=list)  # Changed to Any to support enriched data (int, bool, etc.)
     social_media_stats: Optional[Dict[str, Any]] = Field(default_factory=dict) # Can be user-provided or service-fetched
     testimonials_section: Optional[str] = None # <<< ADDED
     headshot_image_url: Optional[str] = None
@@ -55,7 +55,7 @@ class MediaKitEditableContentSchema(BaseModel):
     headline: Optional[str] = Field(None, description="Main headline for the media kit page.")
     introduction: Optional[str] = Field(None, description="Brief introduction for the media kit page.")
     key_achievements: Optional[List[str]] = Field(None, description="List of key achievements.")
-    previous_appearances: Optional[List[Dict[str, str]]] = Field(None, description="List of previous appearances (podcast_name, episode_title, link).")
+    previous_appearances: Optional[List[Dict[str, Any]]] = Field(None, description="List of previous appearances with enriched metadata (title, outlet, audio_url, image_url, duration_sec, etc.).")
     # social_media_stats: Optional[Dict[str, Any]] = Field(None, description="User-provided social media links/stats. Service might also fetch/update these.")
     headshot_image_url: Optional[str] = Field(None, description="URL for client headshot.")
     logo_image_url: Optional[str] = Field(None, description="URL for the client/company logo.")
@@ -162,7 +162,7 @@ class MediaKitUpdateSchema(BaseModel):
     angles_source: Optional[str] = None
     sample_questions: Optional[List[str]] = None
     key_achievements: Optional[List[str]] = None
-    previous_appearances: Optional[List[Dict[str, str]]] = None
+    previous_appearances: Optional[List[Dict[str, Any]]] = None  # Changed to Any to support enriched data
     person_social_links: Optional[List[SocialLinkSchema]] = None
     social_media_stats: Optional[Dict[str, Any]] = None
     testimonials_section: Optional[str] = None

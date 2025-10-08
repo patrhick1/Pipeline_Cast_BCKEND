@@ -6,6 +6,7 @@ from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.services.ai.gemini_client import GeminiService
 from podcast_outreach.services.campaigns.questionnaire_social_processor import QuestionnaireSocialProcessor
 from podcast_outreach.services.campaigns.angles_generator import AnglesProcessorPG
+from podcast_outreach.services.enrichment.appearance_enricher import AppearanceEnricher
 import json # For storing as JSONB
 import re
 from datetime import datetime, timezone
@@ -194,22 +195,33 @@ Please respond with exactly 20 keywords separated by commas, no numbering or add
     ) -> Dict[str, Any]:
         """Process questionnaire submission with LLM-powered keyword generation."""
         logger.info(f"Processing questionnaire submission for campaign {campaign_id}")
-        
+
         try:
+            # Enrich previous appearances with Listen Notes metadata
+            logger.info(f"Enriching previous podcast appearances for campaign {campaign_id}")
+            appearance_enricher = AppearanceEnricher()
+            try:
+                questionnaire_data = await appearance_enricher.enrich_appearances(questionnaire_data)
+            except Exception as enrich_error:
+                logger.error(f"Error enriching appearances for campaign {campaign_id}: {enrich_error}")
+                # Don't fail questionnaire processing if enrichment fails
+            finally:
+                appearance_enricher.cleanup()
+
             # Generate keywords using LLM instead of hardcoded extraction
             logger.info(f"Generating keywords from questionnaire using LLM for campaign {campaign_id}")
             generated_keywords = await self._generate_keywords_from_questionnaire_llm(questionnaire_data)
-            
+
             # Generate mock interview transcript
             mock_interview_transcript = await self._generate_mock_interview_transcript(questionnaire_data)
-            
-            # Update campaign with questionnaire data, mock interview, and LLM-generated keywords
+
+            # Update campaign with enriched questionnaire data, mock interview, and LLM-generated keywords
             update_data = {
                 "questionnaire_responses": questionnaire_data,
                 "questionnaire_keywords": generated_keywords,
                 "mock_interview_transcript": mock_interview_transcript
             }
-            
+
             # Update the campaign - FIXED: use correct method name
             updated_campaign = await campaign_queries.update_campaign(campaign_id, update_data)
             

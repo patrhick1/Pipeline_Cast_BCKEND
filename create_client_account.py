@@ -6,7 +6,7 @@ Includes creation of associated client profile with appropriate plan settings.
 
 import asyncio
 import getpass
-from datetime import datetime
+from datetime import datetime, timezone
 from dotenv import load_dotenv
 from passlib.context import CryptContext
 import uuid
@@ -105,7 +105,10 @@ async def create_client_account():
                         update_data = {
                             "role": "client",
                             "dashboard_password_hash": pwd_context.hash(password),
-                            "dashboard_username": email
+                            "dashboard_username": email,
+                            "email_verified": True,  # Mark as verified when updating to client
+                            "email_verified_at": datetime.now(timezone.utc),  # Set verification timestamp
+                            "onboarding_completed": True  # Mark onboarding as complete when updating to client
                         }
                         updated_person = await people_queries.update_person_in_db(
                             existing_user['person_id'],
@@ -133,7 +136,10 @@ async def create_client_account():
                 "email": email,
                 "dashboard_username": email,
                 "dashboard_password_hash": hashed_password,
-                "role": "client"
+                "role": "client",
+                "email_verified": True,  # Skip email verification for manually created accounts
+                "email_verified_at": datetime.now(timezone.utc),  # Set verification timestamp
+                "onboarding_completed": True  # Skip onboarding for manually created accounts
                 # created_at and updated_at have DEFAULT CURRENT_TIMESTAMP in database
             }
 

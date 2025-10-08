@@ -484,16 +484,39 @@ Please provide only the questions, one per line. Do not include numbering, bulle
                         url = item.get("link") or item.get("url", "")
                         if url and url in processed_urls:
                             continue # Skip duplicate by URL
-                        
-                        appearances.append({
-                            "title": item.get("podcastName") or item.get("showName") or item.get("title", "Media Appearance"), # Added showName
-                            "outlet": item.get("outlet") or item.get("podcastName") or item.get("showName", "Unknown Outlet"), # Use podcastName/showName as outlet
+
+                        # Build appearance dict with enriched fields (if available from AppearanceEnricher)
+                        appearance = {
+                            "title": item.get("podcastName") or item.get("showName") or item.get("title", "Media Appearance"),
+                            "outlet": item.get("outlet") or item.get("podcast_title") or item.get("podcastName") or item.get("showName", "Unknown Outlet"),
                             "url": url,
-                            "date": item.get("date", ""),
-                            "description": item.get("topicDiscussed") or item.get("description", ""),
-                            "type": "previous_appearance" # Add type
-                        })
-                        if url: 
+                            "type": "previous_appearance"
+                        }
+
+                        # Add enriched fields if enrichment was successful
+                        enrichment_status = item.get("enrichment_status")
+
+                        if enrichment_status == "success":
+                            # Use enriched data
+                            appearance["date"] = item.get("pub_date", "")
+                            # Truncate description to 500 characters
+                            full_description = item.get("description", "")
+                            appearance["description"] = full_description[:500] + "..." if len(full_description) > 500 else full_description
+                            appearance["audio_url"] = item.get("audio_url", "")
+                            appearance["image_url"] = item.get("podcast_image", "")
+
+                            # Optional enriched fields
+                            if item.get("duration_sec"):
+                                appearance["duration_sec"] = item.get("duration_sec")
+                            if item.get("listennotes_episode_id"):
+                                appearance["listennotes_episode_id"] = item.get("listennotes_episode_id")
+                        else:
+                            # Use original sparse data (no enrichment or enrichment failed)
+                            appearance["date"] = item.get("date", "")
+                            appearance["description"] = item.get("topicDiscussed") or item.get("description", "")
+
+                        appearances.append(appearance)
+                        if url:
                             processed_urls.add(url)
             
             # Process "speakingClips" from mediaExperience similarly

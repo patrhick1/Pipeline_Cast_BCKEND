@@ -242,7 +242,7 @@ class ListenNotesAPIClient(PodcastAPIClient):
         Args:
             query: Search query string
             **kwargs: Optional parameters:
-                - sort_by_date: Sort by date (0 or 1, default 1)
+                - sort_by_date: Sort by date (0 or 1, default 0 for relevance)
                 - offset: Pagination offset (default 0)
                 - language: Language filter (default "English")
                 - region: Region filter (default "us")
@@ -250,6 +250,10 @@ class ListenNotesAPIClient(PodcastAPIClient):
                 - published_before: Unix timestamp in milliseconds
                 - safe_mode: Safe mode (0 or 1, default 0)
                 - page_size: Number of results per page (default 10)
+                - len_min: Minimum episode length in minutes (default 10)
+                - interviews_only: Only show interview episodes (0 or 1, default 0)
+                - unique_podcasts: Unique podcasts only (0 or 1, default 0)
+                - sponsored_only: Only sponsored episodes (0 or 1, default 0)
 
         Returns:
             Search results with 'results' key containing list of episodes
@@ -258,12 +262,16 @@ class ListenNotesAPIClient(PodcastAPIClient):
         params = {
             "q": query,
             "type": "episode",  # Force episode search
-            "sort_by_date": kwargs.get("sort_by_date", 1),
+            "sort_by_date": kwargs.get("sort_by_date", 0),  # Default to relevance sorting
             "offset": kwargs.get("offset", 0),
             "language": kwargs.get("language", "English"),
             "region": kwargs.get("region", "us"),
             "safe_mode": kwargs.get("safe_mode", 0),
-            "page_size": kwargs.get("page_size", 10)
+            "page_size": kwargs.get("page_size", 10),
+            "len_min": kwargs.get("len_min", 10),  # At least 10 minutes
+            "interviews_only": kwargs.get("interviews_only", 0),
+            "unique_podcasts": kwargs.get("unique_podcasts", 0),
+            "sponsored_only": kwargs.get("sponsored_only", 0)
         }
 
         # Add optional timestamp filters
