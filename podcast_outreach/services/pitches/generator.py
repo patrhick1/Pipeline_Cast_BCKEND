@@ -39,6 +39,7 @@ from podcast_outreach.services.ai.tracker import tracker as ai_tracker
 from podcast_outreach.api.schemas.pitch_schemas import PitchEmail, SubjectLine
  
 logger = get_logger(__name__)
+
  
 class PitchGeneratorService:
     """
