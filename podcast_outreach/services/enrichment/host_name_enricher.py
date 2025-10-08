@@ -55,13 +55,23 @@ class HostNameEnricher:
     def __init__(self):
         self.gemini_service = GeminiService()
 
+        # Known hallucinated names from previous contamination incident
+        # These names were hallucinated by AI and contaminated 424 records
+        # NEVER accept these as valid host names
+        self.hallucinated_names_blocklist = {
+            'thom langford',
+            'andrew agnes',
+            'andrew agnès',
+            'javvad malik',
+        }
+
         # Source confidence map (now used as multipliers)
         # Adjusted to be less punitive - if AI is confident, trust it more
+        # NOTE: ai_description has been REMOVED as a source due to hallucinations
         self.source_confidence_map = {
-            'ai_description': 1.0,   # AI description is most reliable - no penalty
+            'description': 0.85,      # Most reliable factual source
             'transcript': 0.95,      # Very reliable - minimal penalty
-            'description': 0.8,       # Reliable - small penalty
-            'tavily': 0.7,         
+            'tavily': 0.7,           # External search - lower confidence
         }
 
     async def enrich_hosts_for_vetting_queue(self, limit: int = 50) -> Dict[str, int]:
@@ -188,36 +198,26 @@ class HostNameEnricher:
         best_extraction = None
         best_source = None
 
-        # Get AI description if available (most reliable source)
-        ai_description = media_data.get('ai_description')
-        if ai_description:
+        # ⚠️ IMPORTANT: DO NOT use ai_description as a source!
+        # ai_description can contain AI hallucinations of host names.
+        # Previous contamination incident: 424 records had hallucinated names
+        # "Thom Langford", "Andrew Agnes", "Javvad Malik" extracted from ai_description
+
+        # Start with regular description (most reliable factual source)
+        description = media_data.get('description')
+        if description:
+            # Clean HTML from description
+            clean_description = self._clean_html(description)
             extraction = await self._extract_hosts_with_ai(
                 media_data['name'],
-                ai_description,
+                clean_description,
                 media_id,
-                source_type='ai_description'
+                source_type='description'
             )
             if extraction and extraction.hosts:
                 best_extraction = extraction
-                best_source = 'ai_description'
-                logger.debug(f"Found hosts in AI description: {[h.full_name for h in extraction.hosts]}")
-
-        # If no hosts found in AI description, try regular description
-        if not best_extraction or not best_extraction.hosts:
-            description = media_data.get('description')
-            if description:
-                # Clean HTML from description
-                clean_description = self._clean_html(description)
-                extraction = await self._extract_hosts_with_ai(
-                    media_data['name'],
-                    clean_description,
-                    media_id,
-                    source_type='description'
-                )
-                if extraction and extraction.hosts:
-                    best_extraction = extraction
-                    best_source = 'description'
-                    logger.debug(f"Found hosts in description: {[h.full_name for h in extraction.hosts]}")
+                best_source = 'description'
+                logger.debug(f"Found hosts in description: {[h.full_name for h in extraction.hosts]}")
 
         # If still no hosts, check episode transcripts
         if not best_extraction or not best_extraction.hosts:
@@ -301,15 +301,31 @@ class HostNameEnricher:
 
         {user_query}
 
+        CRITICAL ANTI-MEMORIZATION INSTRUCTIONS:
+        - ONLY extract host names that are EXPLICITLY MENTIONED in the Content provided below
+        - DO NOT use any memorized knowledge about podcasts from your training data
+        - DO NOT assume or infer host names based on podcast topic or similarity to other podcasts
+        - If a host name is NOT clearly written in the Content, DO NOT include it
+        - If you're uncertain, return an empty hosts list rather than guessing
+        - NEVER return host names from other podcasts you know about, even if the topics seem similar
+
+        Example of INCORRECT behavior:
+        - Content mentions "risk management podcast"
+        - You recall a cybersecurity podcast with similar topics
+        - ❌ WRONG: Extracting those memorized host names
+        - ✓ CORRECT: Only extracting hosts explicitly stated in THIS podcast's content
+
         Instructions:
         1. Extract ONLY regular/permanent hosts, NOT guests or interviewees
-        2. For each host, provide their full name (first and last name if available)
-        3. Assess your confidence in each identification (0.0 to 1.0)
-        4. Include a brief quote showing where you found each host's name
-        5. If this is primarily a guest-interview format show, set is_guest_format to true
-        6. If no clear host names are found, return an empty hosts list
-        7. Do NOT return generic terms like "The Host" or podcast names as host names
-        8. Be very careful to distinguish between the podcast name and actual human host names
+        2. Host names MUST be directly quoted from the Content field below (not from memory)
+        3. For each host, provide their full name (first and last name if available)
+        4. Assess your confidence in each identification (0.0 to 1.0)
+        5. Include a brief quote showing EXACTLY where you found each host's name in the Content
+        6. If this is primarily a guest-interview format show, set is_guest_format to true
+        7. If no clear host names are found, return an empty hosts list
+        8. Do NOT return generic terms like "The Host" or podcast names as host names
+        9. Be very careful to distinguish between the podcast name and actual human host names
+        10. When in doubt, return empty list - better to miss a host than hallucinate one
 
         {format_instructions}
         """
@@ -335,9 +351,51 @@ class HostNameEnricher:
                 # Filter out any obviously wrong host names
                 filtered_hosts = []
                 for host in result.hosts:
+                    name_lower = host.full_name.lower().strip()
+
+                    # CRITICAL: Check against hallucination blocklist first
+                    if name_lower in self.hallucinated_names_blocklist:
+                        logger.warning(
+                            f"BLOCKED hallucinated name '{host.full_name}' for media {media_id}. "
+                            f"This name was previously identified as an AI hallucination."
+                        )
+                        continue
+
+                    # ANTI-MEMORIZATION CHECK: Verify name appears in source content
+                    # BUT ONLY for Tavily source (where memorization is most likely)
+                    #
+                    # Reasoning:
+                    # - Tavily explicitly searches "hosted by" - names SHOULD be in results
+                    # - Description often doesn't mention hosts (63% miss rate in testing)
+                    # - Transcript uses source material, less prone to memorization
+                    #
+                    # This prevents false positives while keeping strong protection for Tavily
+                    if source_type == 'tavily':
+                        name_parts_to_check = host.full_name.split()
+                        content_lower = content.lower()
+
+                        # Check if at least the last name appears in content
+                        # (Some results might say "Langford" instead of "Thom Langford")
+                        if len(name_parts_to_check) >= 2:
+                            last_name = name_parts_to_check[-1].lower()
+                            if last_name not in content_lower:
+                                logger.warning(
+                                    f"BLOCKED likely memorization from Tavily: '{host.full_name}' not found in "
+                                    f"Tavily results for media {media_id}. "
+                                    f"This prevents AI from using memorized knowledge instead of search results."
+                                )
+                                continue
+
+                        # If single name (like "Ken"), verify it appears
+                        elif len(name_parts_to_check) == 1:
+                            if name_lower not in content_lower:
+                                logger.warning(
+                                    f"BLOCKED from Tavily: '{host.full_name}' not found in Tavily results for media {media_id}"
+                                )
+                                continue
+
                     # Check if the name is reasonable
                     name_parts = host.full_name.split()
-                    # Remove the stupid len(name_parts) >= 2 requirement!
                     if (
                         len(name_parts) <= 4 and
                         not any(word.lower() in ['podcast', 'show', 'the', 'between', 'with']

@@ -531,41 +531,28 @@ class EnhancedDiscoveryWorkflow:
                 return None
             
             # Compile information for AI description
+            # CRITICAL: Do NOT include host_names from database!
+            # They might be contaminated by previous AI hallucinations.
+            # Only use factual source data: description, episodes, category
             context_parts = [
                 f"Podcast: {media.get('name') or 'Unknown'}",
                 f"Original Description: {media.get('description') or 'No description available'}",
                 f"Category: {media.get('category') or 'Uncategorized'}"
             ]
-            
-            # Use verified host names with confidence scores
-            host_confidence = media.get('host_names_discovery_confidence', {})
-            
-            # Handle case where host_confidence might be a JSON string
-            if isinstance(host_confidence, str):
-                try:
-                    host_confidence = json.loads(host_confidence)
-                except:
-                    host_confidence = {}
-            
-            if host_confidence and isinstance(host_confidence, dict):
-                # Sort hosts by confidence
-                sorted_hosts = sorted(
-                    host_confidence.items(),
-                    key=lambda x: x[1],
-                    reverse=True
-                )
-                high_confidence_hosts = [
-                    host for host, conf in sorted_hosts if conf >= 0.7
-                ]
-                if high_confidence_hosts:
-                    context_parts.append(f"Hosts: {', '.join(high_confidence_hosts)}")
-                else:
-                    context_parts.append("Hosts: Unknown")
-            elif media.get('host_names'):
-                hosts_str = ', '.join(str(h) for h in media['host_names'] if h)
-                context_parts.append(f"Hosts: {hosts_str or 'Unknown'}")
-            else:
-                context_parts.append("Hosts: Unknown")
+
+            # ⚠️ REMOVED HOST NAMES FROM CONTEXT
+            # Previous code included host_names in context, which created a circular
+            # contamination loop:
+            # 1. Bad host names stored → 2. Included in ai_description context →
+            # 3. AI echoes them back → 4. Host enricher extracts them again →
+            # 5. Confidence increases → 6. REPEAT
+            #
+            # This contaminated 424 records with hallucinated names:
+            # "Thom Langford", "Andrew Agnès", "Javvad Malik"
+            #
+            # Solution: Only use factual sources for ai_description generation.
+            # Let the host_name_enricher extract hosts independently from
+            # primary sources (description, transcripts, tavily).
             
             if episodes:
                 context_parts.append("\nRecent Episodes:")
@@ -580,11 +567,19 @@ class EnhancedDiscoveryWorkflow:
             # Use Gemini to generate comprehensive description
             gemini = GeminiService()
             prompt = """
-            Based on the following podcast information and episode summaries, 
+            Based on the following podcast information and episode summaries,
             create a comprehensive, engaging description of what this podcast is about.
             Focus on the main themes, target audience, and unique value proposition.
             Keep it under 200 words.
-            
+
+            CRITICAL ANTI-HALLUCINATION INSTRUCTIONS:
+            - DO NOT invent, guess, or hallucinate host names
+            - DO NOT include host names unless they are EXPLICITLY stated in the Original Description or Episode Summaries below
+            - If host names are not clearly mentioned in the source material, DO NOT mention them at all
+            - Focus ONLY on the content, topics, themes, and value of the podcast
+            - Use generic language like "this podcast explores..." rather than "hosted by..."
+            - ONLY include factual information present in the source material below
+
             {context}
             """
             
