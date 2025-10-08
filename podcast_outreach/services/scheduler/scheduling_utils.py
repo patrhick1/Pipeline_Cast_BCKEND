@@ -187,3 +187,134 @@ async def schedule_all_remaining_followups(
 
     logger.info(f"Successfully scheduled {len(scheduled_pitches)} follow-ups for match {match_id}")
     return scheduled_pitches
+
+
+async def schedule_single_followup_pitch(pitch_gen_id: int) -> Dict[str, Any]:
+    """
+    Schedule a single follow-up pitch based on its parent's send time.
+    Used when user tries to "send" a follow-up - we schedule it instead.
+
+    Args:
+        pitch_gen_id: The pitch generation ID to schedule
+
+    Returns:
+        Dict with scheduling details: {
+            "success": bool,
+            "message": str,
+            "scheduled_for": str (ISO timestamp),
+            "pitch_gen_id": int,
+            "sequence_number": int
+        }
+    """
+    logger.info(f"Scheduling single follow-up pitch {pitch_gen_id}")
+
+    # Get pitch generation details
+    pitch_gen = await pitch_gen_queries.get_pitch_generation_by_id(pitch_gen_id)
+    if not pitch_gen:
+        return {
+            "success": False,
+            "message": f"Pitch generation {pitch_gen_id} not found"
+        }
+
+    sequence_number = pitch_gen.get('sequence_number', 1)
+    if sequence_number == 1:
+        return {
+            "success": False,
+            "message": "Cannot schedule initial pitch (sequence 1) - it should be sent immediately"
+        }
+
+    # Get parent pitch to find when it was sent
+    parent_pitch_gen_id = pitch_gen.get('parent_pitch_gen_id')
+    if not parent_pitch_gen_id:
+        return {
+            "success": False,
+            "message": f"Follow-up pitch {pitch_gen_id} has no parent pitch"
+        }
+
+    # Get parent pitch record to find send time
+    parent_pitch_record = await pitch_queries.get_pitch_by_pitch_gen_id(parent_pitch_gen_id)
+    if not parent_pitch_record:
+        return {
+            "success": False,
+            "message": f"Parent pitch record not found for pitch_gen_id {parent_pitch_gen_id}"
+        }
+
+    # Get parent send time (or scheduled time if parent is also scheduled)
+    parent_send_time = parent_pitch_record.get('send_ts') or parent_pitch_record.get('scheduled_send_at')
+    if not parent_send_time:
+        return {
+            "success": False,
+            "message": "Parent pitch has not been sent or scheduled yet"
+        }
+
+    # Get delay days for this follow-up
+    delay_days = pitch_gen.get('follow_up_delay_days')
+    if delay_days is None:
+        # Use default delays based on pitch type
+        default_delays = {
+            'follow_up_1': 3,
+            'follow_up_2': 3,
+            'follow_up_3': 3,
+            'follow_up_breakup': 7
+        }
+        pitch_type = pitch_gen.get('pitch_type', '')
+        delay_days = default_delays.get(pitch_type, 3)
+        logger.info(f"Using default delay of {delay_days} business days for {pitch_type}")
+
+    # Calculate scheduled time using business days
+    scheduled_time = add_business_days(parent_send_time, delay_days)
+
+    # Get media data for recipient email
+    media_id = pitch_gen.get('media_id')
+    media_data = await media_queries.get_media_by_id_from_db(media_id)
+    recipient_email = media_data.get('contact_email') if media_data else None
+
+    # Get or create pitch record for this follow-up
+    pitch_record = await pitch_queries.get_pitch_by_pitch_gen_id(pitch_gen_id)
+    if not pitch_record:
+        # Create pitch record
+        pitch_data = {
+            "campaign_id": pitch_gen.get('campaign_id'),
+            "media_id": media_id,
+            "pitch_gen_id": pitch_gen_id,
+            "pitch_state": "scheduled",
+            "scheduled_send_at": scheduled_time,
+            "sequence_status": "active",
+            "recipient_email": recipient_email,
+            "subject_line": pitch_gen.get('subject_line', ''),
+            "body_snippet": (pitch_gen.get('final_text') or pitch_gen.get('draft_text', ''))[:250],
+            "created_by": "system"
+        }
+        pitch_record = await pitch_queries.create_pitch_in_db(pitch_data)
+        if not pitch_record:
+            return {
+                "success": False,
+                "message": f"Failed to create pitch record for {pitch_gen_id}"
+            }
+    else:
+        # Update existing pitch record to scheduled state
+        update_result = await pitch_queries.update_pitch_in_db(
+            pitch_record['pitch_id'],
+            {
+                "pitch_state": "scheduled",
+                "scheduled_send_at": scheduled_time,
+                "sequence_status": "active"
+            }
+        )
+        if not update_result:
+            return {
+                "success": False,
+                "message": f"Failed to update pitch record {pitch_record['pitch_id']} to scheduled state"
+            }
+
+    logger.info(f"Successfully scheduled follow-up pitch {pitch_gen_id} for {scheduled_time.isoformat()}")
+
+    return {
+        "success": True,
+        "message": f"Follow-up pitch (sequence {sequence_number}) scheduled successfully",
+        "scheduled_for": scheduled_time.isoformat(),
+        "pitch_gen_id": pitch_gen_id,
+        "sequence_number": sequence_number,
+        "pitch_type": pitch_gen.get('pitch_type'),
+        "delay_days": delay_days
+    }

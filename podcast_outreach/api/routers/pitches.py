@@ -25,7 +25,7 @@ from ..schemas.pitch_schemas import (
 from podcast_outreach.services.pitches.generator import PitchGeneratorService
 from podcast_outreach.services.pitches.sender_v2 import PitchSenderServiceV2
 from podcast_outreach.services.pitches.template_selector import get_followup_template_id, get_initial_pitch_template_id
-from podcast_outreach.services.scheduler.scheduling_utils import add_business_days, schedule_all_remaining_followups
+from podcast_outreach.services.scheduler.scheduling_utils import add_business_days, schedule_all_remaining_followups, schedule_single_followup_pitch
 
 # Import modular queries
 from podcast_outreach.database.queries import pitches as pitch_queries
@@ -737,13 +737,15 @@ async def send_pitch_api(
     """
     Sends an approved pitch via Nylas email service.
     Staff or Admin access required.
+
+    Note: If the pitch has sequence_number > 1 (follow-up), it will be scheduled instead of sent immediately.
     """
     sender_service = PitchSenderServiceV2()
     try:
         pitch_record = await pitch_queries.get_pitch_by_id(pitch_id)
         if not pitch_record:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Pitch record with ID {pitch_id} not found.")
-        
+
         pitch_gen_id = pitch_record.get('pitch_gen_id')
         if not pitch_gen_id:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Pitch record {pitch_id} is not linked to a pitch generation.")
@@ -752,12 +754,39 @@ async def send_pitch_api(
         if not pitch_gen_record or not pitch_gen_record.get('send_ready_bool'):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Pitch generation {pitch_gen_id} is not marked as send-ready.")
 
+        # CHECK SEQUENCE NUMBER - Schedule if follow-up (seq 2+)
+        sequence_number = pitch_gen_record.get('sequence_number', 1)
+        if sequence_number > 1:
+            # This is a follow-up - schedule it instead of sending
+            logger.info(f"Pitch {pitch_gen_id} is a follow-up (sequence {sequence_number}) - scheduling instead of sending")
+            schedule_result = await schedule_single_followup_pitch(pitch_gen_id)
+
+            if not schedule_result.get("success"):
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=schedule_result.get("message")
+                )
+
+            return {
+                "message": schedule_result.get("message"),
+                "status": "scheduled",
+                "action": "scheduled",
+                "scheduled_for": schedule_result.get("scheduled_for"),
+                "sequence_number": schedule_result.get("sequence_number"),
+                "pitch_type": schedule_result.get("pitch_type")
+            }
+
+        # Sequence 1 (initial pitch) - send immediately
         result = await sender_service.send_pitch(pitch_gen_id=pitch_gen_id)
-        
+
         if not result.get("success"):
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=result.get("message"))
-        
-        return {"message": result.get("message"), "status": "accepted"}
+
+        return {
+            "message": result.get("message"),
+            "status": "accepted",
+            "action": "sent"
+        }
     except HTTPException:
         raise
     except Exception as e:
@@ -773,45 +802,72 @@ async def send_pitch_via_nylas(
     Sends an approved pitch via Nylas email service.
     Requires the campaign to have a configured Nylas grant ID.
     Clients can send their own pitches, admin/staff can send any pitch.
+
+    Note: If the pitch has sequence_number > 1 (follow-up), it will be scheduled instead of sent immediately.
     """
     sender_service_v2 = PitchSenderServiceV2()
-    
+
     try:
         # Verify pitch generation exists and is ready to send
         pitch_gen_record = await pitch_gen_queries.get_pitch_generation_by_id(pitch_gen_id)
         if not pitch_gen_record:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Pitch generation {pitch_gen_id} not found.")
-        
+
         if not pitch_gen_record.get('send_ready_bool'):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Pitch generation {pitch_gen_id} is not marked as send-ready.")
-        
+
         # Get campaign and verify it has Nylas configured
         campaign_id = pitch_gen_record.get('campaign_id')
         campaign_data = await campaign_queries.get_campaign_by_id(campaign_id)
-        
+
         # Authorization check - clients can only send their own pitches
         if user.get("role") == "client":
             if not campaign_data or campaign_data.get('person_id') != user.get('person_id'):
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to send this pitch.")
-        
+
         if not campaign_data:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Campaign {campaign_id} not found.")
-        
+
         if not campaign_data.get('nylas_grant_id'):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Campaign {campaign_id} does not have a Nylas grant ID configured.")
-        
+
+        # CHECK SEQUENCE NUMBER - Schedule if follow-up (seq 2+)
+        sequence_number = pitch_gen_record.get('sequence_number', 1)
+        if sequence_number > 1:
+            # This is a follow-up - schedule it instead of sending
+            logger.info(f"Pitch {pitch_gen_id} is a follow-up (sequence {sequence_number}) - scheduling instead of sending")
+            schedule_result = await schedule_single_followup_pitch(pitch_gen_id)
+
+            if not schedule_result.get("success"):
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=schedule_result.get("message")
+                )
+
+            return {
+                "message": schedule_result.get("message"),
+                "status": "scheduled",
+                "action": "scheduled",
+                "scheduled_for": schedule_result.get("scheduled_for"),
+                "sequence_number": schedule_result.get("sequence_number"),
+                "pitch_type": schedule_result.get("pitch_type"),
+                "delay_days": schedule_result.get("delay_days")
+            }
+
+        # Sequence 1 (initial pitch) - send immediately
         # Force the email provider to Nylas for this send
         campaign_data['email_provider'] = 'nylas'
-        
+
         # Send the pitch using the V2 service (which will use Nylas)
         result = await sender_service_v2.send_pitch(pitch_gen_id=pitch_gen_id, current_user=user)
-        
+
         if not result.get("success"):
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=result.get("message"))
-        
+
         return {
             "message": result.get("message"),
             "status": "accepted",
+            "action": "sent",
             "provider": "nylas",
             "nylas_message_id": result.get("nylas_message_id")
         }
@@ -831,12 +887,15 @@ async def send_pitches_batch_nylas(
     Each pitch generation must be from a campaign with a configured Nylas grant ID.
     Clients can send their own pitches, admin/staff can send any pitch.
 
+    Important: Pitches with sequence_number = 1 (initial) are sent immediately.
+               Pitches with sequence_number > 1 (follow-ups) are scheduled instead.
+
     Example request body:
     {"pitch_gen_ids": [1, 2, 3, 4, 5]}
     """
 
     sender_service_v2 = PitchSenderServiceV2()
-    results = {"successful": [], "failed": []}
+    results = {"sent": [], "scheduled": [], "failed": []}
 
     for pitch_gen_id in request.pitch_gen_ids:
         try:
@@ -848,18 +907,18 @@ async def send_pitches_batch_nylas(
                     "error": f"Pitch generation {pitch_gen_id} not found."
                 })
                 continue
-            
+
             if not pitch_gen_record.get('send_ready_bool'):
                 results["failed"].append({
                     "pitch_gen_id": pitch_gen_id,
                     "error": f"Pitch generation {pitch_gen_id} is not marked as send-ready."
                 })
                 continue
-            
+
             # Get campaign and verify it has Nylas configured
             campaign_id = pitch_gen_record.get('campaign_id')
             campaign_data = await campaign_queries.get_campaign_by_id(campaign_id)
-            
+
             # Authorization check - clients can only send their own pitches
             if user.get("role") == "client":
                 if not campaign_data or campaign_data.get('person_id') != user.get('person_id'):
@@ -868,49 +927,72 @@ async def send_pitches_batch_nylas(
                         "error": "Not authorized to send this pitch."
                     })
                     continue
-            
+
             if not campaign_data:
                 results["failed"].append({
                     "pitch_gen_id": pitch_gen_id,
                     "error": f"Campaign {campaign_id} not found."
                 })
                 continue
-            
+
             if not campaign_data.get('nylas_grant_id'):
                 results["failed"].append({
                     "pitch_gen_id": pitch_gen_id,
                     "error": f"Campaign {campaign_id} does not have a Nylas grant ID configured."
                 })
                 continue
-            
-            # Force the email provider to Nylas for this send
-            campaign_data['email_provider'] = 'nylas'
-            
-            # Send the pitch using the V2 service
-            result = await sender_service_v2.send_pitch(pitch_gen_id=pitch_gen_id, current_user=user)
-            
-            if result.get("success"):
-                results["successful"].append({
-                    "pitch_gen_id": pitch_gen_id,
-                    "message": result.get("message"),
-                    "nylas_message_id": result.get("nylas_message_id")
-                })
+
+            # CHECK SEQUENCE NUMBER - Schedule if follow-up (seq 2+)
+            sequence_number = pitch_gen_record.get('sequence_number', 1)
+
+            if sequence_number > 1:
+                # This is a follow-up - schedule it instead of sending
+                logger.info(f"Pitch {pitch_gen_id} is a follow-up (sequence {sequence_number}) - scheduling instead of sending")
+                schedule_result = await schedule_single_followup_pitch(pitch_gen_id)
+
+                if schedule_result.get("success"):
+                    results["scheduled"].append({
+                        "pitch_gen_id": pitch_gen_id,
+                        "sequence_number": schedule_result.get("sequence_number"),
+                        "pitch_type": schedule_result.get("pitch_type"),
+                        "scheduled_for": schedule_result.get("scheduled_for"),
+                        "message": schedule_result.get("message")
+                    })
+                else:
+                    results["failed"].append({
+                        "pitch_gen_id": pitch_gen_id,
+                        "error": schedule_result.get("message")
+                    })
             else:
-                results["failed"].append({
-                    "pitch_gen_id": pitch_gen_id,
-                    "error": result.get("message")
-                })
-                
+                # Sequence 1 (initial pitch) - send immediately
+                # Force the email provider to Nylas for this send
+                campaign_data['email_provider'] = 'nylas'
+
+                # Send the pitch using the V2 service
+                result = await sender_service_v2.send_pitch(pitch_gen_id=pitch_gen_id, current_user=user)
+
+                if result.get("success"):
+                    results["sent"].append({
+                        "pitch_gen_id": pitch_gen_id,
+                        "message": result.get("message"),
+                        "nylas_message_id": result.get("nylas_message_id")
+                    })
+                else:
+                    results["failed"].append({
+                        "pitch_gen_id": pitch_gen_id,
+                        "error": result.get("message")
+                    })
+
         except Exception as e:
-            logger.exception(f"Error sending pitch {pitch_gen_id} via Nylas: {e}")
+            logger.exception(f"Error processing pitch {pitch_gen_id} via Nylas: {e}")
             results["failed"].append({
                 "pitch_gen_id": pitch_gen_id,
                 "error": str(e)
             })
-    
+
     return {
         "status": "completed",
-        "message": f"Batch send completed. Success: {len(results['successful'])}, Failed: {len(results['failed'])}",
+        "message": f"Batch operation completed. Sent: {len(results['sent'])}, Scheduled: {len(results['scheduled'])}, Failed: {len(results['failed'])}",
         "provider": "nylas",
         "results": results
     }
@@ -1154,26 +1236,29 @@ async def send_pitches_bulk_api(
     Clients can send their own pitches, admin/staff can send any pitch.
     Returns a summary of successes and failures.
 
+    Important: Pitches with sequence_number = 1 (initial) are sent immediately.
+               Pitches with sequence_number > 1 (follow-ups) are scheduled instead.
+
     Note: This endpoint uses pitch_ids (not pitch_gen_ids). For batch sending
     with pitch_gen_ids, use /send-batch-nylas endpoint instead.
     """
     sender_service = PitchSenderServiceV2()
-    results = {"successful": [], "failed": []}
-    
+    results = {"sent": [], "scheduled": [], "failed": []}
+
     for pitch_id in pitch_ids:
         try:
             pitch_record = await pitch_queries.get_pitch_by_id(pitch_id)
             if not pitch_record:
                 results["failed"].append({"pitch_id": pitch_id, "error": "Pitch not found"})
                 continue
-            
+
             pitch_gen_id = pitch_record.get('pitch_gen_id')
             if not pitch_gen_id:
                 results["failed"].append({"pitch_id": pitch_id, "error": "No pitch generation linked"})
                 continue
-            
+
             pitch_gen_record = await pitch_gen_queries.get_pitch_generation_by_id(pitch_gen_id)
-            
+
             # Authorization check - clients can only send their own pitches
             if user.get("role") == "client":
                 campaign_id = pitch_gen_record.get('campaign_id') if pitch_gen_record else None
@@ -1185,23 +1270,57 @@ async def send_pitches_bulk_api(
                 else:
                     results["failed"].append({"pitch_id": pitch_id, "error": "Campaign not found for pitch"})
                     continue
+
             if not pitch_gen_record or not pitch_gen_record.get('send_ready_bool'):
                 results["failed"].append({"pitch_id": pitch_id, "error": "Pitch not ready to send"})
                 continue
-            
-            result = await sender_service.send_pitch(pitch_gen_id=pitch_gen_id)
-            
-            if result.get("success"):
-                results["successful"].append({"pitch_id": pitch_id, "message": result.get("message")})
+
+            # CHECK SEQUENCE NUMBER - Schedule if follow-up (seq 2+)
+            sequence_number = pitch_gen_record.get('sequence_number', 1)
+
+            if sequence_number > 1:
+                # This is a follow-up - schedule it instead of sending
+                logger.info(f"Pitch {pitch_gen_id} is a follow-up (sequence {sequence_number}) - scheduling instead of sending")
+                schedule_result = await schedule_single_followup_pitch(pitch_gen_id)
+
+                if schedule_result.get("success"):
+                    results["scheduled"].append({
+                        "pitch_id": pitch_id,
+                        "pitch_gen_id": pitch_gen_id,
+                        "sequence_number": schedule_result.get("sequence_number"),
+                        "pitch_type": schedule_result.get("pitch_type"),
+                        "scheduled_for": schedule_result.get("scheduled_for"),
+                        "message": schedule_result.get("message")
+                    })
+                else:
+                    results["failed"].append({
+                        "pitch_id": pitch_id,
+                        "pitch_gen_id": pitch_gen_id,
+                        "error": schedule_result.get("message")
+                    })
             else:
-                results["failed"].append({"pitch_id": pitch_id, "error": result.get("message")})
-                
+                # Sequence 1 (initial pitch) - send immediately
+                result = await sender_service.send_pitch(pitch_gen_id=pitch_gen_id)
+
+                if result.get("success"):
+                    results["sent"].append({
+                        "pitch_id": pitch_id,
+                        "pitch_gen_id": pitch_gen_id,
+                        "message": result.get("message")
+                    })
+                else:
+                    results["failed"].append({
+                        "pitch_id": pitch_id,
+                        "pitch_gen_id": pitch_gen_id,
+                        "error": result.get("message")
+                    })
+
         except Exception as e:
-            logger.exception(f"Error sending pitch {pitch_id} in bulk operation: {e}")
+            logger.exception(f"Error processing pitch {pitch_id} in bulk operation: {e}")
             results["failed"].append({"pitch_id": pitch_id, "error": str(e)})
-    
+
     return {
-        "message": f"Bulk send completed. Success: {len(results['successful'])}, Failed: {len(results['failed'])}",
+        "message": f"Bulk operation completed. Sent: {len(results['sent'])}, Scheduled: {len(results['scheduled'])}, Failed: {len(results['failed'])}",
         "results": results
     }
 

@@ -319,15 +319,16 @@ async def get_pitch_generations_by_campaign_and_type(
         exclude_manual: If True, exclude manually created pitches (only AI-generated)
         only_without_children: If True, only return pitches that:
                                - Have no follow-ups yet (no other pitch_generations have them as parent_pitch_gen_id)
-                               - Have NOT been sent yet (pitch_state != 'sent')
-                               This is useful for bulk follow-up generation to avoid processing already-sent pitches
+                               - Are NOT in a match where any pitch has been sent, scheduled, or replied to
+                               This is useful for bulk follow-up generation to only process matches in pre-approval phase
 
     Returns:
         List of pitch generation records ordered by match_id and sequence_number
     """
     if only_without_children:
         # Optimized query that excludes pitches which already have follow-ups
-        # Also excludes pitches that have already been sent (pitch_state = 'sent')
+        # Also excludes matches where ANY pitch has been sent, scheduled, or replied to
+        # This ensures bulk generation only works on matches in pre-approval phase
         if exclude_manual:
             query = """
             SELECT pg.* FROM pitch_generations pg
@@ -339,7 +340,16 @@ async def get_pitch_generations_by_campaign_and_type(
               AND pg.pitch_type = $2
               AND (pg.ai_model_used IS NOT NULL AND pg.ai_model_used != 'manual')
               AND children.pitch_gen_id IS NULL
-              AND (p.pitch_state IS NULL OR p.pitch_state != 'sent')
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM pitches p2
+                  JOIN pitch_generations pg2 ON p2.pitch_gen_id = pg2.pitch_gen_id
+                  WHERE pg2.match_id = pg.match_id
+                    AND (
+                        p2.pitch_state IN ('sent', 'scheduled', 'opened', 'clicked', 'replied')
+                        OR p2.reply_bool = TRUE
+                    )
+              )
             ORDER BY pg.match_id, pg.sequence_number ASC;
             """
         else:
@@ -352,7 +362,16 @@ async def get_pitch_generations_by_campaign_and_type(
             WHERE pg.campaign_id = $1
               AND pg.pitch_type = $2
               AND children.pitch_gen_id IS NULL
-              AND (p.pitch_state IS NULL OR p.pitch_state != 'sent')
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM pitches p2
+                  JOIN pitch_generations pg2 ON p2.pitch_gen_id = pg2.pitch_gen_id
+                  WHERE pg2.match_id = pg.match_id
+                    AND (
+                        p2.pitch_state IN ('sent', 'scheduled', 'opened', 'clicked', 'replied')
+                        OR p2.reply_bool = TRUE
+                    )
+              )
             ORDER BY pg.match_id, pg.sequence_number ASC;
             """
     else:
