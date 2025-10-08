@@ -183,6 +183,196 @@ Please respond with just the tagline, no additional text, and no asterisks or ma
             logger.error(f"Error generating tagline for campaign {campaign_id}: {e}")
             return "Expert Podcast Guest"
 
+    async def _generate_at_a_glance_section(
+        self,
+        questionnaire_data: Dict[str, Any],
+        questionnaire_content: str,
+        campaign_id: uuid.UUID
+    ) -> List[str]:
+        """
+        Generate exactly 3 compelling one-liner statements for "At a Glance" section.
+
+        Uses AI to analyze questionnaire data and create professional summaries covering:
+        1. Authority/Credentials (books, publications, following, media appearances)
+        2. Social Proof/Impact (client work, results, consulting, testimonials)
+        3. Entrepreneurial/Professional Background (founder role, experience, company)
+
+        Args:
+            questionnaire_data: Full questionnaire responses dict
+            questionnaire_content: Formatted questionnaire text for LLM
+            campaign_id: Campaign UUID for tracking
+
+        Returns:
+            List of 3 strings (one-liners), or empty list on failure
+        """
+        try:
+            # Extract specific data points to enrich the prompt
+            prof_bio = questionnaire_data.get('professionalBio', {})
+            social_proof = questionnaire_data.get('socialProof', {})
+            media_exp = questionnaire_data.get('mediaExperience', {})
+            at_a_glance_stats = questionnaire_data.get('atAGlanceStats', {})
+            contact_info = questionnaire_data.get('contactInfo', {})
+
+            # Build context for AI
+            context_parts = []
+
+            if prof_bio.get('aboutWork'):
+                context_parts.append(f"Professional Background: {prof_bio['aboutWork']}")
+
+            achievements = prof_bio.get('achievements', [])
+            if achievements and isinstance(achievements, list):
+                context_parts.append(f"Achievements: {', '.join(achievements[:5])}")  # First 5
+
+            if social_proof.get('notableStats'):
+                context_parts.append(f"Notable Stats: {social_proof['notableStats']}")
+
+            if social_proof.get('testimonials'):
+                context_parts.append(f"Testimonials: {social_proof['testimonials'][:200]}")  # First 200 chars
+
+            previous_appearances = media_exp.get('previousAppearances', [])
+            if previous_appearances:
+                context_parts.append(f"Media Appearances: {len(previous_appearances)} podcast appearances")
+
+            if at_a_glance_stats.get('yearsOfExperience'):
+                context_parts.append(f"Years of Experience: {at_a_glance_stats['yearsOfExperience']}")
+
+            if at_a_glance_stats.get('emailSubscribers'):
+                context_parts.append(f"Email Subscribers: {at_a_glance_stats['emailSubscribers']}")
+
+            if at_a_glance_stats.get('keynoteEngagements'):
+                context_parts.append(f"Keynote Engagements: {at_a_glance_stats['keynoteEngagements']}")
+
+            if contact_info.get('website'):
+                context_parts.append(f"Website: {contact_info['website']}")
+
+            enriched_context = "\n".join(context_parts)
+
+            prompt = f"""
+Generate exactly 3 compelling one-liner statements for a media kit "At a Glance" section.
+
+REQUIREMENTS:
+- Each line must be ONE complete sentence, professional and impactful
+- NO numbering, NO bullet points, NO asterisks, NO markdown
+- Follow this exact structure for the 3 items:
+
+**Item 1 - Authority/Credentials:**
+Focus on: Book authorship OR publication features OR newsletter/following OR media appearances
+Examples:
+- "Author of [Book Title]: [brief subtitle or description]"
+- "Featured in [X] publications including [names]"
+- "[X] newsletter subscribers with focus on [topic]"
+- "[X]+ podcast appearances discussing [main topic]"
+
+**Item 2 - Social Proof/Impact:**
+Focus on: Client results OR consulting experience OR measurable outcomes
+Examples:
+- "Consulted with [types of companies] on [specific topic/outcome]"
+- "Helped [X] companies achieve [specific measurable result]"
+- "[Specific impressive client result or transformation]"
+- "Delivered [X]% improvement in [metric] for clients in [industry]"
+
+**Item 3 - Entrepreneurial/Professional Background:**
+Focus on: Founder role OR years of experience OR company description
+Examples:
+- "Founder of [Company Name] - [what the company does in 5-7 words]"
+- "[X] years building/scaling [specific field or industry]"
+- "Built [Company/Product] that [specific achievement or reach]"
+
+CONTEXT FROM QUESTIONNAIRE:
+{enriched_context}
+
+FULL QUESTIONNAIRE DATA:
+{questionnaire_content[:1500]}
+
+Respond with EXACTLY 3 lines, no numbering, no bullets, just the statements separated by newlines. Each statement should be ONE sentence.
+"""
+
+            response = await self.gemini_service.create_message(
+                prompt,
+                workflow="media_kit_at_a_glance",
+                related_campaign_id=campaign_id
+            )
+
+            if response:
+                # Parse the response into lines
+                lines = [line.strip() for line in response.strip().split('\n') if line.strip()]
+
+                # Remove any numbering, bullets, or asterisks
+                cleaned_lines = []
+                for line in lines:
+                    # Remove common prefixes
+                    line = line.lstrip('123456789.-*•● \t')
+                    # Remove markdown asterisks
+                    line = line.replace('**', '').replace('*', '')
+                    if line:
+                        cleaned_lines.append(line)
+
+                # Ensure we have exactly 3 items
+                if len(cleaned_lines) >= 3:
+                    at_a_glance_items = cleaned_lines[:3]
+                    logger.info(f"Generated {len(at_a_glance_items)} at-a-glance items for campaign {campaign_id}")
+                    return at_a_glance_items
+                else:
+                    logger.warning(f"LLM returned {len(cleaned_lines)} items (expected 3) for campaign {campaign_id}")
+                    # Fallback to basic extraction if we don't have 3 items
+                    return self._fallback_at_a_glance(questionnaire_data, previous_appearances)
+            else:
+                logger.warning(f"Empty response from LLM for at-a-glance generation for campaign {campaign_id}")
+                return self._fallback_at_a_glance(questionnaire_data, previous_appearances)
+
+        except Exception as e:
+            logger.error(f"Error generating at-a-glance section for campaign {campaign_id}: {e}")
+            return self._fallback_at_a_glance(questionnaire_data, previous_appearances)
+
+    def _fallback_at_a_glance(
+        self,
+        questionnaire_data: Dict[str, Any],
+        previous_appearances: List[Dict[str, Any]]
+    ) -> List[str]:
+        """
+        Fallback method to generate basic at-a-glance items when AI fails.
+
+        Args:
+            questionnaire_data: Full questionnaire responses
+            previous_appearances: List of previous media appearances
+
+        Returns:
+            List of 3 basic statements
+        """
+        items = []
+
+        prof_bio = questionnaire_data.get('professionalBio', {})
+        social_proof = questionnaire_data.get('socialProof', {})
+        at_a_glance_stats = questionnaire_data.get('atAGlanceStats', {})
+
+        # Item 1: Media/Authority
+        if previous_appearances:
+            items.append(f"{len(previous_appearances)} podcast appearances as industry expert")
+        elif at_a_glance_stats.get('emailSubscribers'):
+            items.append(f"{at_a_glance_stats['emailSubscribers']} email subscribers")
+        else:
+            items.append("Recognized industry thought leader and speaker")
+
+        # Item 2: Social Proof/Impact
+        if social_proof.get('notableStats'):
+            items.append(social_proof['notableStats'])
+        elif at_a_glance_stats.get('keynoteEngagements'):
+            items.append(f"{at_a_glance_stats['keynoteEngagements']} keynote speaking engagements")
+        else:
+            items.append("Proven track record of client success and impact")
+
+        # Item 3: Experience/Background
+        if at_a_glance_stats.get('yearsOfExperience'):
+            years = at_a_glance_stats['yearsOfExperience']
+            items.append(f"{years} years of professional experience")
+        elif prof_bio.get('aboutWork'):
+            about = prof_bio['aboutWork']
+            items.append(about[:100] + "..." if len(about) > 100 else about)
+        else:
+            items.append("Experienced professional and industry expert")
+
+        return items[:3]  # Ensure exactly 3 items
+
     async def _generate_comprehensive_bio(self, questionnaire_content: str, campaign_id: uuid.UUID) -> Dict[str, str]:
         """Generate comprehensive bio sections using LLM."""
         try:
@@ -864,10 +1054,15 @@ Provide a 2-3 paragraph professional credibility statement that podcast hosts ca
             if not any(cs.get("title") == title for cs in custom_sections_list if isinstance(cs, dict)):
                 custom_sections_list.append({"title": title, "content": content})
 
-        # Process atAGlanceStats
-        at_a_glance_stats = questionnaire_responses.get("atAGlanceStats")
-        if isinstance(at_a_glance_stats, dict) and at_a_glance_stats:
-            add_custom_section("At a Glance Stats", at_a_glance_stats)
+        # Generate AI-powered "At a Glance" section (3 compelling one-liners)
+        logger.info(f"Generating At a Glance section for campaign {campaign_id}")
+        at_a_glance_items = await self._generate_at_a_glance_section(
+            questionnaire_responses,
+            questionnaire_content,
+            campaign_id
+        )
+        if at_a_glance_items:
+            add_custom_section("At a Glance", at_a_glance_items)
 
         # Process assets (otherAssets)
         assets_data = questionnaire_responses.get("assets")

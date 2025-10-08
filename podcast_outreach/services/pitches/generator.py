@@ -22,7 +22,7 @@ from langchain_core.exceptions import OutputParserException
 import anthropic
  
 # Project imports
-from podcast_outreach.config import ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY
+from podcast_outreach.config import ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY, BACKEND_URL
 from podcast_outreach.logging_config import get_logger
 from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.database.queries import media as media_queries
@@ -165,12 +165,19 @@ class PitchGeneratorService:
                 if talking_points and isinstance(talking_points, list):
                     talking_points_text = "\n".join([f"• {tp}" for tp in talking_points[:3]])
 
+                # Build media kit public URL if slug exists
+                media_kit_url = ""
+                slug = media_kit.get('slug')
+                if slug and media_kit.get('is_public', False):
+                    media_kit_url = f"https://www.podcastguestlaunch.com/media-kit/{slug}"
+
                 return {
                     'key_achievements': achievements_text,
                     'previous_appearances': appearances_text,
                     'social_media_stats': social_proof_text,
                     'structured_talking_points': talking_points_text,
                     'testimonials': media_kit.get('testimonials_section', ''),
+                    'media_kit_url': media_kit_url,
                     'raw_media_kit': media_kit  # Keep raw data for backward compatibility
                 }
         except Exception as e:
@@ -182,6 +189,7 @@ class PitchGeneratorService:
             'social_media_stats': '',
             'structured_talking_points': '',
             'testimonials': '',
+            'media_kit_url': '',
             'raw_media_kit': None
         }
 
@@ -452,7 +460,8 @@ class PitchGeneratorService:
             "social_media_stats": media_kit_data.get('social_media_stats', ''),
             "structured_talking_points": media_kit_data.get('structured_talking_points', ''),
             "testimonials": media_kit_data.get('testimonials', ''),
-            
+            "media_kit_url": media_kit_data.get('media_kit_url', ''),
+
             # Context Awareness
             "previous_context": previous_context,
             "context_guidelines": context_guidelines,
