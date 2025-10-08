@@ -116,9 +116,7 @@ Return ONLY one word:
         try:
             response = await self.gemini_service.create_message(
                 prompt=prompt,
-                model='gemini-2.0-flash',
-                max_tokens=10,  # We only need one word
-                temperature=0.1  # Very deterministic
+                model='gemini-2.0-flash'
             )
 
             response_clean = response.strip().upper()
