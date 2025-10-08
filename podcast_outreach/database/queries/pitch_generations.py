@@ -199,16 +199,27 @@ async def approve_pitch_generation(pitch_gen_id: int, reviewer_id: Optional[str]
 
                 # 3. Update the corresponding pitch record's approval status
                 # This assumes a pitch record already exists linked to this pitch_gen_id
+                # CRITICAL: Only set to 'ready_to_send' for initial pitches (sequence_number = 1)
+                # Follow-ups should be set to 'approved' and will be scheduled when previous pitch sends
                 pitch_record_query = """
-                UPDATE pitches
+                UPDATE pitches p
                 SET client_approval_status = 'approved',
-                    pitch_state = 'ready_to_send'
-                WHERE pitch_gen_id = $1
-                RETURNING pitch_id;
+                    pitch_state = CASE
+                        WHEN pg.sequence_number = 1 THEN 'ready_to_send'
+                        ELSE 'approved'
+                    END
+                FROM pitch_generations pg
+                WHERE p.pitch_gen_id = $1 AND pg.pitch_gen_id = $1
+                RETURNING p.pitch_id, pg.sequence_number, p.pitch_state;
                 """
                 updated_pitch_record = await conn.fetchrow(pitch_record_query, pitch_gen_id)
                 if updated_pitch_record:
-                    logger.info(f"Associated pitch record {updated_pitch_record['pitch_id']} updated to 'approved' and 'ready_to_send'.")
+                    pitch_state = updated_pitch_record['pitch_state']
+                    sequence = updated_pitch_record['sequence_number']
+                    if pitch_state == 'ready_to_send':
+                        logger.info(f"Associated pitch record {updated_pitch_record['pitch_id']} (seq {sequence}) updated to 'approved' and 'ready_to_send' (initial pitch).")
+                    else:
+                        logger.info(f"Associated pitch record {updated_pitch_record['pitch_id']} (seq {sequence}) updated to 'approved' (follow-up will be scheduled).")
                 else:
                     logger.warning(f"No associated pitch record found for pitch_gen_id {pitch_gen_id} to update approval status.")
 
