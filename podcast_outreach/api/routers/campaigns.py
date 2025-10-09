@@ -9,7 +9,8 @@ import logging
 # Import schemas
 from ..schemas.campaign_schemas import (
     CampaignCreate, CampaignUpdate, CampaignInDB, AnglesBioTriggerResponse,
-    QuestionnaireSubmitData, QuestionnaireDraftData, SmartSendSettings # <<< NEW IMPORT
+    QuestionnaireSubmitData, QuestionnaireDraftData, SmartSendSettings,
+    CampaignWithSubscription  # <<< NEW IMPORT
 )
 
 # Import modular queries
@@ -141,7 +142,7 @@ async def list_campaigns_api(
         if not user_person_id:
             logger.error(f"Client user {user.get('username')} missing person_id in token/session.")
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User profile incomplete.")
-        
+
         if person_id_query is not None and person_id_query != user_person_id:
             logger.warning(f"Client {user_person_id} attempted to access campaigns for person_id {person_id_query}.")
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Clients can only access their own campaigns.")
@@ -156,13 +157,31 @@ async def list_campaigns_api(
 
     try:
         campaigns_from_db = await campaign_queries.get_all_campaigns_from_db(
-            skip=skip, 
-            limit=limit, 
+            skip=skip,
+            limit=limit,
             person_id=target_person_id
         )
         return [CampaignInDB(**c) for c in campaigns_from_db]
     except Exception as e:
         logger.exception(f"Error in list_campaigns_api (target_person_id: {target_person_id}): {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+@router.get("/with-subscriptions", response_model=List[CampaignWithSubscription], summary="Get Campaigns with Subscription Info")
+async def get_campaigns_with_subscriptions_api(user: dict = Depends(get_admin_user)):
+    """
+    Retrieves all campaigns with enriched subscription information.
+    Admin access required.
+
+    Returns:
+        List of campaigns with client details and subscription plan information.
+        Each campaign includes: campaign_id, campaign_name, person_id, client_email,
+        client_name, and subscription_plan (free, paid_basic, or paid_premium).
+    """
+    try:
+        campaigns_data = await campaign_queries.get_campaigns_with_subscriptions()
+        return [CampaignWithSubscription(**campaign) for campaign in campaigns_data]
+    except Exception as e:
+        logger.exception(f"Error in get_campaigns_with_subscriptions_api: {e}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 @router.get("/{campaign_id}", response_model=CampaignInDB, summary="Get Specific Campaign")

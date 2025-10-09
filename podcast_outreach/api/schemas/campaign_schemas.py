@@ -108,3 +108,15 @@ class SmartSendSettings(BaseModel):
             if not isinstance(day, int) or day < 0 or day > 6:
                 raise ValueError(f"Each day must be an integer between 0 and 6, got {day}")
         return v
+
+class CampaignWithSubscription(BaseModel):
+    """Schema for campaign data enriched with subscription information."""
+    campaign_id: uuid.UUID
+    campaign_name: str
+    person_id: int
+    client_email: str
+    client_name: str
+    subscription_plan: str  # 'free', 'paid_basic', or 'paid_premium'
+
+    class Config:
+        from_attributes = True

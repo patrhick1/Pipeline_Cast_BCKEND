@@ -534,3 +534,33 @@ async def update_campaign_smart_send_settings(campaign_id: uuid.UUID, settings: 
         except Exception as e:
             logger.exception(f"Error updating Smart Send settings for campaign {campaign_id}: {e}")
             raise
+
+async def get_campaigns_with_subscriptions() -> List[Dict[str, Any]]:
+    """
+    Fetches all campaigns with enriched subscription information.
+    Returns campaign details along with client email, name, and subscription plan.
+    """
+    query = """
+    SELECT
+        c.campaign_id,
+        c.campaign_name,
+        c.person_id,
+        p.email AS client_email,
+        p.full_name AS client_name,
+        COALESCE(cp.plan_type, 'free') AS subscription_plan
+    FROM campaigns c
+    INNER JOIN people p ON c.person_id = p.person_id
+    LEFT JOIN client_profiles cp ON p.person_id = cp.person_id
+    ORDER BY c.created_at DESC;
+    """
+
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            rows = await conn.fetch(query)
+            result = [dict(row) for row in rows]
+            logger.info(f"Fetched {len(result)} campaigns with subscription information")
+            return result
+        except Exception as e:
+            logger.exception(f"Error fetching campaigns with subscriptions: {e}")
+            raise
