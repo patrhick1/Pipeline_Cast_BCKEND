@@ -122,15 +122,17 @@ async def get_campaigns_by_ids(campaign_ids: List[uuid.UUID]) -> Dict[uuid.UUID,
     """Batch fetch campaigns by multiple IDs for performance optimization."""
     if not campaign_ids:
         return {}
-    
+
     # Convert UUIDs to strings for the query
     campaign_id_strs = [str(cid) for cid in campaign_ids]
-    
+
     query = """
-    SELECT * FROM campaigns 
-    WHERE campaign_id = ANY($1::uuid[])
+    SELECT c.*, p.full_name AS client_name
+    FROM campaigns c
+    LEFT JOIN people p ON c.person_id = p.person_id
+    WHERE c.campaign_id = ANY($1::uuid[])
     """
-    
+
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         try:
@@ -145,7 +147,12 @@ async def get_campaigns_by_ids(campaign_ids: List[uuid.UUID]) -> Dict[uuid.UUID,
             return {}
 
 async def get_campaign_by_id(campaign_id: uuid.UUID, pool: Optional[asyncpg.Pool] = None) -> Optional[Dict[str, Any]]:
-    query = "SELECT * FROM campaigns WHERE campaign_id = $1;"
+    query = """
+    SELECT c.*, p.full_name AS client_name
+    FROM campaigns c
+    LEFT JOIN people p ON c.person_id = p.person_id
+    WHERE c.campaign_id = $1;
+    """
     if pool is None:
         pool = await get_db_pool()
     async with pool.acquire() as conn:
@@ -154,7 +161,7 @@ async def get_campaign_by_id(campaign_id: uuid.UUID, pool: Optional[asyncpg.Pool
             if not row:
                 logger.warning(f"Campaign not found: {campaign_id}")
                 return None
-            
+
             return _process_campaign_row(row, campaign_id)
         except Exception as e:
             logger.exception(f"Error fetching campaign {campaign_id}: {e}")

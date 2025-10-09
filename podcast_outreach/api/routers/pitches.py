@@ -1,6 +1,7 @@
 # podcast_outreach/api/routers/pitches.py
 
 import uuid
+import asyncio
 from fastapi import APIRouter, HTTPException, Depends, status, Query
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timedelta, timezone
@@ -1610,58 +1611,95 @@ async def generate_followups_bulk_for_campaign(
         for pitch in pitches_of_type:
             pitches_by_match[pitch['match_id']].append(pitch)
 
-        generator_service = PitchGeneratorService()
+        # Limit to the requested number of matches
+        matches_to_process = list(pitches_by_match.items())[:limit]
+
+        # Helper function for generating a single follow-up with concurrency control
+        async def generate_single_followup(match_id: int, parent_pitch: Dict[str, Any], semaphore: asyncio.Semaphore):
+            """Generate a single follow-up pitch with rate limiting."""
+            async with semaphore:
+                try:
+                    # Determine the appropriate template based on user role and pitch type
+                    selected_template_id = get_followup_template_id(
+                        pitch_type=next_pitch_type,
+                        user=user,
+                        requested_template_id=template_id
+                    )
+
+                    # Create a new generator service instance for this task
+                    # (Each concurrent task gets its own service instance to avoid shared state issues)
+                    generator_service = PitchGeneratorService()
+
+                    # Generate the follow-up
+                    result = await generator_service.generate_pitch_for_match(
+                        match_id=match_id,
+                        pitch_template_id=selected_template_id,
+                        pitch_type=next_pitch_type,
+                        parent_pitch_gen_id=parent_pitch['pitch_gen_id'],
+                        follow_up_delay_days=3  # Default delay (3 business days)
+                    )
+
+                    if result.get("status") == "success":
+                        return {
+                            "success": True,
+                            "match_id": match_id,
+                            "pitch_gen_id": result.get("pitch_gen_id"),
+                            "pitch_type": next_pitch_type,
+                            "parent_pitch_id": parent_pitch['pitch_gen_id']
+                        }
+                    else:
+                        return {
+                            "success": False,
+                            "match_id": match_id,
+                            "error": result.get("message", "Unknown error")
+                        }
+
+                except Exception as e:
+                    logger.error(f"Error generating follow-up for match {match_id}: {e}")
+                    return {
+                        "success": False,
+                        "match_id": match_id,
+                        "error": str(e)
+                    }
+
+        # Create semaphore for concurrency control (max 2 concurrent AI generations)
+        # This prevents overwhelming the Claude API and database connection pool
+        # IMPORTANT: Each pitch generation makes 2 API calls (body + subject line)
+        # So 2 concurrent tasks = up to 4 concurrent API connections
+        # Anthropic API tier limit appears to be ~5-6 concurrent connections
+        # Reduced from 3 to 2 after observing rate limit errors with overlapping API calls
+        semaphore = asyncio.Semaphore(2)
+
+        # Create tasks for parallel execution
+        tasks = [
+            generate_single_followup(match_id, match_pitches[0], semaphore)
+            for match_id, match_pitches in matches_to_process
+        ]
+
+        # Execute all tasks in parallel
+        logger.info(f"Starting parallel generation of {len(tasks)} follow-ups for campaign {campaign_id}")
+        generation_results = await asyncio.gather(*tasks, return_exceptions=False)
+
+        # Process results
         results = {"successful": [], "failed": [], "skipped": []}
-        generated_count = 0
-
-        for match_id, match_pitches in pitches_by_match.items():
-            # Stop if we've reached the limit
-            if generated_count >= limit:
-                break
-
-            try:
-                # Get the parent pitch (should be only one of the specified type per match)
-                parent_pitch = match_pitches[0]  # Already filtered by pitch_type and no children
-
-                # No need to check for existing follow-up - query already filtered those out
-                # via only_without_children=True parameter
-
-                # Determine the appropriate template based on user role and pitch type
-                selected_template_id = get_followup_template_id(
-                    pitch_type=next_pitch_type,
-                    user=user,
-                    requested_template_id=template_id
-                )
-
-                # Generate the follow-up
-                result = await generator_service.generate_pitch_for_match(
-                    match_id=match_id,
-                    pitch_template_id=selected_template_id,
-                    pitch_type=next_pitch_type,
-                    parent_pitch_gen_id=parent_pitch['pitch_gen_id'],
-                    follow_up_delay_days=3  # Default delay (3 business days)
-                )
-
-                if result.get("status") == "success":
-                    results["successful"].append({
-                        "match_id": match_id,
-                        "pitch_gen_id": result.get("pitch_gen_id"),
-                        "pitch_type": next_pitch_type,
-                        "parent_pitch_id": parent_pitch['pitch_gen_id']
-                    })
-                    generated_count += 1
-                else:
-                    results["failed"].append({
-                        "match_id": match_id,
-                        "error": result.get("message", "Unknown error")
-                    })
-
-            except Exception as e:
-                logger.error(f"Error generating follow-up for match {match_id}: {e}")
-                results["failed"].append({
-                    "match_id": match_id,
-                    "error": str(e)
+        for gen_result in generation_results:
+            if gen_result.get("success"):
+                results["successful"].append({
+                    "match_id": gen_result["match_id"],
+                    "pitch_gen_id": gen_result["pitch_gen_id"],
+                    "pitch_type": gen_result["pitch_type"],
+                    "parent_pitch_id": gen_result["parent_pitch_id"]
                 })
+            else:
+                results["failed"].append({
+                    "match_id": gen_result["match_id"],
+                    "error": gen_result["error"]
+                })
+
+        logger.info(
+            f"Parallel generation completed for campaign {campaign_id}: "
+            f"{len(results['successful'])} successful, {len(results['failed'])} failed"
+        )
 
         return {
             "status": "completed",
