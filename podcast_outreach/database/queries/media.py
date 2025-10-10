@@ -1406,6 +1406,44 @@ def calculate_data_completeness(media_data: Dict[str, Any]) -> float:
         'host_names', 'total_episodes', 'audience_size',
         'podcast_twitter_url', 'podcast_linkedin_url', 'podcast_instagram_url'
     ]
-    
+
     filled_fields = sum(1 for field in important_fields if media_data.get(field))
     return round((filled_fields / len(important_fields)) * 100, 2)
+
+async def get_media_by_spotify_id(spotify_id: str, pool: Optional[asyncpg.Pool] = None) -> Optional[Dict[str, Any]]:
+    """
+    Get media by Spotify ID for deduplication.
+    Used to detect duplicates when discovering podcasts.
+    """
+    query = "SELECT * FROM media WHERE podcast_spotify_id = $1 LIMIT 1;"
+    if pool is None:
+        pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            row = await conn.fetchrow(query, spotify_id)
+            if not row:
+                logger.debug(f"Media not found by Spotify ID: {spotify_id}")
+                return None
+            return dict(row)
+        except Exception as e:
+            logger.exception(f"Error fetching media by Spotify ID {spotify_id}: {e}")
+            raise
+
+async def get_media_by_itunes_id(itunes_id: str, pool: Optional[asyncpg.Pool] = None) -> Optional[Dict[str, Any]]:
+    """
+    Get media by iTunes ID for deduplication.
+    Used to detect duplicates when discovering podcasts.
+    """
+    query = "SELECT * FROM media WHERE itunes_id = $1 LIMIT 1;"
+    if pool is None:
+        pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            row = await conn.fetchrow(query, itunes_id)
+            if not row:
+                logger.debug(f"Media not found by iTunes ID: {itunes_id}")
+                return None
+            return dict(row)
+        except Exception as e:
+            logger.exception(f"Error fetching media by iTunes ID {itunes_id}: {e}")
+            raise

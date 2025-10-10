@@ -251,7 +251,7 @@ class MediaKitOperationsService:
                 logger.info(f"   - GDoc keywords: {len(updated_campaign.get('gdoc_keywords', []))} keywords")
                 logger.info(f"   - Final keywords: {len(updated_campaign.get('campaign_keywords', []))} keywords")
                 logger.info(f"   - Ideal podcast description: {'✓' if updated_campaign.get('ideal_podcast_description') else '✗'}")
-                logger.info(f"   - Embedding: {'✓' if updated_campaign.get('embedding') else '✗'}")
+                logger.info(f"   - Embedding: {'✓' if updated_campaign.get('embedding') is not None else '✗'}")
 
             # Check if media kit was created
             media_kit_service = MediaKitGenerator()
@@ -266,7 +266,7 @@ class MediaKitOperationsService:
                 "bio_generated": bool(updated_campaign.get('campaign_bio')) if updated_campaign else False,
                 "angles_generated": bool(updated_campaign.get('campaign_angles')) if updated_campaign else False,
                 "ideal_podcast_description_generated": bool(updated_campaign.get('ideal_podcast_description')) if updated_campaign else False,
-                "embedding_generated": bool(updated_campaign.get('embedding')) if updated_campaign else False,
+                "embedding_generated": (updated_campaign.get('embedding') is not None) if updated_campaign else False,
                 "media_kit_generated": bool(media_kit),
                 "media_kit_slug": media_kit.get('slug') if media_kit else None,
                 "media_kit_id": str(media_kit.get('media_kit_id')) if media_kit else None

@@ -460,8 +460,17 @@ Ensure no other text, conversation, or markdown (like asterisks) is included bey
                 "short_bio": "Expert guest."
             }
     
+    def _find_section_marker(self, content_lower: str, markers: List[str]) -> int:
+        """Find the position of the earliest section marker (case-insensitive)."""
+        positions = []
+        for marker in markers:
+            pos = content_lower.find(marker)
+            if pos != -1:
+                positions.append(pos)
+        return min(positions) if positions else -1
+
     def _parse_gdoc_bio_sections(self, gdoc_content: str) -> Dict[str, str]:
-        """Parse GDoc bio content to extract Full, Summary, and Short bio sections."""
+        """Parse bio content flexibly to extract Full, Summary, and Short bio sections."""
         try:
             # Initialize sections
             bio_sections = {
@@ -469,58 +478,80 @@ Ensure no other text, conversation, or markdown (like asterisks) is included bey
                 "summary_bio": "",
                 "short_bio": ""
             }
-            
-            # Extract FULL BIO (between **1. FULL BIO** and **2. SUMMARY BIO**)
-            full_bio_match = re.search(
-                r'\*\*1\.\s*FULL BIO[^:]*:\*\*\s*\n+(.*?)(?=\*\*2\.\s*SUMMARY BIO)', 
-                gdoc_content, 
-                re.DOTALL | re.IGNORECASE
-            )
-            if full_bio_match:
-                bio_sections["full_bio"] = full_bio_match.group(1).strip()
-            
-            # Extract SUMMARY BIO (between **2. SUMMARY BIO** and **3. SHORT BIO**)
-            summary_bio_match = re.search(
-                r'\*\*2\.\s*SUMMARY BIO[^:]*:\*\*\s*\n+(.*?)(?=\*\*3\.\s*SHORT BIO)', 
-                gdoc_content, 
-                re.DOTALL | re.IGNORECASE
-            )
-            if summary_bio_match:
-                bio_sections["summary_bio"] = summary_bio_match.group(1).strip()
-            
-            # Extract SHORT BIO (after **3. SHORT BIO** until separator or end)
-            short_bio_match = re.search(
-                r'\*\*3\.\s*SHORT BIO[^:]*:\*\*\s*\n+(.*?)(?=={3,}|---|Website:|Email:|$)', 
-                gdoc_content, 
-                re.DOTALL | re.IGNORECASE
-            )
-            if short_bio_match:
-                bio_sections["short_bio"] = short_bio_match.group(1).strip()
-            
-            # Clean up extracted content - preserve paragraph breaks but clean extra whitespace
+
+            # Work with lowercase for marker detection
+            content_lower = gdoc_content.lower()
+
+            # Find section markers (case-insensitive, flexible formats)
+            full_markers = ["1. full bio", "full bio:", "**1. full bio", "full-bio"]
+            summary_markers = ["2. summary bio", "summary bio:", "**2. summary bio", "summary-bio"]
+            short_markers = ["3. short bio", "short bio:", "**3. short bio", "short-bio"]
+
+            full_start = self._find_section_marker(content_lower, full_markers)
+            summary_start = self._find_section_marker(content_lower, summary_markers)
+            short_start = self._find_section_marker(content_lower, short_markers)
+
+            # If we found at least the full bio marker
+            if full_start != -1:
+                # Find where the actual content starts (after the marker line)
+                full_line_end = gdoc_content.find('\n', full_start)
+                if full_line_end == -1:
+                    full_line_end = full_start + 20  # Fallback
+
+                # Extract full bio (from marker to summary marker, or to short marker, or to end)
+                if summary_start != -1:
+                    bio_sections["full_bio"] = gdoc_content[full_line_end:summary_start].strip()
+                elif short_start != -1:
+                    bio_sections["full_bio"] = gdoc_content[full_line_end:short_start].strip()
+                else:
+                    bio_sections["full_bio"] = gdoc_content[full_line_end:].strip()
+
+                # Extract summary bio
+                if summary_start != -1:
+                    summary_line_end = gdoc_content.find('\n', summary_start)
+                    if summary_line_end == -1:
+                        summary_line_end = summary_start + 20
+
+                    if short_start != -1:
+                        bio_sections["summary_bio"] = gdoc_content[summary_line_end:short_start].strip()
+                    else:
+                        bio_sections["summary_bio"] = gdoc_content[summary_line_end:].strip()
+
+                # Extract short bio
+                if short_start != -1:
+                    short_line_end = gdoc_content.find('\n', short_start)
+                    if short_line_end == -1:
+                        short_line_end = short_start + 20
+
+                    bio_sections["short_bio"] = gdoc_content[short_line_end:].strip()
+
+            # Clean up extracted content
             for key in bio_sections:
                 if bio_sections[key]:
-                    # Preserve paragraph breaks (double newlines) but clean up excessive spacing
-                    bio_sections[key] = re.sub(r'\n{3,}', '\n\n', bio_sections[key])  # Max 2 newlines
+                    # Remove common footer markers
+                    bio_sections[key] = re.sub(r'(={3,}|---|Website:|Email:).*$', '', bio_sections[key], flags=re.DOTALL).strip()
+                    # Preserve paragraph breaks but clean up excessive spacing
+                    bio_sections[key] = re.sub(r'\n{3,}', '\n\n', bio_sections[key])
                     bio_sections[key] = bio_sections[key].strip()
-            
-            # If no sections found, check if the content already has the clean format
+
+            # Fallback: if no sections found, put entire content in full_bio
             if not any(bio_sections.values()):
-                # Remove any metadata lines and separators
+                logger.warning("No bio section markers found, using entire content as full_bio")
+                # Clean up the content
                 content = gdoc_content
                 content = re.sub(r'^.*?Generated:.*?\n', '', content, flags=re.MULTILINE)
                 content = re.sub(r'={3,}', '', content)
                 content = re.sub(r'(---|Website:|Email:).*$', '', content, flags=re.DOTALL)
-                content = content.strip()
-                
-                # If it starts with a name, it might be the cleaned bio already
-                if content and not content.startswith('**'):
-                    bio_sections["full_bio"] = content
-            
+                bio_sections["full_bio"] = content.strip()
+
+            logger.info(f"Parsed bio sections: full_bio={len(bio_sections['full_bio'])} chars, "
+                       f"summary_bio={len(bio_sections['summary_bio'])} chars, "
+                       f"short_bio={len(bio_sections['short_bio'])} chars")
+
             return bio_sections
-            
+
         except Exception as e:
-            logger.error(f"Error parsing GDoc bio sections: {e}")
+            logger.error(f"Error parsing bio sections: {e}", exc_info=True)
             return {
                 "full_bio": gdoc_content,
                 "summary_bio": "",
@@ -1141,6 +1172,14 @@ Provide a 2-3 paragraph professional credibility statement that podcast hosts ca
             else:
                 logger.info(f"GDoc bio not available or failed to fetch, generating bio with LLM for campaign {campaign_id}")
                 bio_sections = await self._generate_comprehensive_bio(questionnaire_content, campaign_id)
+
+                # Generate summary_bio if not present (it won't be from _generate_comprehensive_bio)
+                if bio_sections.get("long_bio") and not bio_sections.get("summary_bio"):
+                    logger.info(f"Generating summary_bio from long_bio for campaign {campaign_id}")
+                    bio_sections["summary_bio"] = await self._generate_summary_bio_from_long(
+                        bio_sections["long_bio"],
+                        campaign_id
+                    )
             
             # Generate Introduction
             # Prioritize GDoc bio content if available for the introduction source

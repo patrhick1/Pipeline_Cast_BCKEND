@@ -211,43 +211,70 @@ class MediaFetcher:
             return None
 
     async def _get_existing_media_by_identifiers(self, initial_data: Dict[str, Any], source_api: str) -> Optional[Dict[str, Any]]:
-        rss_url = None
+        """
+        Multi-tier deduplication strategy - checks identifiers in order of stability:
+        TIER 1A: Spotify ID (17% coverage, 100% reliable - stable cross-platform identifier)
+        TIER 1B: iTunes ID (28% coverage, very reliable - stable Apple identifier)
+        TIER 2: RSS URL (100% coverage, less stable - can change with migrations/redirects)
+        TIER 3: API ID + Source (fallback - source-specific identifier)
+        """
+
+        # TIER 1A: Spotify ID (most stable cross-platform identifier)
+        spotify_id = initial_data.get('podcast_spotify_id')
+        if spotify_id and str(spotify_id).strip():
+            spotify_id = str(spotify_id).strip()
+            logger.debug(f"_get_existing_media (source: {source_api}): Checking TIER 1A - Spotify ID: {spotify_id}")
+            existing = await media_queries.get_media_by_spotify_id(spotify_id, pool=self.db_pool)
+            if existing:
+                logger.info(f"_get_existing_media (source: {source_api}): FOUND by Spotify ID - media_id: {existing['media_id']}, name: {existing.get('name')}")
+                return existing
+
+        # TIER 1B: iTunes ID (very stable Apple identifier)
+        itunes_id = initial_data.get('itunes_id') or initial_data.get('podcast_itunes_id')
+        if itunes_id and str(itunes_id).strip() and str(itunes_id) != '0':
+            itunes_id = str(itunes_id).strip()
+            logger.debug(f"_get_existing_media (source: {source_api}): Checking TIER 1B - iTunes ID: {itunes_id}")
+            existing = await media_queries.get_media_by_itunes_id(itunes_id, pool=self.db_pool)
+            if existing:
+                logger.info(f"_get_existing_media (source: {source_api}): FOUND by iTunes ID - media_id: {existing['media_id']}, name: {existing.get('name')}")
+                return existing
+
+        # TIER 2: RSS URL (universal but less stable due to migrations/redirects)
+        rss_url = initial_data.get('rss') or initial_data.get('rss_url')
+        if rss_url and str(rss_url).strip():
+            rss_url = str(rss_url).strip()
+            logger.debug(f"_get_existing_media (source: {source_api}): Checking TIER 2 - RSS URL: {rss_url}")
+            existing = await media_queries.get_media_by_rss_url_from_db(rss_url, pool=self.db_pool)
+            if existing:
+                logger.info(f"_get_existing_media (source: {source_api}): FOUND by RSS URL - media_id: {existing['media_id']}, name: {existing.get('name')}")
+                return existing
+
+        # TIER 3: API ID + Source (source-specific fallback)
         api_id_val = None
-        
         if source_api == "ListenNotes":
-            rss_url = initial_data.get('rss')
             api_id_val = str(initial_data.get('id', '')).strip()
         elif source_api == "PodscanFM":
-            rss_url = initial_data.get('rss_url')
             api_id_val = str(initial_data.get('podcast_id', '')).strip()
 
-        # Enhanced Logging
-        logger.debug(f"_get_existing_media (source: {source_api}): Checking with api_id_val='{api_id_val}', rss_url='{rss_url}'")
-
-        existing_media = None
-        if rss_url:
-            logger.debug(f"_get_existing_media (source: {source_api}): Attempting fetch by RSS: {rss_url}")
-            existing_media = await media_queries.get_media_by_rss_url_from_db(rss_url, pool=self.db_pool)
-            logger.debug(f"_get_existing_media (source: {source_api}): Result from RSS fetch for '{rss_url}': {'Found (media_id: ' + str(existing_media.get('media_id')) + ')' if existing_media else 'Not Found'}")
-        
-        if not existing_media and api_id_val and source_api:
-            logger.debug(f"_get_existing_media (source: {source_api}): Not found by RSS (or RSS not provided). Attempting fetch by api_id='{api_id_val}'")
-            pool = self.db_pool if self.db_pool else await get_db_pool() 
+        if api_id_val and source_api:
+            logger.debug(f"_get_existing_media (source: {source_api}): Checking TIER 3 - API ID: {api_id_val}")
+            pool = self.db_pool if self.db_pool else await get_db_pool()
             async with pool.acquire() as conn:
                 query_existing_api = "SELECT * FROM media WHERE api_id = $1 AND source_api = $2;"
                 try:
                     row = await conn.fetchrow(query_existing_api, api_id_val, source_api)
                     if row:
                         existing_media = dict(row)
-                        logger.debug(f"_get_existing_media (source: {source_api}): Found by api_id. Media ID: {existing_media.get('media_id')}")
-                    else:
-                        logger.debug(f"_get_existing_media (source: {source_api}): Not found by api_id.")
+                        logger.info(f"_get_existing_media (source: {source_api}): FOUND by API ID - media_id: {existing_media.get('media_id')}, name: {existing_media.get('name')}")
+                        return existing_media
                 except Exception as e:
-                    logger.error(f"_get_existing_media (source: {source_api}): DB error fetching by api_id {api_id_val}: {e}")
-        
-        if not existing_media:
-            logger.debug(f"_get_existing_media (source: {source_api}): NO existing media found by any identifier for item based on api_id_val '{api_id_val}' / rss '{rss_url}'.")
-        return existing_media
+                    logger.error(f"_get_existing_media (source: {source_api}): DB error fetching by API ID {api_id_val}: {e}")
+
+        # No match found in any tier
+        podcast_name = initial_data.get('title_original') or initial_data.get('podcast_name') or initial_data.get('name') or 'Unknown'
+        logger.info(f"_get_existing_media (source: {source_api}): NO MATCH FOUND for '{podcast_name}' - this is a NEW podcast")
+        logger.debug(f"_get_existing_media (source: {source_api}): Checked - Spotify: {spotify_id or 'N/A'}, iTunes: {itunes_id or 'N/A'}, RSS: {rss_url or 'N/A'}, API: {api_id_val or 'N/A'}")
+        return None
 
     async def _enrich_podcast_data(self, initial_data: Dict[str, Any], source_api: str, existing_media_from_db: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         enriched: Dict[str, Any] = {}

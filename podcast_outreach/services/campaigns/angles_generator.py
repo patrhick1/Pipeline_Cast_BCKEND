@@ -307,24 +307,34 @@ NOTABLE STATISTICS/METRICS:
 PREVIOUS MEDIA FEATURES:
 {data['previous_features']}
 
-Create three versions of their bio:
+Create three versions of their bio using the EXACT format below.
 
-1. **FULL BIO** (2-3 paragraphs):
+CRITICAL: You MUST use these exact headers for the response to be parsed correctly:
+**1. FULL BIO:**
+**2. SUMMARY BIO:**
+**3. SHORT BIO:**
+
+Format your response EXACTLY as follows:
+
+**1. FULL BIO:**
+[Write 2-3 compelling paragraphs here that:
 - Start with a powerful hook about who they are and their expertise
 - Include their professional journey and key achievements
 - Highlight what makes them unique in their field
 - End with their current focus and mission
-- Make it compelling and story-driven
+- Make it compelling and story-driven]
 
-2. **SUMMARY BIO** (2 paragraphs):
-- Concise version highlighting their expertise and authority
+**2. SUMMARY BIO:**
+[Write 2 concise paragraphs here that:
+- Highlight their expertise and authority
 - Include 1-2 key achievements or credentials
-- Focus on what value they bring to audiences
+- Focus on what value they bring to audiences]
 
-3. **SHORT BIO** (Under 280 characters):
-- Twitter-friendly version
+**3. SHORT BIO:**
+[Write under 280 characters that:
 - Include their main expertise and one standout credential
 - Must be punchy and memorable
+- Twitter-friendly version]
 
 IMPORTANT GUIDELINES:
 - Write in third person
@@ -333,6 +343,7 @@ IMPORTANT GUIDELINES:
 - Make each bio compelling and podcast-host friendly
 - Focus on what makes them an interesting guest
 - Include quantifiable results where available
+- DO NOT add any introductory text or explanations - start directly with **1. FULL BIO:**
 
 Generate the bios now:"""
         
