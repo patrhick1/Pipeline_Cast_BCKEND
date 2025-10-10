@@ -167,10 +167,10 @@ async def list_campaigns_api(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 @router.get("/with-subscriptions", response_model=List[CampaignWithSubscription], summary="Get Campaigns with Subscription Info")
-async def get_campaigns_with_subscriptions_api(user: dict = Depends(get_admin_user)):
+async def get_campaigns_with_subscriptions_api(user: dict = Depends(get_staff_user)):
     """
     Retrieves all campaigns with enriched subscription information.
-    Admin access required.
+    Staff/Admin access required.
 
     Returns:
         List of campaigns with client details and subscription plan information.
