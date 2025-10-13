@@ -458,9 +458,9 @@ async def get_non_host_people_from_db(skip: int = 0, limit: int = 100) -> List[D
     Fetches all people who are not hosts (clients, admins, staff, etc.)
     """
     query = """
-    SELECT * FROM people 
-    WHERE role != 'host' OR role IS NULL 
-    ORDER BY created_at DESC 
+    SELECT * FROM people
+    WHERE role != 'host' OR role IS NULL
+    ORDER BY created_at DESC
     OFFSET $1 LIMIT $2;
     """
     pool = await get_db_pool()
@@ -471,3 +471,65 @@ async def get_non_host_people_from_db(skip: int = 0, limit: int = 100) -> List[D
         except Exception as e:
             logger.exception(f"Error fetching non-host people: {e}")
             return []
+
+# Email change verification storage (temporary - could be moved to a dedicated table in production)
+_EMAIL_CHANGE_TOKENS: Dict[str, Dict[str, Any]] = {}
+
+async def store_email_change_token(person_id: int, new_email: str, token: str, expires_at: datetime) -> bool:
+    """
+    Stores an email change verification token temporarily.
+    In production, this should be stored in a dedicated database table.
+    """
+    try:
+        _EMAIL_CHANGE_TOKENS[token] = {
+            "person_id": person_id,
+            "new_email": new_email,
+            "expires_at": expires_at
+        }
+        logger.info(f"Stored email change token for person {person_id} to new email {new_email}")
+        return True
+    except Exception as e:
+        logger.exception(f"Error storing email change token: {e}")
+        return False
+
+async def verify_and_update_email(token: str) -> Optional[Dict[str, Any]]:
+    """
+    Verifies the email change token and updates the person's email if valid.
+    Returns the updated person record on success, None on failure.
+    """
+    token_data = _EMAIL_CHANGE_TOKENS.get(token)
+
+    if not token_data:
+        logger.warning(f"Email change token not found: {token[:8]}...")
+        return None
+
+    # Check if token has expired
+    if token_data["expires_at"] < datetime.utcnow():
+        logger.warning(f"Email change token expired for person {token_data['person_id']}")
+        del _EMAIL_CHANGE_TOKENS[token]
+        return None
+
+    person_id = token_data["person_id"]
+    new_email = token_data["new_email"]
+
+    # Check if new email is already in use
+    existing_person = await get_person_by_email_from_db(new_email)
+    if existing_person and existing_person["person_id"] != person_id:
+        logger.warning(f"Email {new_email} is already in use by another person")
+        del _EMAIL_CHANGE_TOKENS[token]
+        return None
+
+    # Update both email and dashboard_username to keep them synchronized
+    updated_person = await update_person_in_db(person_id, {
+        "email": new_email,
+        "dashboard_username": new_email
+    })
+
+    if updated_person:
+        # Clear the token after successful update
+        del _EMAIL_CHANGE_TOKENS[token]
+        logger.info(f"Successfully updated email for person {person_id} to {new_email}")
+        return updated_person
+    else:
+        logger.error(f"Failed to update email for person {person_id}")
+        return None

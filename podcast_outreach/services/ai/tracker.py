@@ -40,6 +40,19 @@ COST_RATES = {
         'input': 0.00025,  # Per 1K input tokens ($0.25 per 1M)
         'output': 0.002  # Per 1K output tokens ($2.00 per 1M)
     },
+    # OpenAI Embedding models
+    'text-embedding-3-small': {
+        'input': 0.00002,  # Per 1K tokens ($0.02 per 1M) - RECOMMENDED
+        'output': 0  # Embeddings don't have output tokens
+    },
+    'text-embedding-3-large': {
+        'input': 0.00010,  # Per 1K tokens ($0.10 per 1M)
+        'output': 0
+    },
+    'text-embedding-ada-002': {
+        'input': 0.0001,  # Per 1K tokens ($0.10 per 1M) - DEPRECATED, use 3-small instead
+        'output': 0
+    },
     # Anthropic models
     'claude-3-5-haiku-20241022': {
         'input': 0.00025,  # Per 1K input tokens

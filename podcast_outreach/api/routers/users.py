@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Request, Backgrou
 from typing import Dict, Any, Optional, List
 from pydantic import EmailStr, BaseModel, Field
 
-from ..schemas.person_schemas import PersonInDB, PersonCreate, PersonUpdate
+from ..schemas.person_schemas import PersonInDB, PersonCreate, PersonUpdate, EmailChangeRequest, EmailChangeVerification
 from ..schemas.settings_schemas import (
     UserDataExportResponse, 
     AccountDeletionRequest, 
@@ -234,6 +234,99 @@ async def change_my_password(
     
     logger.info(f"Password successfully changed for user {person_id} ({current_user.get('username')})")
     return {"message": "Password updated successfully."}
+
+@router.post("/me/request-email-change", status_code=status.HTTP_202_ACCEPTED, summary="Request Email Change")
+async def request_email_change(
+    request_data: EmailChangeRequest,
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Request to change email address. Requires current password verification.
+    Sends verification email to the NEW email address.
+    """
+    person_id = current_user.get("person_id")
+    current_email = current_user.get("username")
+
+    if not person_id or not current_email:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not authenticated.")
+
+    # Get user record to verify current password
+    user_record = await people_queries.get_person_by_id_from_db(person_id)
+    if not user_record or not user_record.get("dashboard_password_hash"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="User account issue or password not set.")
+
+    # Verify current password
+    if not verify_password(request_data.current_password, user_record["dashboard_password_hash"]):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Current password is incorrect.")
+
+    # Check if new email is the same as current
+    if request_data.new_email.lower() == current_email.lower():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="New email is the same as current email.")
+
+    # Check if new email is already in use by another user
+    existing_user = await people_queries.get_person_by_email_from_db(request_data.new_email)
+    if existing_user and existing_user["person_id"] != person_id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email address is already in use.")
+
+    # Generate verification token
+    verification_token = secrets.token_urlsafe(32)
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+
+    # Store token
+    success = await people_queries.store_email_change_token(
+        person_id=person_id,
+        new_email=request_data.new_email,
+        token=verification_token,
+        expires_at=expires_at
+    )
+
+    if not success:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to process email change request.")
+
+    # Send verification email to NEW email address
+    email_subject = "Verify Your New Email Address - PGL System"
+    email_body = f"""
+    <p>Hello {user_record.get('full_name', 'User')},</p>
+    <p>You requested to change your email address from <strong>{current_email}</strong> to <strong>{request_data.new_email}</strong>.</p>
+    <p>To confirm this change, please use the following verification token within the next hour:</p>
+    <p><strong>Token:</strong> {verification_token}</p>
+    <p>If you did not request this change, please ignore this email and your email address will remain unchanged.</p>
+    <p>Regards,<br>The PGL System Team</p>
+    """
+
+    # Use background task to send email
+    background_tasks.add_task(email_service.send_email, request_data.new_email, email_subject, email_body)
+
+    logger.info(f"Email change requested for person {person_id} from {current_email} to {request_data.new_email}")
+    return {
+        "message": f"Verification email sent to {request_data.new_email}. Please check your inbox and verify within 1 hour.",
+        "new_email": request_data.new_email
+    }
+
+@router.post("/verify-email-change", response_model=PersonInDB, summary="Verify Email Change")
+async def verify_email_change(
+    verification_data: EmailChangeVerification,
+    request: Request
+):
+    """
+    Verifies the email change token and updates the user's email address.
+    """
+    updated_person = await people_queries.verify_and_update_email(verification_data.token)
+
+    if not updated_person:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired verification token, or email is already in use."
+        )
+
+    # Update session with new email if user is logged in
+    if request.session and request.session.get("person_id") == updated_person["person_id"]:
+        request.session["username"] = updated_person["email"]
+        logger.info(f"Updated session email for person {updated_person['person_id']}")
+
+    logger.info(f"Email successfully changed for person {updated_person['person_id']} to {updated_person['email']}")
+    return PersonInDB(**updated_person)
 
 # --- Data Export Endpoint ---
 async def perform_data_export_task(user_id: int, user_email: str, stop_flag: threading.Event):

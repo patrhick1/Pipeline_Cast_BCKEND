@@ -60,10 +60,18 @@ class UserProfileUpdate(BaseModel): # Specific schema for user updating their ow
     website: Optional[str] = None # Assuming 'website' is a field in your 'people' table
     location: Optional[str] = None # Assuming 'location' is a field in your 'people' table
     timezone: Optional[str] = None # Assuming 'timezone' is a field in your 'people' table
+    profile_image_url: Optional[str] = None # Profile image URL from S3
     notification_settings: Optional[Dict[str, bool]] = None
 
 class PersonSetPassword(BaseModel):
     password: str = Field(min_length=8, description="New password for the person (min 8 characters)")
+
+class EmailChangeRequest(BaseModel):
+    current_password: str = Field(..., description="Current password for verification")
+    new_email: str = Field(..., description="New email address to change to")
+
+class EmailChangeVerification(BaseModel):
+    token: str = Field(..., min_length=32, description="Verification token sent to new email")
 
 class Person(PersonBase):
     id: int

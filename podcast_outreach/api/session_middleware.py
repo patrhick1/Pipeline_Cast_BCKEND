@@ -8,6 +8,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 from podcast_outreach.logging_config import get_logger
+from podcast_outreach.utils.pii_masking import mask_email
 
 logger = get_logger(__name__)
 
@@ -71,7 +72,7 @@ class SessionInactivityMiddleware(BaseHTTPMiddleware):
                         # Check if session has exceeded absolute timeout
                         if session_age > timedelta(days=SESSION_ABSOLUTE_TIMEOUT_DAYS):
                             logger.warning(
-                                f"Session for user '{username}' exceeded absolute timeout "
+                                f"Session for user '{mask_email(username)}' exceeded absolute timeout "
                                 f"({SESSION_ABSOLUTE_TIMEOUT_DAYS} days). Clearing session."
                             )
                             request.session.clear()
@@ -94,8 +95,8 @@ class SessionInactivityMiddleware(BaseHTTPMiddleware):
                         # Check if session has been inactive too long
                         if time_since_activity > timedelta(hours=SESSION_INACTIVITY_TIMEOUT_HOURS):
                             logger.info(
-                                f"Session for user '{username}' expired due to inactivity "
-                                f"({SESSION_INACTIVITY_TIMEOUT_HOURS} hours). Last activity: {last_activity_str}"
+                                f"Session for user '{mask_email(username)}' expired due to inactivity "
+                                f"({SESSION_INACTIVITY_TIMEOUT_HOURS} hours)"
                             )
                             request.session.clear()
                             return JSONResponse(
@@ -119,8 +120,8 @@ class SessionInactivityMiddleware(BaseHTTPMiddleware):
                 # We do this before calling the endpoint to ensure it's always updated
                 request.session["last_activity"] = current_time.isoformat()
                 
-                # Log activity tracking (debug level to avoid noise)
-                logger.debug(f"Updated last_activity for user '{username}' at {current_time.isoformat()}")
+                # Log activity tracking (debug level to avoid noise, with PII masking)
+                logger.debug(f"Updated last_activity for user '{mask_email(username)}'")
         
         # Proceed with the request
         response = await call_next(request)

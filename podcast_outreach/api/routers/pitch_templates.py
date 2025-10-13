@@ -50,7 +50,7 @@ async def list_pitch_templates(skip: int = 0, limit: int = 100):
 
 @router.get("/{template_id_str}", response_model=schemas.PitchTemplateInDB)
 async def get_pitch_template(
-    template_id_str: str = Path(..., description="The ID of the pitch template to retrieve", min_length=3, max_length=100, regex=r"^[a-zA-Z0-9_-]+$")
+    template_id_str: str = Path(..., description="The ID of the pitch template to retrieve", min_length=3, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$")
 ):
     """Retrieve a specific pitch template by its ID."""
     template_db = await queries.get_template_by_id(template_id_str)
@@ -63,7 +63,7 @@ async def get_pitch_template(
 
 @router.put("/{template_id_str}", response_model=schemas.PitchTemplateInDB)
 async def update_pitch_template(
-    template_id_str: str = Path(..., description="The ID of the pitch template to update", min_length=3, max_length=100, regex=r"^[a-zA-Z0-9_-]+$"),
+    template_id_str: str = Path(..., description="The ID of the pitch template to update", min_length=3, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$"),
     template_update: schemas.PitchTemplateUpdate = Body(...),
     current_user: Dict[str, Any] = Depends(get_current_user) # For logging who updated, if needed
 ):
@@ -95,7 +95,7 @@ async def update_pitch_template(
 
 @router.delete("/{template_id_str}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_pitch_template(
-    template_id_str: str = Path(..., description="The ID of the pitch template to delete", min_length=3, max_length=100, regex=r"^[a-zA-Z0-9_-]+$"),
+    template_id_str: str = Path(..., description="The ID of the pitch template to delete", min_length=3, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$"),
     # current_user: Dict[str, Any] = Depends(get_admin_user) # Example: Only admins can delete
 ):
     """Delete a pitch template by its ID. (Requires admin privileges if get_admin_user is used)."""

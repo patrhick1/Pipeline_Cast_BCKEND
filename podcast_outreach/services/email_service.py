@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 class EmailService:
     """Email service for sending transactional emails"""
-    
+
     def __init__(self):
         # Configure these via environment variables
         self.smtp_server = os.getenv('SMTP_SERVER', 'smtp.gmail.com')
@@ -24,9 +24,62 @@ class EmailService:
         self.from_name = os.getenv('EMAIL_FROM_NAME', 'PGL System')
         self.frontend_url = os.getenv('FRONTEND_ORIGIN', 'http://localhost:5173')
         self.support_email = os.getenv('EMAIL_SUPPORT_ADDRESS', 'support@podcastguestlaunch.com')
-        
+
         # Debug logging
         logger.info(f"Email service initialized for from_email: {self.from_email}")
+
+    async def _should_send_email(self, person_id: int, email_type: str) -> bool:
+        """
+        Check if we should send an email to a user based on their notification preferences.
+
+        Args:
+            person_id: The person ID to check preferences for
+            email_type: Type of email - one of: 'podcastMatches', 'applicationUpdates',
+                       'weeklyReports', 'marketingEmails', or 'always' for security emails
+
+        Returns:
+            bool: True if email should be sent, False otherwise
+        """
+        # Always send security-related emails (password reset, verification, etc.)
+        if email_type == 'always':
+            return True
+
+        try:
+            # Import here to avoid circular dependency
+            from ..database.queries import people as people_queries
+
+            # Get user's notification settings
+            person = await people_queries.get_person_by_id_from_db(person_id)
+
+            if not person:
+                logger.warning(f"Person {person_id} not found when checking email preferences")
+                return True  # Default to sending if user not found (shouldn't happen)
+
+            notification_settings = person.get('notification_settings', {})
+
+            # If notification_settings is empty or None, default to allowing emails
+            if not notification_settings:
+                logger.info(f"Person {person_id} has no notification settings, defaulting to allow")
+                return True
+
+            # Check master switch first
+            email_notifications_enabled = notification_settings.get('emailNotifications', True)
+            if not email_notifications_enabled:
+                logger.info(f"Person {person_id} has emailNotifications disabled")
+                return False
+
+            # Check specific email type preference
+            type_enabled = notification_settings.get(email_type, True)
+            if not type_enabled:
+                logger.info(f"Person {person_id} has {email_type} notifications disabled")
+                return False
+
+            return True
+
+        except Exception as e:
+            logger.error(f"Error checking notification preferences for person {person_id}: {e}")
+            # Default to sending email if check fails (fail-open for user experience)
+            return True
     
     async def send_password_reset_email(self, to_email: str, reset_token: str) -> bool:
         """Send password reset email with reset link"""
@@ -171,9 +224,16 @@ class EmailService:
             logger.error(f"Failed to send verification email to {to_email}: {e}")
             return False
     
-    async def send_welcome_email(self, to_email: str, full_name: str, campaign_id: str, campaign_name: str) -> bool:
+    async def send_welcome_email(self, to_email: str, full_name: str, campaign_id: str, campaign_name: str, person_id: Optional[int] = None) -> bool:
         """Send welcome/onboarding email after email verification"""
         try:
+            # Check notification preferences if person_id provided
+            if person_id:
+                should_send = await self._should_send_email(person_id, 'applicationUpdates')
+                if not should_send:
+                    logger.info(f"Skipping welcome email for person {person_id} - notifications disabled")
+                    return False
+
             # Email content
             subject = "Welcome to PGL! Let's get you started 🚀"
             
@@ -254,9 +314,16 @@ class EmailService:
             logger.error(f"Failed to send welcome email to {to_email}: {e}")
             return False
     
-    async def send_campaign_created_email(self, to_email: str, full_name: str, campaign_id: str, campaign_name: str) -> bool:
+    async def send_campaign_created_email(self, to_email: str, full_name: str, campaign_id: str, campaign_name: str, person_id: Optional[int] = None) -> bool:
         """Send campaign created notification (for OAuth users who skip email verification)"""
         try:
+            # Check notification preferences if person_id provided
+            if person_id:
+                should_send = await self._should_send_email(person_id, 'applicationUpdates')
+                if not should_send:
+                    logger.info(f"Skipping campaign created email for person {person_id} - notifications disabled")
+                    return False
+
             # Email content
             subject = "Your campaign is ready! Next steps inside →"
             

@@ -24,6 +24,7 @@ from ...database.queries import auth_queries
 from ...database.queries import email_verification_queries
 from ...database.queries import onboarding_queries
 from ...config import FRONTEND_ORIGIN, FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
+from ...utils.pii_masking import mask_email, mask_user_id
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -59,12 +60,12 @@ async def register_user(registration_data: UserRegistration):
     if existing_user:
         # If user exists with non-prospect role - conflict
         if existing_user.get('role') != 'prospect':
-            logger.warning(f"Registration attempt for existing {existing_user.get('role')} account: {registration_data.email}")
+            logger.warning(f"Registration attempt for existing {existing_user.get('role')} account: {mask_email(registration_data.email)}")
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Account already exists with this email address.")
-        
+
         # If user exists and is a prospect - convert them to client
         elif existing_user.get('role') == 'prospect':
-            logger.info(f"Auto-converting existing prospect {existing_user['person_id']} to client for email: {registration_data.email}")
+            logger.info(f"Auto-converting existing prospect {mask_user_id(existing_user['person_id'])} to client for email: {mask_email(registration_data.email)}")
             
             person_update_data = {
                 "full_name": registration_data.full_name,
@@ -136,7 +137,7 @@ async def register_user(registration_data: UserRegistration):
 
     else:
         # --- Standard New User Registration ---
-        logger.info(f"Creating new user account for email: {registration_data.email}")
+        logger.info(f"Creating new user account for email: {mask_email(registration_data.email)}")
 
         new_person_data = {
             "full_name": registration_data.full_name,
@@ -183,11 +184,11 @@ async def register_user(registration_data: UserRegistration):
             )
             
             if email_sent:
-                logger.info(f"Verification email sent to {created_person['email']}")
+                logger.info(f"Verification email sent to {mask_email(created_person['email'])}")
             else:
-                logger.warning(f"Failed to send verification email to {created_person['email']}")
+                logger.warning(f"Failed to send verification email to {mask_email(created_person['email'])}")
         
-        logger.info(f"New client registered: {created_person['email']} (ID: {created_person['person_id']})")
+        logger.info(f"New client registered: {mask_email(created_person['email'])} (ID: {mask_user_id(created_person['person_id'])})")
         return {
             "message": "Registration successful! Please check your email to verify your account.",
             "user_id": created_person["person_id"],
@@ -209,11 +210,11 @@ async def _ensure_client_profile_exists(person_id: int, full_name: str):
             created_profile = await client_profile_queries.create_client_profile(person_id, plan_type='free')
             
             if created_profile:
-                logger.info(f"Created client profile for {full_name} (person_id: {person_id}) with {created_profile.get('weekly_match_allowance')} weekly discoveries")
+                logger.info(f"Created client profile for {full_name} (person_id: {mask_user_id(person_id)}) with {created_profile.get('weekly_match_allowance')} weekly discoveries")
             else:
-                logger.error(f"Failed to create client profile for {full_name} (person_id: {person_id})")
+                logger.error(f"Failed to create client profile for {full_name} (person_id: {mask_user_id(person_id)})")
         else:
-            logger.debug(f"Client profile already exists for {full_name} (person_id: {person_id})")
+            logger.debug(f"Client profile already exists for {full_name} (person_id: {mask_user_id(person_id)})")
             
     except Exception as e:
         logger.error(f"Error ensuring client profile for person_id {person_id}: {e}")

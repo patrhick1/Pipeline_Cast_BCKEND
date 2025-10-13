@@ -460,7 +460,7 @@ def create_episode_embeddings_table(conn):
         chunk_text TEXT NOT NULL, -- The text that was embedded
         chunk_tokens INTEGER, -- Number of tokens in this chunk
         embedding VECTOR(1536) NOT NULL, -- The embedding vector
-        embedding_model VARCHAR(100) DEFAULT 'text-embedding-ada-002', -- Model used
+        embedding_model VARCHAR(100) DEFAULT 'text-embedding-3-small', -- Model used (default: text-embedding-3-small)
         created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
 
@@ -838,7 +838,10 @@ def create_pitches_table(conn):
         click_count INTEGER DEFAULT 0,
         scheduled_send_at TIMESTAMPTZ,
         send_status VARCHAR(50) DEFAULT 'pending',
-        sequence_status VARCHAR(50) DEFAULT 'active'
+        sequence_status VARCHAR(50) DEFAULT 'active',
+        -- Retry mechanism fields
+        retry_count INTEGER DEFAULT 0,
+        last_retry_at TIMESTAMPTZ
     );
     CREATE INDEX IF NOT EXISTS idx_pitches_campaign_id ON pitches (campaign_id);
     CREATE INDEX IF NOT EXISTS idx_pitches_media_id ON pitches (media_id);
@@ -1476,15 +1479,43 @@ def create_match_notification_log_table(conn):
         sent_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         created_at          TIMESTAMPTZ DEFAULT NOW()
     );
-    
+
     -- Index for checking when we last sent notification for a campaign
-    CREATE INDEX IF NOT EXISTS idx_notification_log_campaign_sent 
+    CREATE INDEX IF NOT EXISTS idx_notification_log_campaign_sent
         ON match_notification_log(campaign_id, sent_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_notification_log_person 
+    CREATE INDEX IF NOT EXISTS idx_notification_log_person
         ON match_notification_log(person_id, sent_at DESC);
     """
     execute_sql(conn, sql_statement)
     print("Table MATCH_NOTIFICATION_LOG created/ensured.")
+
+def create_admin_global_settings_table(conn):
+    """Creates ADMIN_GLOBAL_SETTINGS table for storing global system settings"""
+    sql_statement = """
+    CREATE TABLE IF NOT EXISTS admin_global_settings (
+        setting_key VARCHAR(100) PRIMARY KEY,
+        setting_value JSONB NOT NULL,
+        description TEXT,
+        updated_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_by INTEGER REFERENCES people(person_id) ON DELETE SET NULL
+    );
+
+    -- Index for faster lookups
+    CREATE INDEX IF NOT EXISTS idx_admin_global_settings_updated_at
+        ON admin_global_settings(updated_at DESC);
+
+    -- Insert default smart send global schedule if not exists
+    INSERT INTO admin_global_settings (setting_key, setting_value, description)
+    VALUES (
+        'smart_send_global_schedule',
+        '{"days": [0, 1, 2, 3, 4], "start_time": "09:00", "end_time": "17:00", "timezone": "UTC"}'::jsonb,
+        'Global schedule for DFY (paid_premium) smart send campaigns. Days: 0=Mon, 6=Sun. Times in HH:MM format.'
+    )
+    ON CONFLICT (setting_key) DO NOTHING;
+    """
+    execute_sql(conn, sql_statement)
+    print("Table ADMIN_GLOBAL_SETTINGS created/ensured with default smart send schedule.")
+    apply_timestamp_update_trigger(conn, "admin_global_settings")
 
 def drop_all_tables(conn):
     """Drops all known tables in the database, in an order suitable for dependencies if CASCADE is not fully effective."""
@@ -1622,7 +1653,9 @@ def create_all_tables():
         create_conversation_insights_table(conn) # Depends on CHATBOT_CONVERSATIONS
         # Create notification tracking table
         create_match_notification_log_table(conn) # Depends on CAMPAIGNS, PEOPLE
-        
+        # Create admin global settings table
+        create_admin_global_settings_table(conn) # Depends on PEOPLE (optional FK)
+
         print("All tables checked/created successfully.")
     except psycopg2.Error as e:
         print(f"A database error occurred during table creation: {e}")

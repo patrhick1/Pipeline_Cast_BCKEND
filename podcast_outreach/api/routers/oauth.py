@@ -26,6 +26,7 @@ class OAuthProviderResponse(BaseModel):
     connected: bool
     email: Optional[str] = None
     connected_at: Optional[str] = None
+    is_only_auth_method: Optional[bool] = None  # True if this is the only way user can log in
 
 @router.get("/{provider}/authorize", summary="Initiate OAuth Login")
 async def oauth_authorize(provider: str, request: Request):
@@ -162,40 +163,53 @@ async def disconnect_oauth_provider(
     """
     try:
         person_id = current_user["person_id"]
-        
+
         # Get person details
         person = await people_queries.get_person_by_id_from_db(person_id)
         if not person:
             raise HTTPException(status_code=404, detail="User not found")
-        
+
+        # Get all OAuth connections
+        connections = await oauth_queries.get_oauth_connections(person_id)
+
+        # Check if this provider is connected
+        provider_connection = next((c for c in connections if c["provider"] == provider), None)
+        if not provider_connection:
+            raise HTTPException(status_code=400, detail=f"{provider} is not connected to your account")
+
         # Check if user has a password
         has_password = bool(person.get("dashboard_password_hash"))
-        
-        # If no password and trying to disconnect primary OAuth
-        if not has_password and person.get("oauth_provider") == provider:
+
+        # Check if this is the only auth method
+        is_only_auth_method = not has_password and len(connections) == 1
+
+        # If this is the only auth method, require a password
+        if is_only_auth_method:
             if not password:
                 raise HTTPException(
                     status_code=400,
                     detail="You must set a password before disconnecting your only login method"
                 )
-            
+
             # Verify the provided password meets requirements
             if len(password) < 8:
                 raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
-            
+
             # Set the password
             from ..dependencies import hash_password
             hashed_password = hash_password(password)
             await people_queries.update_person_in_db(person_id, {"dashboard_password_hash": hashed_password})
-        
+            logger.info(f"Password set for user {person_id} before disconnecting {provider}")
+
         # Disconnect the provider
         success = await oauth_service.disconnect_provider(person_id, provider)
-        
+
         if not success:
             raise HTTPException(status_code=400, detail="Failed to disconnect provider")
-        
+
+        logger.info(f"Successfully disconnected {provider} for user {person_id}")
         return {"message": f"Successfully disconnected {provider}"}
-        
+
     except HTTPException:
         raise
     except ValueError as e:
@@ -213,26 +227,37 @@ async def get_oauth_providers(
     """
     try:
         person_id = current_user["person_id"]
-        
+
+        # Get person details to check if they have a password
+        person = await people_queries.get_person_by_id_from_db(person_id)
+        has_password = bool(person.get("dashboard_password_hash"))
+
         # Get all OAuth connections
         connections = await oauth_queries.get_oauth_connections(person_id)
-        
+
         # Build response for available providers
         providers = ["google"]  # Add more providers here as you implement them
-        
+
         response = []
         for provider in providers:
             connection = next((c for c in connections if c["provider"] == provider), None)
-            
+
+            # Determine if this is the only auth method
+            # It's the only auth method if: connected AND no password AND only one OAuth connection
+            is_only_auth = False
+            if connection and not has_password and len(connections) == 1:
+                is_only_auth = True
+
             response.append(OAuthProviderResponse(
                 provider=provider,
                 connected=bool(connection),
                 email=connection["provider_email"] if connection else None,
-                connected_at=connection["connected_at"].isoformat() if connection else None
+                connected_at=connection["connected_at"].isoformat() if connection else None,
+                is_only_auth_method=is_only_auth
             ))
-        
+
         return response
-        
+
     except Exception as e:
         logger.error(f"Error getting OAuth providers: {e}")
         raise HTTPException(status_code=500, detail="Failed to get OAuth providers")

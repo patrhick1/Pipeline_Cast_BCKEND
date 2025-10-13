@@ -20,6 +20,7 @@ ONE_HOUR_IN_SECONDS = 3600
 # Project-specific imports from the new structure
 from podcast_outreach.config import ENABLE_LLM_TEST_DASHBOARD, PORT, FRONTEND_ORIGIN, IS_PRODUCTION # Import FRONTEND_ORIGIN
 from podcast_outreach.logging_config import setup_logging, get_logger
+from podcast_outreach.utils.pii_masking import mask_email
 from podcast_outreach.api.dependencies import (
     authenticate_user_details,
     prepare_session_data,
@@ -60,7 +61,7 @@ from podcast_outreach.api.routers import oauth
 from podcast_outreach.api.routers import nylas_webhooks, inbox, drafts, metrics
 from podcast_outreach.api.routers import discovery as discovery_router, health
 # Add admin router
-from podcast_outreach.api.routers import admin, admin_inbox
+from podcast_outreach.api.routers import admin, admin_inbox, admin_settings
 # Add staff operations router
 from podcast_outreach.api.routers import staff_operations
 
@@ -300,6 +301,7 @@ app.include_router(discovery_router.router)
 app.include_router(admin.router)
 app.include_router(admin.callback_router)  # OAuth callbacks don't need authentication
 app.include_router(admin_inbox.router)  # Admin inbox for managing shared account emails
+app.include_router(admin_settings.router)  # Admin settings for global configuration (smart send schedule, etc.)
 app.include_router(staff_operations.router)  # Staff operations (client accounts, media kits)
 
 
@@ -331,7 +333,7 @@ async def login(
     session_data = prepare_session_data(user_details)
     request.session.update(session_data) # StarletteSessionMiddleware provides request.session
 
-    logger.info(f"User '{user_details['username']}' logged in via form. Session data set.")
+    logger.info(f"User '{mask_email(user_details['username'])}' logged in via form. Session data set.")
 
     # RedirectResponse will carry the session cookie set by the middleware
     return RedirectResponse(url="/admin", status_code=status.HTTP_303_SEE_OTHER)

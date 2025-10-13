@@ -16,6 +16,7 @@ from ...database.connection import get_db_pool
 from ...database.queries.billing import BillingQueries
 from ...config import FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
 from ...services.stripe_service import StripeService
+from ...utils.pii_masking import mask_email, mask_user_id, safe_log_user
 
 logger = logging.getLogger(__name__)
 
@@ -142,9 +143,9 @@ async def get_subscription(current_user: dict = Depends(get_current_user)):
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         try:
-            # Log current user data for debugging
-            logger.info(f"Getting subscription for user: {current_user.get('username')}, person_id: {current_user.get('person_id')}")
-            logger.debug(f"Current user data: {current_user}")
+            # Log current user data for debugging (with PII masking)
+            logger.info(f"Getting subscription for user: {mask_email(current_user.get('username'))}, person_id: {mask_user_id(current_user.get('person_id'))}")
+            logger.debug(f"Current user data: {safe_log_user(current_user)}")
             
             # Get client profile
             client_profile = await conn.fetchrow("""
@@ -152,7 +153,7 @@ async def get_subscription(current_user: dict = Depends(get_current_user)):
             """, current_user['person_id'])
             
             if not client_profile:
-                logger.info(f"No client profile found for person_id: {current_user['person_id']}")
+                logger.info(f"No client profile found for person_id: {mask_user_id(current_user['person_id'])}")
                 return SubscriptionResponse(
                     subscription_id=None,
                     plan_type='free',

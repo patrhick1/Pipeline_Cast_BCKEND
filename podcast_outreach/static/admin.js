@@ -1705,7 +1705,7 @@ async function handleUploadQuestionnaire() {
 
         if (response.success) {
             const resultDiv = document.getElementById('questionnaireUploadResult');
-            const mediaKitUrl = response.media_kit_slug ? `${BACKEND_URL}/media-kit/${response.media_kit_slug}` : null;
+            const mediaKitUrl = response.media_kit_slug ? `${FRONTEND_ORIGIN}/media-kit/${response.media_kit_slug}` : null;
 
             resultDiv.innerHTML = `
                 <div class="alert alert-success">

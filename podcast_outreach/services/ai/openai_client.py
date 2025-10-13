@@ -318,7 +318,7 @@ class OpenAIService: # Keeping original class name for compatibility
                     logger.error(f"Error in create_chat_completion after {max_retries} retries: {e}")
                     raise Exception(f"Failed to generate chat completion using OpenAI API: {e}") from last_exception
 
-    async def get_embedding(self, text: str, model: str = "text-embedding-ada-002", workflow: str = "embedding", **kwargs) -> Optional[List[float]]:
+    async def get_embedding(self, text: str, model: str = "text-embedding-3-small", workflow: str = "embedding", **kwargs) -> Optional[List[float]]:
         start_time = time.time()
         try:
             text = text.replace("\n", " ") # OpenAI recommends replacing newlines
@@ -333,15 +333,14 @@ class OpenAIService: # Keeping original class name for compatibility
                 self.client.embeddings.create, input=[text], model=model
             )
             embedding = response.data[0].embedding
-            
-            # Estimate tokens for embeddings (input only)
-            # OpenAI's ada-002 counts tokens differently, but this is a rough estimate for logging
-            tokens_in = len(text) // 4 
-            
+
+            # Get actual token count from response (more accurate than estimation)
+            tokens_in = response.usage.total_tokens
+
             await ai_tracker.log_usage(
                 workflow=workflow,
                 model=model,
-                tokens_in=tokens_in, 
+                tokens_in=tokens_in,
                 tokens_out=0, # Embeddings don't have "output tokens" in the same way
                 execution_time=(time.time() - start_time),
                 endpoint="openai.embeddings.create"

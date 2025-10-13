@@ -31,7 +31,7 @@ class ChunkedEmbeddingService:
     """
 
     # Optimal chunk size for embeddings (in tokens)
-    # Ada-002 has a max of 8191 tokens, but smaller chunks often work better for retrieval
+    # text-embedding-3-small has a max of 8191 tokens, but smaller chunks often work better for retrieval
     # Reduced chunk size to ensure proper splitting of episodes
     DEFAULT_CHUNK_SIZE = 800  # Tokens per chunk (approx 3200 chars)
     DEFAULT_CHUNK_OVERLAP = 100  # Overlap between chunks for context preservation
@@ -45,7 +45,7 @@ class ChunkedEmbeddingService:
             chunking_strategy: One of "recursive", "semantic", or "token"
         """
         self.openai_service = OpenAIService()
-        self.tokenizer = tiktoken.encoding_for_model("text-embedding-ada-002")
+        self.tokenizer = tiktoken.encoding_for_model("text-embedding-3-small")
         self.chunking_strategy = chunking_strategy
 
         # Initialize the appropriate text splitter
@@ -53,7 +53,10 @@ class ChunkedEmbeddingService:
             # Semantic chunker groups text by meaning
             import os
             openai_api_key = os.getenv("OPENAI_API_KEY")
-            self.embeddings = OpenAIEmbeddings(openai_api_key=openai_api_key)
+            self.embeddings = OpenAIEmbeddings(
+                openai_api_key=openai_api_key,
+                model="text-embedding-3-small"
+            )
             self.text_splitter = SemanticChunker(
                 self.embeddings,
                 breakpoint_threshold_type="percentile",  # or "standard_deviation", "interquartile"
@@ -268,7 +271,7 @@ class ChunkedEmbeddingService:
                             chunk['text'],  # Store full chunk text - no truncation
                             chunk['tokens'],
                             embedding_str,  # Use the formatted string
-                            'text-embedding-ada-002'
+                            'text-embedding-3-small'
                             )
 
                             result['chunks_created'] += 1

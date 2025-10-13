@@ -55,7 +55,7 @@ class MatchNotificationService:
                 FROM match_notification_log
                 GROUP BY campaign_id
             )
-            SELECT 
+            SELECT
                 pm.*,
                 p.email,
                 p.full_name,
@@ -67,14 +67,23 @@ class MatchNotificationService:
             JOIN people p ON pm.person_id = p.person_id
             LEFT JOIN client_profiles cp ON p.person_id = cp.person_id
             LEFT JOIN notification_tracking nt ON pm.campaign_id = nt.campaign_id
-            WHERE 
-                -- Check if notifications are enabled
+            WHERE
+                -- Check if notifications are enabled (legacy boolean)
                 (cp.match_notification_enabled IS NULL OR cp.match_notification_enabled = true)
+                -- Check if email notifications are enabled in user preferences (JSONB)
+                AND (
+                    p.notification_settings IS NULL
+                    OR p.notification_settings = '{}'::jsonb
+                    OR (
+                        COALESCE((p.notification_settings->>'emailNotifications')::boolean, true) = true
+                        AND COALESCE((p.notification_settings->>'podcastMatches')::boolean, true) = true
+                    )
+                )
                 -- Check if we've reached the threshold (default 30)
                 AND pm.pending_count >= COALESCE(cp.match_notification_threshold, 30)
                 -- Don't send more than once per week for the same campaign
                 AND (
-                    nt.last_notification_sent IS NULL 
+                    nt.last_notification_sent IS NULL
                     OR nt.last_notification_sent < NOW() - INTERVAL '7 days'
                 )
             """
@@ -99,10 +108,17 @@ class MatchNotificationService:
             campaign_name = campaign_data['campaign_name']
             pending_count = campaign_data['pending_count']
             plan_type = campaign_data.get('plan_type', 'free')
-            
+            person_id = campaign_data['person_id']
+
+            # Check if user wants to receive match notifications
+            should_send = await self.email_service._should_send_email(person_id, 'podcastMatches')
+            if not should_send:
+                logger.info(f"Skipping match notification for person {person_id} - notifications disabled")
+                return False
+
             # Get some sample matches for the email
             sample_matches = await self._get_sample_matches(campaign_id, limit=5)
-            
+
             # Send the email
             success = await self.email_service.send_match_notification_email(
                 to_email=email,
@@ -112,16 +128,16 @@ class MatchNotificationService:
                 sample_matches=sample_matches,
                 plan_type=plan_type
             )
-            
+
             if success:
                 # Log the notification
-                await self._log_notification(campaign_id, campaign_data['person_id'], pending_count)
+                await self._log_notification(campaign_id, person_id, pending_count)
                 logger.info(f"Sent match notification to {email} for campaign {campaign_id}")
             else:
                 logger.error(f"Failed to send match notification to {email}")
-                
+
             return success
-            
+
         except Exception as e:
             logger.error(f"Error sending match notification: {e}", exc_info=True)
             return False

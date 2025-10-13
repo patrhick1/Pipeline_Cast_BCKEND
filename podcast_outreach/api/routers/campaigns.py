@@ -297,8 +297,22 @@ async def configure_smart_send_api(
     if user.get("role") == "client":
         from podcast_outreach.database.queries import client_profiles as client_profile_queries
         client_profile = await client_profile_queries.get_client_profile_by_person_id(user.get("person_id"))
-        if not client_profile or client_profile.get("plan_type") not in ["paid_basic", "paid_premium"]:
+
+        if not client_profile:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Client profile not found.")
+
+        plan_type = client_profile.get("plan_type")
+
+        # Check if user has a paid plan
+        if plan_type not in ["paid_basic", "paid_premium"]:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Smart Send is a paid feature. Please upgrade your plan.")
+
+        # Paid_premium clients cannot configure smart send (auto-managed by admin)
+        if plan_type == "paid_premium":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Smart Send is automatically managed for Premium (DFY) clients. Your pitches are sent automatically during business hours. Contact support if you need to adjust the sending schedule."
+            )
 
     # 3. Update database
     try:
