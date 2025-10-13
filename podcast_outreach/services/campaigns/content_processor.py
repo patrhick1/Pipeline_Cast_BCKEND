@@ -280,10 +280,11 @@ class ClientContentProcessor:
             else:
                 logger.info(f"Campaign {campaign_id} already has ideal podcast description")
 
-            # Process podcast transcriptions
-            transcription_results = await self._process_podcast_transcriptions(campaign_id, questionnaire_responses)
-            if transcription_results:
-                logger.info(f"Processed {len(transcription_results)} podcast transcriptions for campaign {campaign_id}")
+            # Process podcast transcriptions - DISABLED (audio download/transcription not needed)
+            # transcription_results = await self._process_podcast_transcriptions(campaign_id, questionnaire_responses)
+            # if transcription_results:
+            #     logger.info(f"Processed {len(transcription_results)} podcast transcriptions for campaign {campaign_id}")
+            logger.info(f"Podcast transcription disabled for campaign {campaign_id} - skipping audio processing")
 
         # 3. Aggregate Text for Embedding
         text_segments = []
