@@ -82,7 +82,7 @@ async def get_smart_send_global_schedule(
     try:
         schedule = await settings_queries.get_smart_send_global_schedule()
         logger.info(f"Admin {user.get('person_id')} retrieved smart send global schedule")
-        return schedule
+        return SmartSendGlobalSchedule(**schedule)
     except Exception as e:
         logger.error(f"Error retrieving smart send global schedule: {e}")
         raise HTTPException(
