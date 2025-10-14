@@ -3,6 +3,7 @@
 import logging
 from datetime import datetime, time, timezone, timedelta
 import asyncio
+import random
 
 from podcast_outreach.database.connection import get_db_pool
 from podcast_outreach.database.queries import campaigns as campaign_queries
@@ -162,9 +163,14 @@ async def run_smart_send_for_campaigns():
                             # Handle retry logic with exponential backoff
                             await _handle_send_failure(pitch, result.get('message'))
 
-                        # Add 5-minute delay between sends for ESP best practice
-                        # This prevents Gmail from flagging accounts as spam due to burst sending
-                        await asyncio.sleep(300)  # 5 minutes
+                        # Dynamic delay between sends for ESP best practice
+                        # Base: 8 mins + Random: 3-5 mins = Total: 11-13 mins
+                        # This prevents predictable timing patterns and improves deliverability
+                        base_delay = 480  # 8 minutes
+                        random_delay = random.randint(180, 300)  # 3-5 minutes
+                        total_delay = base_delay + random_delay  # 11-13 minutes
+                        logger.info(f"Smart Send | Waiting {total_delay // 60} minutes {total_delay % 60} seconds before next send")
+                        await asyncio.sleep(total_delay)
 
                     except Exception as e:
                         logger.exception(f"Smart Send | Error sending pitch {pitch['pitch_id']}: {e}")
