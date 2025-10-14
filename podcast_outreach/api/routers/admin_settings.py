@@ -126,8 +126,9 @@ async def update_smart_send_global_schedule(
             f"days={schedule.days}, start={schedule.start_time}, end={schedule.end_time}"
         )
 
-        # Return the updated schedule (setting_value is already a dict from JSONB)
-        return updated_schedule['setting_value']
+        # Return the updated schedule as a Pydantic model
+        # setting_value is guaranteed to be a dict after our query function processes it
+        return SmartSendGlobalSchedule(**updated_schedule['setting_value'])
     except Exception as e:
         logger.error(f"Error updating smart send global schedule: {e}")
         raise HTTPException(

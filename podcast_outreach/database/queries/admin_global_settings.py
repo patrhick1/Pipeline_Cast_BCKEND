@@ -20,6 +20,8 @@ async def get_setting(setting_key: str) -> Optional[Dict[str, Any]]:
         Dict containing setting_key, setting_value (as dict), updated_at
         or None if not found
     """
+    import json
+
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         result = await conn.fetchrow(
@@ -31,7 +33,11 @@ async def get_setting(setting_key: str) -> Optional[Dict[str, Any]]:
             setting_key
         )
         if result:
-            return dict(result)
+            result_dict = dict(result)
+            # Ensure setting_value is a dict, not a JSON string
+            if isinstance(result_dict.get('setting_value'), str):
+                result_dict['setting_value'] = json.loads(result_dict['setting_value'])
+            return result_dict
         return None
 
 
@@ -87,12 +93,13 @@ async def update_setting(
         setting_value: The value as a dictionary (will be stored as JSONB)
 
     Returns:
-        Dict containing the updated setting record
+        Dict containing the updated setting record with setting_value as a dict
     """
+    import json
+
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         # Convert dict to JSON string for JSONB column
-        import json
         value_json = json.dumps(setting_value)
 
         result = await conn.fetchrow(
@@ -111,7 +118,11 @@ async def update_setting(
 
         if result:
             logger.info(f"Successfully updated setting '{setting_key}'")
-            return dict(result)
+            result_dict = dict(result)
+            # Ensure setting_value is a dict, not a JSON string
+            if isinstance(result_dict.get('setting_value'), str):
+                result_dict['setting_value'] = json.loads(result_dict['setting_value'])
+            return result_dict
         else:
             logger.error(f"Failed to update setting '{setting_key}'")
             raise Exception(f"Failed to update setting '{setting_key}'")
