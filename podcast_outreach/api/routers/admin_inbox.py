@@ -35,6 +35,35 @@ router = APIRouter(
     tags=["Admin Inbox"]
 )
 
+
+# --- Request Schemas ---
+
+class UpdateThreadFolderRequest(BaseModel):
+    folder: str  # inbox, archive, trash, sent, etc.
+
+
+class CreateDraftRequest(BaseModel):
+    to: List[str]
+    subject: str
+    body: str
+    cc: Optional[List[str]] = None
+    bcc: Optional[List[str]] = None
+    thread_id: Optional[str] = None
+    reply_to_message_id: Optional[str] = None
+    scheduled_send_at: Optional[datetime] = None
+
+
+class UpdateDraftRequest(BaseModel):
+    to: Optional[List[str]] = None
+    cc: Optional[List[str]] = None
+    bcc: Optional[List[str]] = None
+    subject: Optional[str] = None
+    body: Optional[str] = None
+    scheduled_send_at: Optional[datetime] = None
+
+
+# --- Helper Functions ---
+
 async def get_grant_id_for_account(account_id: int) -> str:
     """
     Helper function to get grant_id for a given admin account ID.
@@ -815,6 +844,141 @@ async def toggle_admin_thread_star(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.patch("/threads/{thread_id}/folder", summary="Update Thread Folder")
+async def update_admin_thread_folder(
+    thread_id: str,
+    request: UpdateThreadFolderRequest,
+    current_user: dict = Depends(get_staff_user)
+):
+    """
+    Update the folder for all messages in a thread.
+
+    Args:
+        thread_id: The Nylas thread ID
+        request: Contains the folder to move the thread to (inbox, archive, trash, sent, etc.)
+
+    Returns:
+        Success status with thread_id and folder
+    """
+    try:
+        async with get_db_async() as db:
+            # First get the internal thread_id from nylas_thread_id
+            thread = await db.fetch_one("""
+                SELECT thread_id FROM email_threads
+                WHERE nylas_thread_id = $1
+            """, thread_id)
+
+            if not thread:
+                raise HTTPException(status_code=404, detail="Thread not found")
+
+            # Update all messages in thread to the specified folder
+            await db.execute("""
+                UPDATE email_messages
+                SET folder = $1
+                WHERE thread_id = $2
+            """, request.folder, thread["thread_id"])
+
+            logger.info(f"Admin {current_user.get('email')} moved thread {thread_id} to folder '{request.folder}'")
+
+            return {
+                "status": "success",
+                "thread_id": thread_id,
+                "folder": request.folder
+            }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating folder for admin thread {thread_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/threads/{thread_id}/archive", summary="Archive Thread")
+async def archive_admin_thread(
+    thread_id: str,
+    current_user: dict = Depends(get_staff_user)
+):
+    """
+    Archive an email thread by moving all messages to the archive folder.
+
+    Args:
+        thread_id: The Nylas thread ID
+
+    Returns:
+        Success status with thread_id
+    """
+    try:
+        async with get_db_async() as db:
+            # First get the internal thread_id from nylas_thread_id
+            thread = await db.fetch_one("""
+                SELECT thread_id FROM email_threads
+                WHERE nylas_thread_id = $1
+            """, thread_id)
+
+            if not thread:
+                raise HTTPException(status_code=404, detail="Thread not found")
+
+            # Update all messages in thread to archived folder
+            await db.execute("""
+                UPDATE email_messages
+                SET folder = 'archive'
+                WHERE thread_id = $1
+            """, thread["thread_id"])
+
+            logger.info(f"Admin {current_user.get('email')} archived thread {thread_id}")
+
+            return {"status": "success", "thread_id": thread_id, "action": "archived"}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error archiving admin thread {thread_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/threads/{thread_id}", summary="Delete Thread (Move to Trash)")
+async def delete_admin_thread(
+    thread_id: str,
+    current_user: dict = Depends(get_staff_user)
+):
+    """
+    Move an email thread to trash (soft delete).
+
+    Args:
+        thread_id: The Nylas thread ID
+
+    Returns:
+        Success status with thread_id
+    """
+    try:
+        async with get_db_async() as db:
+            # First get the internal thread_id from nylas_thread_id
+            thread = await db.fetch_one("""
+                SELECT thread_id FROM email_threads
+                WHERE nylas_thread_id = $1
+            """, thread_id)
+
+            if not thread:
+                raise HTTPException(status_code=404, detail="Thread not found")
+
+            # Move all messages in thread to trash folder
+            await db.execute("""
+                UPDATE email_messages
+                SET folder = 'trash'
+                WHERE thread_id = $1
+            """, thread["thread_id"])
+
+            logger.info(f"Admin {current_user.get('email')} deleted thread {thread_id}")
+
+            return {"status": "success", "thread_id": thread_id, "action": "deleted"}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error deleting admin thread {thread_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.get("/accounts", summary="List Available Admin Sending Accounts")
 async def list_admin_accounts(
     active_only: bool = Query(True, description="Only show active accounts"),
@@ -854,28 +1018,6 @@ async def list_admin_accounts(
     except Exception as e:
         logger.error(f"Error listing admin accounts: {e}")
         raise HTTPException(status_code=500, detail=str(e))
-
-
-# --- Draft Management Schemas ---
-
-class CreateDraftRequest(BaseModel):
-    to: List[str]
-    subject: str
-    body: str
-    cc: Optional[List[str]] = None
-    bcc: Optional[List[str]] = None
-    thread_id: Optional[str] = None
-    reply_to_message_id: Optional[str] = None
-    scheduled_send_at: Optional[datetime] = None
-
-
-class UpdateDraftRequest(BaseModel):
-    to: Optional[List[str]] = None
-    cc: Optional[List[str]] = None
-    bcc: Optional[List[str]] = None
-    subject: Optional[str] = None
-    body: Optional[str] = None
-    scheduled_send_at: Optional[datetime] = None
 
 
 # --- Draft Management Endpoints ---

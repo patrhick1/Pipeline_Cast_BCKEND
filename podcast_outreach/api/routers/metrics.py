@@ -120,15 +120,30 @@ async def get_pitch_event_timeline(pitch_id: str):
 @router.get("/campaigns/{campaign_id}/metrics")
 async def get_campaign_metrics(
     campaign_id: str,
+    days: Optional[int] = Query(None, ge=1, le=365, description="Number of days to look back (alternative to start_date/end_date)"),
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None
 ):
-    """Get comprehensive metrics for a campaign."""
-    
-    if not start_date:
-        start_date = datetime.now() - timedelta(days=30)
-    if not end_date:
+    """
+    Get comprehensive metrics for a campaign.
+
+    Time filtering options (in order of precedence):
+    1. If `days` is provided, it will be used (e.g., days=7 for last 7 days)
+    2. If `start_date` and/or `end_date` are provided, they will be used
+    3. Default: Last 30 days
+    """
+
+    # Calculate date range with precedence: days > start_date/end_date > default
+    if days:
+        # Use days parameter to calculate date range
         end_date = datetime.now()
+        start_date = end_date - timedelta(days=days)
+    else:
+        # Fall back to start_date/end_date or defaults
+        if not start_date:
+            start_date = datetime.now() - timedelta(days=30)
+        if not end_date:
+            end_date = datetime.now()
     
     async with get_db_async() as db:
         # Verify campaign exists

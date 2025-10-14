@@ -185,10 +185,12 @@ async def get_placement_metrics(
 @router.get("/monthly-chart", summary="Get Monthly Placements Chart Data")
 async def get_monthly_placements_chart_data(
     campaign_id: Optional[uuid.UUID] = Query(None, description="Filter by specific campaign"),
+    days: Optional[int] = Query(None, ge=1, le=365, description="Number of days to look back"),
     user: dict = Depends(get_current_user)
 ):
     """
     Provides data for the monthly placements chart.
+    Can be filtered by campaign and time period.
     """
     from podcast_outreach.database.connection import get_db_pool
 
@@ -205,8 +207,12 @@ async def get_monthly_placements_chart_data(
 
         # Add campaign filter if provided
         if campaign_id:
-            base_conditions.append(f"p.campaign_id = ${len(params) + 1}")
+            base_conditions.append(f"pl.campaign_id = ${len(params) + 1}")
             params.append(campaign_id)
+
+        # Add date filter if provided
+        if days:
+            base_conditions.append(f"pl.created_at >= NOW() - INTERVAL '{days} days'")
 
         where_clause = " AND ".join(base_conditions)
 
@@ -458,13 +464,19 @@ async def patch_placement_api(placement_id: int, placement_update_data: Placemen
 async def get_placement_status_analytics(
     campaign_id: Optional[uuid.UUID] = Query(None, description="Filter by specific campaign"),
     period: str = Query("week", enum=["day", "week", "month", "quarter", "year"], description="Time period for grouping"),
+    days: Optional[int] = Query(None, ge=1, le=365, description="Number of days to look back (alternative to start_date/end_date)"),
     start_date: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
     end_date: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
     user: dict = Depends(get_current_user)
 ):
     """
     Get placement status history analytics for campaigns.
-    
+
+    Time filtering options (in order of precedence):
+    1. If `days` is provided, it will be used (e.g., days=7 for last 7 days)
+    2. If `start_date` and/or `end_date` are provided, they will be used
+    3. Default: Last 90 days
+
     Returns:
     - Status distribution over time periods
     - Transition patterns (how placements move between statuses)
@@ -473,25 +485,31 @@ async def get_placement_status_analytics(
     """
     from datetime import datetime, date, timedelta
     from podcast_outreach.database.connection import get_db_pool
-    
+
     try:
         person_id = user.get("person_id")
         if not person_id:
             raise HTTPException(status_code=400, detail="User not properly authenticated")
-        
+
         pool = await get_db_pool()
-        
-        # Parse dates or use defaults
-        if end_date:
-            end_dt = datetime.strptime(end_date, "%Y-%m-%d").date()
-        else:
+
+        # Calculate date range with precedence: days > start_date/end_date > default
+        if days:
+            # Use days parameter to calculate date range
             end_dt = date.today()
-        
-        if start_date:
-            start_dt = datetime.strptime(start_date, "%Y-%m-%d").date()
+            start_dt = end_dt - timedelta(days=days)
         else:
-            # Default to last 3 months
-            start_dt = end_dt - timedelta(days=90)
+            # Fall back to start_date/end_date or defaults
+            if end_date:
+                end_dt = datetime.strptime(end_date, "%Y-%m-%d").date()
+            else:
+                end_dt = date.today()
+
+            if start_date:
+                start_dt = datetime.strptime(start_date, "%Y-%m-%d").date()
+            else:
+                # Default to last 3 months
+                start_dt = end_dt - timedelta(days=90)
         
         # Map period to PostgreSQL date_trunc parameter
         period_map = {

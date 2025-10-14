@@ -624,52 +624,132 @@ async def get_inbox_threads(
     }
 
 
-@router.post("/threads/{thread_id}/archive")
-async def archive_thread(thread_id: str):
-    """Archive an email thread."""
-    
+class UpdateThreadFolderRequest(BaseModel):
+    folder: str  # inbox, archive, trash, sent, etc.
+
+
+@router.patch("/threads/{thread_id}/folder")
+async def update_thread_folder(
+    thread_id: str,
+    request: UpdateThreadFolderRequest,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Update the folder for all messages in a thread.
+
+    Args:
+        thread_id: The Nylas thread ID
+        request: Contains the folder to move the thread to
+
+    Returns:
+        Success status with thread_id and folder
+    """
+    person_id = current_user.get("person_id")
+    if not person_id:
+        raise HTTPException(status_code=400, detail="User not properly authenticated")
+
     async with get_db_async() as db:
-        # First get the internal thread_id from nylas_thread_id
+        # First get the internal thread_id and verify user has access
         thread = await db.fetch_one("""
-            SELECT thread_id FROM email_threads 
-            WHERE nylas_thread_id = $1
+            SELECT et.thread_id, et.campaign_id, c.person_id
+            FROM email_threads et
+            LEFT JOIN campaigns c ON et.campaign_id = c.campaign_id
+            WHERE et.nylas_thread_id = $1
         """, thread_id)
-        
-        if thread:
-            # Update all messages in thread to archived folder
-            await db.execute("""
-                UPDATE email_messages 
-                SET folder = 'archive'
-                WHERE thread_id = $1
-            """, thread["thread_id"])
-            
-            return {"status": "success", "thread_id": thread_id, "action": "archived"}
-        
-    return {"status": "error", "message": "Thread not found"}
+
+        if not thread:
+            raise HTTPException(status_code=404, detail="Thread not found")
+
+        # Verify user owns this thread
+        if thread["person_id"] != person_id:
+            raise HTTPException(status_code=403, detail="Not authorized to modify this thread")
+
+        # Update all messages in thread to the specified folder
+        await db.execute("""
+            UPDATE email_messages
+            SET folder = $1
+            WHERE thread_id = $2
+        """, request.folder, thread["thread_id"])
+
+        logger.info(f"User {person_id} moved thread {thread_id} to folder '{request.folder}'")
+
+        return {
+            "status": "success",
+            "thread_id": thread_id,
+            "folder": request.folder
+        }
+
+
+@router.post("/threads/{thread_id}/archive")
+async def archive_thread(thread_id: str, current_user: dict = Depends(get_current_user)):
+    """Archive an email thread."""
+
+    person_id = current_user.get("person_id")
+    if not person_id:
+        raise HTTPException(status_code=400, detail="User not properly authenticated")
+
+    async with get_db_async() as db:
+        # First get the internal thread_id and verify user has access
+        thread = await db.fetch_one("""
+            SELECT et.thread_id, et.campaign_id, c.person_id
+            FROM email_threads et
+            LEFT JOIN campaigns c ON et.campaign_id = c.campaign_id
+            WHERE et.nylas_thread_id = $1
+        """, thread_id)
+
+        if not thread:
+            return {"status": "error", "message": "Thread not found"}
+
+        # Verify user owns this thread
+        if thread["person_id"] != person_id:
+            raise HTTPException(status_code=403, detail="Not authorized to modify this thread")
+
+        # Update all messages in thread to archived folder
+        await db.execute("""
+            UPDATE email_messages
+            SET folder = 'archive'
+            WHERE thread_id = $1
+        """, thread["thread_id"])
+
+        logger.info(f"User {person_id} archived thread {thread_id}")
+
+        return {"status": "success", "thread_id": thread_id, "action": "archived"}
 
 
 @router.delete("/threads/{thread_id}")
-async def delete_thread(thread_id: str):
+async def delete_thread(thread_id: str, current_user: dict = Depends(get_current_user)):
     """Move an email thread to trash (soft delete)."""
-    
+
+    person_id = current_user.get("person_id")
+    if not person_id:
+        raise HTTPException(status_code=400, detail="User not properly authenticated")
+
     async with get_db_async() as db:
-        # First get the internal thread_id from nylas_thread_id
+        # First get the internal thread_id and verify user has access
         thread = await db.fetch_one("""
-            SELECT thread_id FROM email_threads 
-            WHERE nylas_thread_id = $1
+            SELECT et.thread_id, et.campaign_id, c.person_id
+            FROM email_threads et
+            LEFT JOIN campaigns c ON et.campaign_id = c.campaign_id
+            WHERE et.nylas_thread_id = $1
         """, thread_id)
-        
-        if thread:
-            # Move all messages in thread to trash folder
-            await db.execute("""
-                UPDATE email_messages 
-                SET folder = 'trash'
-                WHERE thread_id = $1
-            """, thread["thread_id"])
-            
-            return {"status": "success", "thread_id": thread_id, "action": "deleted"}
-        
-    return {"status": "error", "message": "Thread not found"}
+
+        if not thread:
+            return {"status": "error", "message": "Thread not found"}
+
+        # Verify user owns this thread
+        if thread["person_id"] != person_id:
+            raise HTTPException(status_code=403, detail="Not authorized to modify this thread")
+
+        # Move all messages in thread to trash folder
+        await db.execute("""
+            UPDATE email_messages
+            SET folder = 'trash'
+            WHERE thread_id = $1
+        """, thread["thread_id"])
+
+        logger.info(f"User {person_id} deleted thread {thread_id}")
+
+        return {"status": "success", "thread_id": thread_id, "action": "deleted"}
 
 
 @router.post("/threads/{thread_id}/mark-read")
