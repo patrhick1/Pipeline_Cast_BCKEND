@@ -17,14 +17,14 @@ async def get_setting(setting_key: str) -> Optional[Dict[str, Any]]:
         setting_key: The unique key for the setting
 
     Returns:
-        Dict containing setting_key, setting_value (as dict), description, updated_at, updated_by
+        Dict containing setting_key, setting_value (as dict), updated_at
         or None if not found
     """
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         result = await conn.fetchrow(
             """
-            SELECT setting_key, setting_value, description, updated_at, updated_by
+            SELECT setting_key, setting_value, updated_at
             FROM admin_global_settings
             WHERE setting_key = $1
             """,
@@ -76,9 +76,7 @@ async def get_smart_send_global_schedule() -> Dict[str, Any]:
 
 async def update_setting(
     setting_key: str,
-    setting_value: Dict[str, Any],
-    description: Optional[str] = None,
-    updated_by: Optional[int] = None
+    setting_value: Dict[str, Any]
 ) -> Dict[str, Any]:
     """
     Insert or update a setting in the admin_global_settings table.
@@ -87,8 +85,6 @@ async def update_setting(
     Args:
         setting_key: The unique key for the setting
         setting_value: The value as a dictionary (will be stored as JSONB)
-        description: Optional description of the setting
-        updated_by: Optional person_id of the admin who updated the setting
 
     Returns:
         Dict containing the updated setting record
@@ -101,20 +97,16 @@ async def update_setting(
 
         result = await conn.fetchrow(
             """
-            INSERT INTO admin_global_settings (setting_key, setting_value, description, updated_by)
-            VALUES ($1, $2::jsonb, $3, $4)
+            INSERT INTO admin_global_settings (setting_key, setting_value)
+            VALUES ($1, $2::jsonb)
             ON CONFLICT (setting_key) DO UPDATE
             SET
                 setting_value = EXCLUDED.setting_value,
-                description = COALESCE(EXCLUDED.description, admin_global_settings.description),
-                updated_by = EXCLUDED.updated_by,
                 updated_at = NOW()
-            RETURNING setting_key, setting_value, description, updated_at, updated_by
+            RETURNING setting_key, setting_value, updated_at
             """,
             setting_key,
-            value_json,
-            description,
-            updated_by
+            value_json
         )
 
         if result:
@@ -140,7 +132,7 @@ async def update_smart_send_global_schedule(
         start_time: Start time in HH:MM format
         end_time: End time in HH:MM format
         timezone: Timezone identifier (default: "UTC")
-        updated_by: Optional person_id of the admin who updated the setting
+        updated_by: Optional person_id (kept for backwards compatibility, not used)
 
     Returns:
         Dict containing the updated setting record
@@ -152,13 +144,9 @@ async def update_smart_send_global_schedule(
         "timezone": timezone
     }
 
-    description = "Global schedule for DFY (paid_premium) smart send campaigns. Days: 0=Mon, 6=Sun. Times in HH:MM format."
-
     return await update_setting(
         setting_key='smart_send_global_schedule',
-        setting_value=schedule_value,
-        description=description,
-        updated_by=updated_by
+        setting_value=schedule_value
     )
 
 
