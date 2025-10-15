@@ -22,6 +22,12 @@ def is_valid_audio_url(url: str) -> bool:
     """
     Validates that a URL points to an audio file, not an image or other non-audio resource.
 
+    Handles:
+    - URLs with query parameters (e.g., file.mp3?dest-id=123)
+    - CDN URLs without extensions (e.g., https://audio.listennotes.com/e/p/abc123/)
+    - Tracking/analytics wrapper URLs
+    - Image URLs with explicit extensions or keywords
+
     Args:
         url: The URL to validate
 
@@ -33,32 +39,51 @@ def is_valid_audio_url(url: str) -> bool:
 
     try:
         parsed = urlparse(url)
-        ext = os.path.splitext(parsed.path)[1].lower()
 
-        # Check if extension is explicitly an image (reject)
+        # Extract file extension from path (before query parameters)
+        # This handles both "file.mp3" and "file.mp3?param=value"
+        path_without_query = parsed.path
+        ext = os.path.splitext(path_without_query)[1].lower()
+
+        # REJECT: Explicit image extensions
         if ext in IMAGE_EXTENSIONS:
             logger.warning(f"Rejected image URL: {url} (extension: {ext})")
             return False
 
-        # Check if extension is explicitly audio (accept)
+        # ACCEPT: Explicit audio extensions
         if ext in AUDIO_EXTENSIONS:
             return True
 
-        # If no extension or unknown extension, check for image keywords in path
-        path_lower = parsed.path.lower()
-        image_keywords = ['image', 'img', 'artwork', 'cover', 'logo', 'thumbnail', 'photo', 'picture']
-        if any(keyword in path_lower for keyword in image_keywords):
-            logger.warning(f"Rejected URL with image keyword in path: {url}")
-            return False
+        # Check for image keywords in path (for URLs without clear extensions)
+        # This catches URLs like /imglogo/ep-logo/artwork.jpg or /podcast/artwork/
+        path_lower = path_without_query.lower()
 
-        # If we have no extension, it might still be valid (some CDNs use query params for format)
-        # Allow it but log a warning
+        # Image-specific path patterns (high confidence these are images)
+        image_path_patterns = [
+            'imglogo', 'ep-logo', 'artwork', 'cover', 'thumbnail',
+            '/image/', '/img/', '/logo/', '/photo/', '/picture/',
+            '/artworks/', '/covers/', '/thumbnails/'
+        ]
+
+        if any(pattern in path_lower for pattern in image_path_patterns):
+            # Double-check: if we have a clear audio extension, allow it anyway
+            # (some CDNs might have "logo" in domain but serve audio)
+            if ext in AUDIO_EXTENSIONS:
+                logger.debug(f"URL has image keyword but audio extension '{ext}', allowing: {url}")
+                return True
+            else:
+                logger.warning(f"Rejected URL with image path pattern: {url}")
+                return False
+
+        # ACCEPT: No extension (common for CDN URLs like ListenNotes)
+        # These URLs typically serve content based on HTTP headers, not file extension
         if not ext:
-            logger.debug(f"URL has no file extension, allowing but may need verification: {url}")
+            logger.debug(f"URL has no file extension (likely CDN), allowing: {url}")
             return True
 
-        # Unknown extension - allow but warn
-        logger.warning(f"URL has unknown extension '{ext}', allowing but may not be audio: {url}")
+        # ACCEPT: Unknown extension with warning
+        # This could be a valid audio format we don't recognize, or a CDN pattern
+        logger.debug(f"URL has unknown extension '{ext}', allowing: {url}")
         return True
 
     except Exception as e:

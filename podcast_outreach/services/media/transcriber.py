@@ -131,29 +131,39 @@ class MediaTranscriber:
         AUDIO_EXTENSIONS = {'.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.mp4', '.opus', '.wma'}
 
         parsed_url = urlparse(url)
-        file_extension = os.path.splitext(parsed_url.path)[1].lower() or ".mp3"
 
-        # Reject if extension is explicitly an image
+        # Extract extension from path (handles query parameters correctly)
+        # e.g., "file.mp3?dest-id=123" -> ".mp3"
+        path_without_query = parsed_url.path
+        file_extension = os.path.splitext(path_without_query)[1].lower()
+
+        # REJECT: Explicit image extensions
         if file_extension in IMAGE_EXTENSIONS:
             error_msg = f"Rejected download - URL points to an image file: {url} (extension: {file_extension})"
             logger.error(error_msg)
             raise ValueError(error_msg)
 
-        # Check for image keywords in URL path
-        path_lower = parsed_url.path.lower()
-        image_keywords = ['imglogo', 'ep-logo', 'artwork', 'cover', 'thumbnail', 'image', 'img', 'logo', 'photo', 'picture']
-        if any(keyword in path_lower for keyword in image_keywords):
-            # Additional check: if we don't have a clear audio extension, reject
+        # Check for image path patterns (high confidence these are images)
+        path_lower = path_without_query.lower()
+        image_path_patterns = [
+            'imglogo', 'ep-logo', 'artwork', 'cover', 'thumbnail',
+            '/image/', '/img/', '/logo/', '/photo/', '/picture/',
+            '/artworks/', '/covers/', '/thumbnails/'
+        ]
+
+        if any(pattern in path_lower for pattern in image_path_patterns):
+            # Double-check: if we have a clear audio extension, allow it
             if file_extension not in AUDIO_EXTENSIONS:
-                error_msg = f"Rejected download - URL contains image keywords and no audio extension: {url}"
+                error_msg = f"Rejected download - URL contains image path pattern: {url}"
                 logger.error(error_msg)
                 raise ValueError(error_msg)
             else:
-                logger.warning(f"URL contains image keywords but has audio extension '{file_extension}', allowing: {url}")
+                logger.warning(f"URL has image path pattern but audio extension '{file_extension}', allowing: {url}")
 
-        # Log if we're downloading with an unknown extension
-        if file_extension and file_extension not in AUDIO_EXTENSIONS and file_extension not in IMAGE_EXTENSIONS:
-            logger.warning(f"Downloading URL with unknown extension '{file_extension}': {url}")
+        # Default to .mp3 if no extension (CDN URLs often have no extension)
+        if not file_extension:
+            file_extension = ".mp3"
+            logger.debug(f"URL has no extension (CDN URL), defaulting to .mp3: {url}")
 
         tmp_file = tempfile.NamedTemporaryFile(delete=False, suffix=file_extension)
         tmp_path = tmp_file.name
