@@ -21,6 +21,7 @@ from langchain_openai import OpenAIEmbeddings
 from podcast_outreach.database.connection import get_db_pool
 from podcast_outreach.services.ai.openai_client import OpenAIService
 from podcast_outreach.database.queries import episodes as episode_queries
+from podcast_outreach.config import OPENAI_API_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -51,10 +52,8 @@ class ChunkedEmbeddingService:
         # Initialize the appropriate text splitter
         if chunking_strategy == "semantic":
             # Semantic chunker groups text by meaning
-            import os
-            openai_api_key = os.getenv("OPENAI_API_KEY")
             self.embeddings = OpenAIEmbeddings(
-                openai_api_key=openai_api_key,
+                openai_api_key=OPENAI_API_KEY,
                 model="text-embedding-3-small"
             )
             self.text_splitter = SemanticChunker(
