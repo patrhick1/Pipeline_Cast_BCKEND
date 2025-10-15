@@ -577,11 +577,6 @@ async def handle_charge_succeeded(conn, charge):
     """
     customer_id = charge.get('customer')
 
-    # Skip if no customer (shouldn't happen in practice)
-    if not customer_id:
-        logger.warning(f"Charge {charge.get('id')} has no customer - skipping Slack notification")
-        return
-
     # DEDUPLICATION: Skip if this charge is associated with an invoice
     # Invoice charges will be handled by handle_invoice_paid to avoid duplicate notifications
     invoice_id = charge.get('invoice')
@@ -590,7 +585,8 @@ async def handle_charge_succeeded(conn, charge):
         return
 
     # This is a one-time payment! Send Slack notification
-    logger.info(f"One-time payment charge succeeded: {charge.get('id')} for customer {customer_id}")
+    # Note: customer_id might be None for some Payment Links/Checkout Sessions
+    logger.info(f"One-time payment charge succeeded: {charge.get('id')}" + (f" for customer {customer_id}" if customer_id else " (no customer attached)"))
 
     try:
         slack_service = get_slack_service()
