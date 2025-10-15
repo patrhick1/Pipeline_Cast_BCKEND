@@ -34,7 +34,7 @@ def is_valid_audio_url(url: str) -> bool:
     Returns:
         True if URL appears to be a valid audio URL, False otherwise
     """
-    if not url or not isinstance(url, str):
+    if not url or not isinstance(url, str) or not url.strip():
         return False
 
     try:
