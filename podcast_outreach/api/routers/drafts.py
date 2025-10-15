@@ -284,7 +284,7 @@ async def generate_draft(
     """Generate a new draft using BookingAssistant."""
     
     try:
-        from podcast_outreach.services.inbox.booking_assistant import BookingAssistantService
+        from podcast_outreach.services.inbox.external_booking_assistant import BookingAssistantService
         from podcast_outreach.integrations.nylas import NylasAPIClient
         
         # Get message details from Nylas

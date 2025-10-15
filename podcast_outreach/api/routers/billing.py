@@ -16,6 +16,7 @@ from ...database.connection import get_db_pool
 from ...database.queries.billing import BillingQueries
 from ...config import FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
 from ...services.stripe_service import StripeService
+from ...services.slack_notification_service import get_slack_service
 from ...utils.pii_masking import mask_email, mask_user_id, safe_log_user
 
 logger = logging.getLogger(__name__)
@@ -341,7 +342,16 @@ async def stripe_webhook(
                 
                 elif event_dict['type'] == 'invoice.payment_failed':
                     await handle_invoice_payment_failed(conn, event_dict['data']['object'])
-                
+
+                elif event_dict['type'] == 'charge.succeeded':
+                    await handle_charge_succeeded(conn, event_dict['data']['object'])
+
+                elif event_dict['type'] == 'payment_intent.succeeded':
+                    await handle_payment_intent_succeeded(conn, event_dict['data']['object'])
+
+                elif event_dict['type'] == 'checkout.session.completed':
+                    await handle_checkout_session_completed(conn, event_dict['data']['object'])
+
                 # Mark as processed
                 await BillingQueries.mark_webhook_processed(conn, event_dict['id'])
                 
@@ -411,6 +421,18 @@ async def handle_subscription_created(conn, subscription):
         weekly_match_allowance
     )
 
+    # Send Slack notification for new subscription
+    try:
+        slack_service = get_slack_service()
+        await slack_service.send_subscription_created_notification(
+            customer_email=person.get('username', 'Unknown'),
+            customer_name=person.get('full_name'),
+            plan_type=plan_type,
+            subscription_id=subscription['id']
+        )
+    except Exception as e:
+        logger.error(f"Failed to send Slack notification for subscription creation: {e}")
+
 async def handle_subscription_updated(conn, subscription):
     """Handle subscription updates."""
     # Similar to created, but update existing records
@@ -455,17 +477,70 @@ async def handle_subscription_deleted(conn, subscription):
         FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
     )
 
+    # Send Slack notification for subscription cancellation
+    try:
+        slack_service = get_slack_service()
+        # Get plan type before it was cancelled
+        plan_type = StripeService.map_stripe_plan_to_internal(
+            subscription['items']['data'][0]['price']['id']
+        ) if subscription.get('items') else None
+
+        await slack_service.send_subscription_cancelled_notification(
+            customer_email=person.get('username', 'Unknown'),
+            customer_name=person.get('full_name'),
+            plan_type=plan_type,
+            subscription_id=subscription['id']
+        )
+    except Exception as e:
+        logger.error(f"Failed to send Slack notification for subscription cancellation: {e}")
+
 async def handle_invoice_paid(conn, invoice):
     """Handle successful invoice payment."""
     customer_id = invoice['customer']
-    
+
     # Get person by Stripe customer ID
     person = await BillingQueries.get_person_by_stripe_customer_id(conn, customer_id)
     if not person:
         return
-    
+
     # Invoice paid - no longer storing locally, Stripe handles this
     logger.info(f"Invoice paid for customer {customer_id}")
+
+    # Send Slack notification
+    try:
+        slack_service = get_slack_service()
+
+        # Get customer details
+        customer_email = invoice.get('customer_email', 'Unknown')
+        customer_name = invoice.get('customer_name')
+
+        # Get subscription details if available
+        subscription_id = invoice.get('subscription')
+        plan_type = None
+
+        if subscription_id:
+            # Try to get plan type from subscription
+            try:
+                subscription = await StripeService.get_subscription(subscription_id)
+                price_id = subscription['items']['data'][0]['price']['id']
+                plan_type = StripeService.map_stripe_plan_to_internal(price_id)
+            except Exception as e:
+                logger.warning(f"Could not fetch subscription details: {e}")
+
+        # Send notification
+        await slack_service.send_payment_notification(
+            amount=invoice.get('amount_paid', 0),
+            currency=invoice.get('currency', 'usd'),
+            customer_email=customer_email,
+            customer_name=customer_name,
+            plan_type=plan_type,
+            subscription_id=subscription_id,
+            invoice_id=invoice.get('id'),
+            metadata=invoice.get('metadata')
+        )
+    except Exception as e:
+        # Don't fail the webhook processing if Slack notification fails
+        logger.error(f"Failed to send Slack notification for invoice payment: {e}")
 
 async def handle_invoice_payment_failed(conn, invoice):
     """Handle failed invoice payment."""
@@ -482,7 +557,127 @@ async def handle_invoice_payment_failed(conn, invoice):
     # Update subscription status if applicable
     if invoice.get('subscription') and person.get('client_profile_id'):
         await conn.execute("""
-            UPDATE client_profiles 
+            UPDATE client_profiles
             SET subscription_status = 'past_due'
             WHERE client_profile_id = $1
         """, person['client_profile_id'])
+
+
+async def handle_charge_succeeded(conn, charge):
+    """
+    Handle successful charge - captures ALL payment types including one-time payments.
+
+    This handler is called for every successful charge, including:
+    - Subscription invoice payments (will also trigger invoice.paid)
+    - One-time payments via Payment Links
+    - Checkout Session one-time payments
+    - Direct card charges
+
+    We deduplicate with invoice.paid to avoid double notifications for subscription charges.
+    """
+    customer_id = charge.get('customer')
+
+    # Skip if no customer (shouldn't happen in practice)
+    if not customer_id:
+        logger.warning(f"Charge {charge.get('id')} has no customer - skipping Slack notification")
+        return
+
+    # DEDUPLICATION: Skip if this charge is associated with an invoice
+    # Invoice charges will be handled by handle_invoice_paid to avoid duplicate notifications
+    invoice_id = charge.get('invoice')
+    if invoice_id:
+        logger.debug(f"Charge {charge.get('id')} is for invoice {invoice_id} - will be handled by invoice.paid event")
+        return
+
+    # This is a one-time payment! Send Slack notification
+    logger.info(f"One-time payment charge succeeded: {charge.get('id')} for customer {customer_id}")
+
+    try:
+        slack_service = get_slack_service()
+
+        # Get customer details from charge
+        billing_details = charge.get('billing_details', {})
+        customer_email = billing_details.get('email', 'Unknown')
+        customer_name = billing_details.get('name')
+
+        # For one-time payments, try to get customer object for better details
+        if customer_id and customer_email == 'Unknown':
+            try:
+                import stripe
+                customer = stripe.Customer.retrieve(customer_id)
+                customer_email = customer.get('email', customer_email)
+                customer_name = customer_name or customer.get('name')
+            except Exception as e:
+                logger.debug(f"Could not retrieve customer details: {e}")
+
+        # Get payment metadata
+        metadata = charge.get('metadata', {})
+
+        # Determine payment type from metadata or description
+        payment_type = "One-Time Payment"
+        description = charge.get('description', '')
+
+        if 'plan_type' in metadata:
+            payment_type = metadata.get('plan_type', payment_type)
+        elif description:
+            payment_type = description
+
+        # Send Slack notification
+        await slack_service.send_payment_notification(
+            amount=charge.get('amount', 0),
+            currency=charge.get('currency', 'usd'),
+            customer_email=customer_email,
+            customer_name=customer_name,
+            plan_type=payment_type,
+            subscription_id=None,  # No subscription for one-time payments
+            invoice_id=None,
+            metadata={
+                **metadata,
+                'charge_id': charge.get('id'),
+                'payment_method': charge.get('payment_method_details', {}).get('type', 'card'),
+                'description': description
+            }
+        )
+
+        logger.info(f"Slack notification sent for one-time payment from {customer_email}")
+
+    except Exception as e:
+        # Don't fail the webhook processing if Slack notification fails
+        logger.error(f"Failed to send Slack notification for charge: {e}")
+
+
+async def handle_payment_intent_succeeded(conn, payment_intent):
+    """
+    Handle successful Payment Intent.
+
+    Note: This may create duplicate notifications with charge.succeeded.
+    We log it but don't send additional notifications to avoid spam.
+    """
+    logger.info(f"Payment Intent succeeded: {payment_intent.get('id')}")
+
+    # Payment Intents automatically create charges, so charge.succeeded will handle the notification
+    # We just log this for debugging purposes
+    customer_id = payment_intent.get('customer')
+    amount = payment_intent.get('amount', 0)
+    logger.debug(f"Payment Intent: customer={customer_id}, amount={amount/100}, status={payment_intent.get('status')}")
+
+
+async def handle_checkout_session_completed(conn, session):
+    """
+    Handle completed Checkout Session.
+
+    Note: Checkout Sessions create either invoices or payment intents,
+    which will trigger their respective events. We log this for tracking
+    but don't send duplicate notifications.
+    """
+    logger.info(f"Checkout Session completed: {session.get('id')}")
+
+    # Sessions trigger charge.succeeded or invoice.paid, so those will handle notifications
+    # We just log this for debugging and analytics
+    customer_id = session.get('customer')
+    mode = session.get('mode')  # 'payment' or 'subscription'
+    amount_total = session.get('amount_total', 0)
+
+    logger.debug(f"Checkout Session: customer={customer_id}, mode={mode}, amount={amount_total/100}")
+
+    # Optionally, you could track checkout session conversions here for analytics

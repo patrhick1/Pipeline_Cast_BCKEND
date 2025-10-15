@@ -7,9 +7,9 @@ import json
 from pydantic import BaseModel
 
 from podcast_outreach.database.connection import get_db_async
-from podcast_outreach.services.inbox.booking_assistant import BookingAssistantService
+from podcast_outreach.services.inbox.external_booking_assistant import BookingAssistantService
+from podcast_outreach.services.inbox.booking_reply_assistant import booking_reply_assistant
 from podcast_outreach.services.email.draft_manager import DraftManager
-from podcast_outreach.api.routers.nylas_webhooks import store_email_classification
 from podcast_outreach.api.dependencies import get_current_user
 from podcast_outreach.api.schemas.inbox_schemas import (
     SendEmailRequest,
@@ -255,40 +255,6 @@ async def get_thread_details(thread_id: str):
         "messages": [dict(m) for m in messages] if messages else [],
         "pitch": dict(pitch_info) if pitch_info else None
     }
-
-
-@router.post("/classify/{message_id}")
-async def classify_message(message_id: str):
-    """Manually trigger classification for a message."""
-    
-    # Get message details
-    async with get_db_async() as db:
-        message = await db.fetch_one("""
-            SELECT * FROM inbox_messages WHERE message_id = $1
-        """, message_id)
-    
-    if not message:
-        raise HTTPException(status_code=404, detail="Message not found")
-    
-    # Process through BookingAssistant
-    booking_assistant = BookingAssistantService()
-    result = await booking_assistant.process_email({
-        "email_text": message["body_plain"] or message["snippet"],
-        "subject": message["subject"],
-        "sender_email": message["from_email"],
-        "sender_name": message["from_name"],
-        "thread_id": message["thread_id"],
-        "message_id": message_id
-    })
-    
-    # Store classification
-    await store_email_classification(
-        message_id=message_id,
-        thread_id=message["thread_id"],
-        classification_result=result
-    )
-    
-    return result
 
 
 @router.get("/classifications/summary")
@@ -1928,29 +1894,20 @@ async def create_draft(
         Created draft details including draft_id
     """
     try:
-        # Get user's grant_id and email from their campaigns
+        # Get user's grant_id and email from campaign_email_accounts
         async with get_db_async() as db:
-            # First try to get from people table (for staff/admin)
             user_grant = await db.fetch_one("""
-                SELECT nylas_grant_id, email
-                FROM people
-                WHERE person_id = $1 AND nylas_grant_id IS NOT NULL
+                SELECT cea.nylas_grant_id, cea.email_address as email
+                FROM campaign_email_accounts cea
+                JOIN campaigns c ON cea.campaign_id = c.campaign_id
+                WHERE c.person_id = $1
+                AND cea.is_active = true
+                AND cea.nylas_grant_id IS NOT NULL
+                ORDER BY cea.created_at DESC
+                LIMIT 1
             """, current_user.get("person_id"))
 
-            # If not found in people table, get from campaign_email_accounts (for clients)
             if not user_grant or not user_grant.get("nylas_grant_id"):
-                user_grant = await db.fetch_one("""
-                    SELECT cea.nylas_grant_id, cea.email_address as email
-                    FROM campaign_email_accounts cea
-                    JOIN campaigns c ON cea.campaign_id = c.campaign_id
-                    WHERE c.person_id = $1
-                    AND cea.is_active = true
-                    AND cea.nylas_grant_id IS NOT NULL
-                    ORDER BY cea.created_at DESC
-                    LIMIT 1
-                """, current_user.get("person_id"))
-
-            if not user_grant or not user_grant["nylas_grant_id"]:
                 raise HTTPException(
                     status_code=400,
                     detail="User does not have email account connected"
@@ -2050,29 +2007,20 @@ async def list_drafts(
         List of drafts with details
     """
     try:
-        # Get user's grant_id
+        # Get user's grant_id from campaign_email_accounts
         async with get_db_async() as db:
-            # First try to get from people table (for staff/admin)
             user_grant = await db.fetch_one("""
-                SELECT nylas_grant_id
-                FROM people
-                WHERE person_id = $1 AND nylas_grant_id IS NOT NULL
+                SELECT cea.nylas_grant_id
+                FROM campaign_email_accounts cea
+                JOIN campaigns c ON cea.campaign_id = c.campaign_id
+                WHERE c.person_id = $1
+                AND cea.is_active = true
+                AND cea.nylas_grant_id IS NOT NULL
+                ORDER BY cea.created_at DESC
+                LIMIT 1
             """, current_user.get("person_id"))
 
-            # If not found in people table, get from campaign_email_accounts (for clients)
             if not user_grant or not user_grant.get("nylas_grant_id"):
-                user_grant = await db.fetch_one("""
-                    SELECT cea.nylas_grant_id
-                    FROM campaign_email_accounts cea
-                    JOIN campaigns c ON cea.campaign_id = c.campaign_id
-                    WHERE c.person_id = $1
-                    AND cea.is_active = true
-                    AND cea.nylas_grant_id IS NOT NULL
-                    ORDER BY cea.created_at DESC
-                    LIMIT 1
-                """, current_user.get("person_id"))
-
-            if not user_grant or not user_grant["nylas_grant_id"]:
                 return {"drafts": [], "total": 0, "limit": limit, "offset": offset}
 
         grant_id = user_grant["nylas_grant_id"]
@@ -2298,3 +2246,107 @@ async def send_draft(
     except Exception as e:
         logger.error(f"Error sending draft {draft_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/threads/{thread_id}/generate-reply", summary="Generate AI Draft Reply")
+async def generate_ai_reply_for_thread(
+    thread_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Generate an AI-powered draft reply for a specific thread using the booking reply assistant.
+
+    This endpoint:
+    1. Classifies the latest email in the thread (Accepted, Conditional, Rejection, etc.)
+    2. Extracts campaign/media kit context from PostgreSQL
+    3. Retrieves example successful threads for AI training
+    4. Generates a context-aware draft response
+    5. Handles rejection counter-offers intelligently
+    6. Saves the draft to the database for client review
+
+    Args:
+        thread_id: The Nylas thread ID to generate a reply for
+        current_user: Current authenticated user (injected by dependency)
+
+    Returns:
+        Generated draft details including classification, draft text, and draft ID
+
+    Example Response:
+        {
+            "status": "success",
+            "classification": "Accepted",
+            "draft": "Thank you for the opportunity! I'd love to...",
+            "final_draft": "Thank you for the opportunity! I'd love to...",
+            "draft_id": 123,
+            "draft_status": "draft",
+            "context_used": true,
+            "rejection_type": null,
+            "campaign_id": "abc-123",
+            "sender_email": "host@podcast.com",
+            "sender_name": "Jane Doe",
+            "subject": "Re: Guest Inquiry"
+        }
+    """
+    try:
+        person_id = current_user.get("person_id")
+        if not person_id:
+            raise HTTPException(status_code=400, detail="User not properly authenticated")
+
+        async with get_db_async() as db:
+            # Get the latest message in the thread to analyze
+            latest_message = await db.fetch_one("""
+                SELECT
+                    em.body_text,
+                    em.subject,
+                    em.sender_email,
+                    em.sender_name,
+                    et.campaign_id,
+                    c.person_id
+                FROM email_messages em
+                JOIN email_threads et ON em.thread_id = et.thread_id
+                LEFT JOIN campaigns c ON et.campaign_id = c.campaign_id
+                WHERE et.nylas_thread_id = $1
+                  AND em.direction = 'inbound'
+                  AND em.message_status = 'sent'
+                ORDER BY em.message_date DESC
+                LIMIT 1
+            """, thread_id)
+
+            if not latest_message:
+                raise HTTPException(
+                    status_code=404,
+                    detail="No inbound messages found in this thread"
+                )
+
+            # Verify user has access to this thread
+            if latest_message["person_id"] != person_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="You don't have permission to generate replies for this thread"
+                )
+
+        # Generate AI draft using the booking reply assistant
+        result = await booking_reply_assistant.generate_reply_draft(
+            nylas_thread_id=thread_id,
+            email_text=latest_message["body_text"] or "",
+            subject=latest_message["subject"] or "",
+            sender_email=latest_message["sender_email"] or "",
+            sender_name=latest_message["sender_name"]
+        )
+
+        logger.info(
+            f"User {current_user.get('email')} generated AI reply for thread {thread_id}. "
+            f"Classification: {result.get('classification')}, "
+            f"Draft ID: {result.get('draft_id')}"
+        )
+
+        return result
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error generating AI reply for thread {thread_id}: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to generate AI reply: {str(e)}"
+        )

@@ -1517,11 +1517,87 @@ def create_admin_global_settings_table(conn):
     print("Table ADMIN_GLOBAL_SETTINGS created/ensured with default smart send schedule.")
     apply_timestamp_update_trigger(conn, "admin_global_settings")
 
+def create_email_thread_examples_table(conn):
+    """Create email_thread_examples table for storing example email threads for AI training"""
+    sql_statement = """
+    CREATE TABLE IF NOT EXISTS email_thread_examples (
+        example_id SERIAL PRIMARY KEY,
+        classification VARCHAR(50), -- 'Accepted', 'Conditional', 'Rejection', 'general'
+        thread_description TEXT NOT NULL,
+        example_response TEXT NOT NULL,
+        outcome TEXT,
+        success_rating INTEGER CHECK (success_rating >= 1 AND success_rating <= 5), -- 1-5 rating
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW(),
+        created_by INTEGER REFERENCES people(person_id) ON DELETE SET NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_email_thread_examples_classification
+        ON email_thread_examples(classification);
+    CREATE INDEX IF NOT EXISTS idx_email_thread_examples_success_rating
+        ON email_thread_examples(success_rating DESC);
+    CREATE INDEX IF NOT EXISTS idx_email_thread_examples_created_at
+        ON email_thread_examples(created_at DESC);
+
+    COMMENT ON TABLE email_thread_examples IS
+        'Stores example successful email responses for AI to learn from when generating drafts';
+    COMMENT ON COLUMN email_thread_examples.classification IS
+        'Email classification category (Accepted, Conditional, Rejection types, or general)';
+    COMMENT ON COLUMN email_thread_examples.thread_description IS
+        'Brief description of the email scenario';
+    COMMENT ON COLUMN email_thread_examples.example_response IS
+        'The actual response text that was successful';
+    COMMENT ON COLUMN email_thread_examples.outcome IS
+        'What happened as a result of this response';
+    COMMENT ON COLUMN email_thread_examples.success_rating IS
+        'Rating from 1-5 indicating how successful this example was';
+    """
+    execute_sql(conn, sql_statement)
+    print("Table EMAIL_THREAD_EXAMPLES created/ensured.")
+    apply_timestamp_update_trigger(conn, "email_thread_examples")
+
+def create_prompt_templates_table(conn):
+    """Create prompt_templates table for storing and versioning AI prompts"""
+    sql_statement = """
+    CREATE TABLE IF NOT EXISTS prompt_templates (
+        template_id SERIAL PRIMARY KEY,
+        template_name VARCHAR(100) UNIQUE NOT NULL,
+        template_content TEXT NOT NULL,
+        version INTEGER DEFAULT 1,
+        is_active BOOLEAN DEFAULT TRUE,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW(),
+        created_by INTEGER REFERENCES people(person_id) ON DELETE SET NULL,
+        notes TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_prompt_templates_name
+        ON prompt_templates(template_name);
+    CREATE INDEX IF NOT EXISTS idx_prompt_templates_active
+        ON prompt_templates(is_active) WHERE is_active = TRUE;
+    CREATE INDEX IF NOT EXISTS idx_prompt_templates_version
+        ON prompt_templates(template_name, version DESC);
+
+    COMMENT ON TABLE prompt_templates IS
+        'Stores AI prompt templates with version control for draft generation';
+    COMMENT ON COLUMN prompt_templates.template_name IS
+        'Unique identifier for the prompt (e.g., draft_generation_prompt, rejection_strategy_prompt)';
+    COMMENT ON COLUMN prompt_templates.version IS
+        'Version number for tracking prompt iterations';
+    COMMENT ON COLUMN prompt_templates.is_active IS
+        'Whether this version is currently active for use';
+    """
+    execute_sql(conn, sql_statement)
+    print("Table PROMPT_TEMPLATES created/ensured.")
+    apply_timestamp_update_trigger(conn, "prompt_templates")
+
 def drop_all_tables(conn):
     """Drops all known tables in the database, in an order suitable for dependencies if CASCADE is not fully effective."""
     # Order for dropping: from tables that are referenced by others to tables that are not, 
     # or essentially reverse of creation order. CASCADE should make the order less critical, but explicit order can help.
     table_names_in_drop_order = [
+        "PROMPT_TEMPLATES",   # FK to PEOPLE (optional)
+        "EMAIL_THREAD_EXAMPLES", # FK to PEOPLE (optional)
         "THREAD_PARTICIPANTS", # FK to EMAIL_THREADS
         "EMAIL_MESSAGES",     # FK to EMAIL_THREADS
         "EMAIL_THREADS",      # FKs to PITCHES, PLACEMENTS, CAMPAIGNS, MEDIA
@@ -1655,6 +1731,9 @@ def create_all_tables():
         create_match_notification_log_table(conn) # Depends on CAMPAIGNS, PEOPLE
         # Create admin global settings table
         create_admin_global_settings_table(conn) # Depends on PEOPLE (optional FK)
+        # Create booking assistant tables
+        create_email_thread_examples_table(conn) # For AI training examples
+        create_prompt_templates_table(conn) # For prompt versioning
 
         print("All tables checked/created successfully.")
     except psycopg2.Error as e:

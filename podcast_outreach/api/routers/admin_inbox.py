@@ -17,6 +17,7 @@ from podcast_outreach.database.queries import admin_sending_accounts as admin_ac
 from podcast_outreach.database.connection import get_db_async
 from podcast_outreach.integrations.nylas import NylasAPIClient
 from podcast_outreach.services.email.draft_manager import DraftManager
+from podcast_outreach.services.inbox.booking_reply_assistant import booking_reply_assistant
 from podcast_outreach.api.schemas.inbox_schemas import (
     ReplyMessageRequest,
     SendEmailRequest,
@@ -1334,3 +1335,97 @@ async def send_admin_draft(
     except Exception as e:
         logger.error(f"Error sending admin draft {draft_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/threads/{thread_id}/generate-reply", summary="Generate AI Draft Reply (Admin)")
+async def generate_ai_reply_for_admin_thread(
+    thread_id: str,
+    current_user: dict = Depends(get_staff_user)
+):
+    """
+    Generate an AI-powered draft reply for a specific thread using the booking reply assistant.
+    This is the admin version of the client endpoint.
+
+    This endpoint:
+    1. Classifies the latest email in the thread (Accepted, Conditional, Rejection, etc.)
+    2. Extracts campaign/media kit context from PostgreSQL
+    3. Retrieves example successful threads for AI training
+    4. Generates a context-aware draft response
+    5. Handles rejection counter-offers intelligently
+    6. Saves the draft to the database for admin review
+
+    Args:
+        thread_id: The Nylas thread ID to generate a reply for
+        current_user: Current authenticated admin/staff user
+
+    Returns:
+        Generated draft details including classification, draft text, and draft ID
+
+    Example Response:
+        {
+            "status": "success",
+            "classification": "Accepted",
+            "draft": "Thank you for the opportunity! I'd love to...",
+            "final_draft": "Thank you for the opportunity! I'd love to...",
+            "draft_id": 123,
+            "draft_status": "draft",
+            "context_used": true,
+            "rejection_type": null,
+            "campaign_id": "abc-123",
+            "sender_email": "host@podcast.com",
+            "sender_name": "Jane Doe",
+            "subject": "Re: Guest Inquiry"
+        }
+    """
+    try:
+        async with get_db_async() as db:
+            # Get the latest message in the thread to analyze
+            latest_message = await db.fetch_one("""
+                SELECT
+                    em.body_text,
+                    em.subject,
+                    em.sender_email,
+                    em.sender_name,
+                    et.campaign_id
+                FROM email_messages em
+                JOIN email_threads et ON em.thread_id = et.thread_id
+                WHERE et.nylas_thread_id = $1
+                  AND em.direction = 'inbound'
+                  AND em.message_status = 'sent'
+                ORDER BY em.message_date DESC
+                LIMIT 1
+            """, thread_id)
+
+            if not latest_message:
+                raise HTTPException(
+                    status_code=404,
+                    detail="No inbound messages found in this thread"
+                )
+
+            # Admin/staff can generate replies for any thread, no ownership check needed
+
+        # Generate AI draft using the booking reply assistant
+        result = await booking_reply_assistant.generate_reply_draft(
+            nylas_thread_id=thread_id,
+            email_text=latest_message["body_text"] or "",
+            subject=latest_message["subject"] or "",
+            sender_email=latest_message["sender_email"] or "",
+            sender_name=latest_message["sender_name"]
+        )
+
+        logger.info(
+            f"Admin {current_user.get('email')} generated AI reply for thread {thread_id}. "
+            f"Classification: {result.get('classification')}, "
+            f"Draft ID: {result.get('draft_id')}"
+        )
+
+        return result
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error generating AI reply for admin thread {thread_id}: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to generate AI reply: {str(e)}"
+        )

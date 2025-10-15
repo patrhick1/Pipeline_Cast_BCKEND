@@ -98,9 +98,12 @@ class MediaTranscriber:
         logger.info("MediaTranscriber initialized.")
 
     def _setup_gemini_api(self):
-        genai.configure(api_key=self._api_key)
+        # CRITICAL FIX: Use grpc transport to bypass broken discovery API
+        # The v1beta discovery API changed media.upload() to require ragStoreName parameter
+        # Using grpc transport bypasses the discovery API and uses proper protobuf client
+        genai.configure(api_key=self._api_key, transport='grpc')
         self._model = genai.GenerativeModel('gemini-2.0-flash')
-        logger.info("Gemini 2.0 Flash configured for MediaTranscriber.")
+        logger.info("Gemini 2.0 Flash configured for MediaTranscriber with grpc transport.")
 
     async def download_audio(self, url: str, episode_id: Optional[int] = None) -> Optional[Tuple[str, bool]]:
         """Download audio file from URL using a fallback approach.
@@ -286,16 +289,27 @@ class MediaTranscriber:
             return None
 
     async def _upload_audio_file_to_gemini(self, file_path: str):
-        """Upload audio file directly to Gemini API without loading into memory.
+        """Create audio part from file for Gemini API using grpc client.
 
-        This is much more memory-efficient than base64 encoding.
+        IMPORTANT: Due to Google API v1beta breaking changes, we cannot use genai.upload_file()
+        as it requires ragStoreName parameter. Instead, we read the file and create an audio Part
+        directly, which works with the grpc transport.
         """
+        from google.generativeai import protos
+
         path = Path(file_path)
         if not path.exists():
             raise FileNotFoundError(f"Audio file not found: {file_path}")
 
         extension = path.suffix.lower()
-        mime_map = {'.mp3': 'audio/mp3', '.wav': 'audio/wav', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac'}
+        mime_map = {
+            '.mp3': 'audio/mp3',
+            '.wav': 'audio/wav',
+            '.flac': 'audio/flac',
+            '.m4a': 'audio/mp4',
+            '.aac': 'audio/aac',
+            '.mp4': 'audio/mp4'
+        }
 
         # Check if we need to convert MP4 to MP3 using FFmpeg (memory-efficient)
         if extension == '.mp4':
@@ -320,32 +334,42 @@ class MediaTranscriber:
 
                     logger.info(f"Successfully converted MP4 to MP3: {temp_mp3_path}")
 
-                    # Upload the converted file
-                    uploaded_file = await asyncio.to_thread(
-                        genai.upload_file,
-                        path=temp_mp3_path,
-                        display_name=f"audio_chunk_{uuid.uuid4().hex[:8]}.mp3"
+                    # Read the converted file and create audio part
+                    with open(temp_mp3_path, 'rb') as f:
+                        audio_data = f.read()
+
+                    audio_part = protos.Part(
+                        inline_data=protos.Blob(
+                            mime_type='audio/mp3',
+                            data=audio_data
+                        )
                     )
-                    return uploaded_file
+                    logger.debug(f"Created audio part from converted MP3 ({len(audio_data)} bytes)")
+                    return audio_part
 
             except Exception as e:
                 logger.error(f"Failed to convert MP4 to MP3: {e}")
                 raise ValueError(f"Failed to process MP4 file: {e}")
 
-        # For other supported formats, upload directly
+        # For other supported formats, read file and create audio part directly
         mime_type = mime_map.get(extension)
         if not mime_type:
             raise ValueError(f"Unsupported audio format: {extension}")
 
-        # Upload file directly to Gemini without loading into memory
-        uploaded_file = await asyncio.to_thread(
-            genai.upload_file,
-            path=file_path,
-            display_name=f"audio_{uuid.uuid4().hex[:8]}{extension}"
+        # Read audio file data
+        with open(file_path, 'rb') as f:
+            audio_data = f.read()
+
+        # Create audio part with inline data
+        audio_part = protos.Part(
+            inline_data=protos.Blob(
+                mime_type=mime_type,
+                data=audio_data
+            )
         )
 
-        logger.debug(f"Uploaded audio file to Gemini: {uploaded_file.uri}")
-        return uploaded_file
+        logger.debug(f"Created audio part with inline data ({len(audio_data)} bytes, {mime_type})")
+        return audio_part
 
     async def _process_audio_file_for_gemini(self, file_path: str) -> dict:
         """Legacy method kept for compatibility - redirects to upload method."""
