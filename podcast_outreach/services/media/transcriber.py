@@ -122,9 +122,38 @@ class MediaTranscriber:
 
         Returns:
             Tuple of (file_path, needs_compression) or None if download fails
+
+        Raises:
+            ValueError: If the URL appears to point to an image instead of audio
         """
+        # CRITICAL FIX: Validate URL before attempting download to prevent downloading images
+        IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.svg', '.ico'}
+        AUDIO_EXTENSIONS = {'.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.mp4', '.opus', '.wma'}
+
         parsed_url = urlparse(url)
-        file_extension = os.path.splitext(parsed_url.path)[1] or ".mp3"
+        file_extension = os.path.splitext(parsed_url.path)[1].lower() or ".mp3"
+
+        # Reject if extension is explicitly an image
+        if file_extension in IMAGE_EXTENSIONS:
+            error_msg = f"Rejected download - URL points to an image file: {url} (extension: {file_extension})"
+            logger.error(error_msg)
+            raise ValueError(error_msg)
+
+        # Check for image keywords in URL path
+        path_lower = parsed_url.path.lower()
+        image_keywords = ['imglogo', 'ep-logo', 'artwork', 'cover', 'thumbnail', 'image', 'img', 'logo', 'photo', 'picture']
+        if any(keyword in path_lower for keyword in image_keywords):
+            # Additional check: if we don't have a clear audio extension, reject
+            if file_extension not in AUDIO_EXTENSIONS:
+                error_msg = f"Rejected download - URL contains image keywords and no audio extension: {url}"
+                logger.error(error_msg)
+                raise ValueError(error_msg)
+            else:
+                logger.warning(f"URL contains image keywords but has audio extension '{file_extension}', allowing: {url}")
+
+        # Log if we're downloading with an unknown extension
+        if file_extension and file_extension not in AUDIO_EXTENSIONS and file_extension not in IMAGE_EXTENSIONS:
+            logger.warning(f"Downloading URL with unknown extension '{file_extension}': {url}")
 
         tmp_file = tempfile.NamedTemporaryFile(delete=False, suffix=file_extension)
         tmp_path = tmp_file.name

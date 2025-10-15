@@ -3,6 +3,8 @@
 import logging
 from typing import List, Dict, Any, Optional
 import asyncio
+import os
+from urllib.parse import urlparse
 
 from podcast_outreach.integrations.listen_notes import ListenNotesAPIClient
 from podcast_outreach.integrations.podscan import PodscanAPIClient
@@ -11,6 +13,57 @@ from podcast_outreach.database.queries import episodes as episode_queries
 from podcast_outreach.utils.data_processor import parse_date
 
 logger = logging.getLogger(__name__)
+
+# Audio and image file extensions for validation
+IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.svg', '.ico'}
+AUDIO_EXTENSIONS = {'.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.mp4', '.opus', '.wma'}
+
+def is_valid_audio_url(url: str) -> bool:
+    """
+    Validates that a URL points to an audio file, not an image or other non-audio resource.
+
+    Args:
+        url: The URL to validate
+
+    Returns:
+        True if URL appears to be a valid audio URL, False otherwise
+    """
+    if not url or not isinstance(url, str):
+        return False
+
+    try:
+        parsed = urlparse(url)
+        ext = os.path.splitext(parsed.path)[1].lower()
+
+        # Check if extension is explicitly an image (reject)
+        if ext in IMAGE_EXTENSIONS:
+            logger.warning(f"Rejected image URL: {url} (extension: {ext})")
+            return False
+
+        # Check if extension is explicitly audio (accept)
+        if ext in AUDIO_EXTENSIONS:
+            return True
+
+        # If no extension or unknown extension, check for image keywords in path
+        path_lower = parsed.path.lower()
+        image_keywords = ['image', 'img', 'artwork', 'cover', 'logo', 'thumbnail', 'photo', 'picture']
+        if any(keyword in path_lower for keyword in image_keywords):
+            logger.warning(f"Rejected URL with image keyword in path: {url}")
+            return False
+
+        # If we have no extension, it might still be valid (some CDNs use query params for format)
+        # Allow it but log a warning
+        if not ext:
+            logger.debug(f"URL has no file extension, allowing but may need verification: {url}")
+            return True
+
+        # Unknown extension - allow but warn
+        logger.warning(f"URL has unknown extension '{ext}', allowing but may not be audio: {url}")
+        return True
+
+    except Exception as e:
+        logger.error(f"Error parsing URL {url}: {e}")
+        return False
 
 class EpisodeHandlerService:
     """
@@ -62,9 +115,11 @@ class EpisodeHandlerService:
         """
         Maps raw episode data from an API to the schema of the 'episodes' table.
         Returns None if essential data (like title or publish_date) is missing.
+
+        IMPORTANT: Validates audio URLs to prevent image URLs from being stored.
         """
         transcript = raw_episode.get('episode_transcript') if source_api == "PodscanFM" else None
-        
+
         standardized = {
             "media_id": media_id,
             "source_api": source_api,
@@ -79,17 +134,34 @@ class EpisodeHandlerService:
             standardized["publish_date"] = parse_date(raw_episode.get('pub_date_ms'))
             standardized["duration_sec"] = raw_episode.get('audio_length_sec')
             standardized["episode_summary"] = raw_episode.get('description')
-            standardized["episode_url"] = raw_episode.get('link') 
-            standardized["direct_audio_url"] = raw_episode.get('audio') or raw_episode.get('enclosure_url')
-            standardized["api_episode_id"] = raw_episode.get('id') 
+            standardized["episode_url"] = raw_episode.get('link')
+
+            # Validate audio URL before storing
+            audio_url = raw_episode.get('audio') or raw_episode.get('enclosure_url')
+            if audio_url and is_valid_audio_url(audio_url):
+                standardized["direct_audio_url"] = audio_url
+            else:
+                logger.warning(f"Invalid or missing audio URL for ListenNotes episode '{raw_episode.get('title')}' (media {media_id}). URL: {audio_url}")
+                standardized["direct_audio_url"] = None
+
+            standardized["api_episode_id"] = raw_episode.get('id')
+
         elif source_api == "PodscanFM":
             standardized["title"] = raw_episode.get('episode_title')
-            standardized["publish_date"] = parse_date(raw_episode.get('posted_at')) 
-            standardized["duration_sec"] = None 
+            standardized["publish_date"] = parse_date(raw_episode.get('posted_at'))
+            standardized["duration_sec"] = None
             standardized["episode_summary"] = raw_episode.get('episode_description')
-            standardized["episode_url"] = raw_episode.get('episode_url') 
-            standardized["direct_audio_url"] = raw_episode.get('episode_audio_url')
-            standardized["api_episode_id"] = raw_episode.get('episode_id') 
+            standardized["episode_url"] = raw_episode.get('episode_url')
+
+            # Validate audio URL before storing
+            audio_url = raw_episode.get('episode_audio_url')
+            if audio_url and is_valid_audio_url(audio_url):
+                standardized["direct_audio_url"] = audio_url
+            else:
+                logger.warning(f"Invalid or missing audio URL for PodscanFM episode '{raw_episode.get('episode_title')}' (media {media_id}). URL: {audio_url}")
+                standardized["direct_audio_url"] = None
+
+            standardized["api_episode_id"] = raw_episode.get('episode_id')
         else:
             logger.warning(f"Unknown source_api '{source_api}' for episode standardization.")
             return None
@@ -97,7 +169,7 @@ class EpisodeHandlerService:
         if not standardized.get("title") or not standardized.get("publish_date") or not standardized.get("api_episode_id"):
             logger.warning(f"Essential data missing for episode from {source_api} for media {media_id}. Episode API ID: {raw_episode.get('id') or raw_episode.get('episode_id')}, Title: {raw_episode.get('title') or raw_episode.get('episode_title')}")
             return None
-            
+
         return standardized
 
     async def fetch_and_store_latest_episodes(self, media_id: int, num_latest: int = 10) -> bool:
