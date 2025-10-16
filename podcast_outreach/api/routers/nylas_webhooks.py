@@ -8,6 +8,7 @@ import hashlib
 from datetime import datetime, timezone
 from typing import Optional
 import json
+import asyncio
 
 from podcast_outreach.services.email.monitor import NylasEmailMonitor
 from podcast_outreach.services.events.processor import event_processor
@@ -245,11 +246,15 @@ async def nylas_webhook_events(
         }
         
         result = await event_processor.process_webhook_event(internal_event)
-        
+
+        # LAYER 1 DEDUPLICATION: Exit early for duplicate events
+        # The event processor has already detected this event was processed before
         if result.get("duplicate"):
+            logger.info(f"[DEDUP-L1] Duplicate event detected by event processor: {event_type}, event_id={result.get('event_id')}")
             return JSONResponse(content={
                 "status": "duplicate",
-                "message": "Event already processed"
+                "message": "Event already processed",
+                "event_id": result.get("event_id")
             })
         
         # Handle specific event types with v3 names
@@ -303,7 +308,7 @@ async def nylas_webhook_events(
                                         break
 
                                 # Store the admin's follow-up message for thread continuity
-                                await store_email_message(
+                                admin_msg_result = await store_email_message(
                                     nylas_message_id=message_id,
                                     nylas_thread_id=thread_id,
                                     pitch_id=pitch_in_thread['pitch_id'],
@@ -323,7 +328,8 @@ async def nylas_webhook_events(
                                 # Don't treat as a host reply - just acknowledge storage
                                 return JSONResponse(content={
                                     "status": "stored",
-                                    "message": "Admin message stored (not treated as host reply)"
+                                    "message": "Admin message stored (not treated as host reply)",
+                                    "is_new": admin_msg_result.get('is_new', False)
                                 })
 
                             # This is a REAL reply from a podcast host!
@@ -333,7 +339,7 @@ async def nylas_webhook_events(
                             logger.info(f"Reply from: {from_name} <{from_email}>")
                             logger.info(f"Subject: {subject}")
                             logger.info(f"Snippet: {snippet[:200] if snippet else 'No snippet'}")
-                            
+
                             # Update pitch state to replied
                             await pitch_queries.update_pitch_in_db(
                                 pitch_in_thread['pitch_id'],
@@ -346,7 +352,7 @@ async def nylas_webhook_events(
                             )
                             logger.info(f"Updated pitch {pitch_in_thread['pitch_id']} to 'replied' state")
 
-                            # --- NEW: Kill Switch Logic for Scheduled Follow-ups ---
+                            # --- Kill Switch Logic for Scheduled Follow-ups ---
                             pitch_gen_id = pitch_in_thread.get('pitch_gen_id')
                             if pitch_gen_id:
                                 from podcast_outreach.database.queries import pitch_generations as pitch_gen_queries
@@ -355,10 +361,10 @@ async def nylas_webhook_events(
                                     match_id = pitch_gen_record.get('match_id')
                                     logger.info(f"Reply detected for match_id {match_id}. Updating sequence_status for all related pitches.")
                                     await pitch_queries.update_sequence_status_by_match_id(match_id, 'replied')
-                            # --- END NEW ---
-                            
-                            # Store the email content in the database
-                            await store_email_message(
+
+                            # LAYER 2 DEDUPLICATION: Store message and check if it's new
+                            # This prevents duplicate draft generation for the same inbound message
+                            message_result = await store_email_message(
                                 nylas_message_id=message_id,
                                 nylas_thread_id=thread_id,
                                 pitch_id=pitch_in_thread['pitch_id'],
@@ -374,35 +380,27 @@ async def nylas_webhook_events(
                                 raw_message=event_object
                             )
 
-                            # --- NEW: Automatically generate AI draft reply ---
-                            try:
-                                logger.info(f"Automatically generating AI draft for thread {thread_id}")
-                                draft_result = await booking_reply_assistant.generate_reply_draft(
-                                    nylas_thread_id=thread_id,
-                                    email_text=body or snippet or "",
-                                    subject=subject or "",
-                                    sender_email=from_email,
-                                    sender_name=from_name
-                                )
+                            # Only generate draft if this is a NEW message (not a duplicate webhook)
+                            if not message_result.get('is_new'):
+                                logger.info(f"[DEDUP-L2] Message {message_id} already exists - skipping draft generation to prevent duplicates")
+                                # Still auto-create placement if needed (placement creation is idempotent)
+                                # Continue to placement creation below...
+                            else:
+                                # LAYER 3: Background draft generation for FAST webhook response
+                                # Move draft generation to background task to respond within 1-2 seconds
+                                logger.info(f"[DRAFT-GEN] Scheduling background draft generation for NEW message {message_id} in thread {thread_id}")
 
-                                if draft_result.get("status") == "success":
-                                    logger.info(
-                                        f"AI draft generated successfully for thread {thread_id}. "
-                                        f"Classification: {draft_result.get('classification')}, "
-                                        f"Draft ID: {draft_result.get('draft_id')}"
+                                # Create background task (non-blocking)
+                                asyncio.create_task(
+                                    _generate_draft_background(
+                                        thread_id=thread_id,
+                                        nylas_message_id=message_id,
+                                        email_text=body or snippet or "",
+                                        subject=subject or "",
+                                        sender_email=from_email,
+                                        sender_name=from_name
                                     )
-                                elif draft_result.get("status") == "skipped":
-                                    logger.info(f"AI draft generation skipped for thread {thread_id}: {draft_result.get('reason')}")
-                                else:
-                                    logger.warning(
-                                        f"AI draft generation had issues for thread {thread_id}: "
-                                        f"Status={draft_result.get('status')}, "
-                                        f"Error={draft_result.get('error')}"
-                                    )
-                            except Exception as draft_error:
-                                # Don't fail the webhook if draft generation fails
-                                logger.error(f"Error auto-generating AI draft for thread {thread_id}: {draft_error}", exc_info=True)
-                            # --- END NEW ---
+                                )
 
                             # Auto-create placement if one doesn't exist
                             if not pitch_in_thread.get('placement_id'):
@@ -694,20 +692,33 @@ async def store_email_message(
     message_date: Optional[int],
     direction: str,
     raw_message: dict
-):
+) -> dict:
     """
     Store email message content in the database.
     This function ensures email content is stored for thread tracking.
+
+    Returns:
+        dict: {
+            'is_new': bool,  # True if message was newly created, False if already existed
+            'thread_id': int,
+            'message_id': int or None
+        }
     """
+    result = {
+        'is_new': False,
+        'thread_id': None,
+        'message_id': None
+    }
+
     try:
         async with get_db_async() as db:
             # First ensure thread exists
             thread_check = """
-                SELECT thread_id FROM email_threads 
+                SELECT thread_id FROM email_threads
                 WHERE nylas_thread_id = $1
             """
             thread = await db.fetch_one(thread_check, nylas_thread_id)
-            
+
             if not thread:
                 # Create thread record
                 create_thread = """
@@ -720,43 +731,48 @@ async def store_email_message(
                 """
                 thread = await db.fetch_one(
                     create_thread,
-                    nylas_thread_id, pitch_id, campaign_id, 
+                    nylas_thread_id, pitch_id, campaign_id,
                     media_id, subject
                 )
-            
+
             thread_id = thread["thread_id"]
-            
+            result['thread_id'] = thread_id
+
             # Check if message already exists
             msg_check = """
-                SELECT message_id FROM email_messages 
+                SELECT message_id FROM email_messages
                 WHERE nylas_message_id = $1
             """
             existing = await db.fetch_one(msg_check, nylas_message_id)
-            
+
             if not existing:
                 # Store the message
                 insert_msg = """
                     INSERT INTO email_messages (
                         nylas_message_id, thread_id, sender_email, sender_name,
-                        subject, body_text, snippet, message_date, 
+                        subject, body_text, snippet, message_date,
                         direction, is_reply, raw_message
                     )
                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                    RETURNING message_id
                 """
-                
+
                 msg_timestamp = datetime.fromtimestamp(
                     message_date, timezone.utc
                 ) if message_date else datetime.now(timezone.utc)
-                
-                await db.execute(
+
+                message_row = await db.fetch_one(
                     insert_msg,
                     nylas_message_id, thread_id, sender_email, sender_name,
                     subject, body or snippet, snippet, msg_timestamp,
                     direction, "Re:" in (subject or ""), json.dumps(raw_message)
                 )
-                
-                logger.info(f"Stored email message {nylas_message_id} in thread {nylas_thread_id}")
-                
+
+                result['is_new'] = True
+                result['message_id'] = message_row['message_id']
+
+                logger.info(f"Stored NEW email message {nylas_message_id} (message_id={result['message_id']}) in thread {nylas_thread_id}")
+
                 # Update thread stats
                 update_thread = """
                     UPDATE email_threads
@@ -767,15 +783,86 @@ async def store_email_message(
                     WHERE thread_id = $1
                 """
                 await db.execute(update_thread, thread_id, msg_timestamp, direction)
-                
+
                 logger.info(f"Updated thread stats for thread {thread_id}")
             else:
-                logger.info(f"Message {nylas_message_id} already exists in database")
-            
+                result['is_new'] = False
+                result['message_id'] = existing['message_id']
+                logger.info(f"Message {nylas_message_id} already exists in database (message_id={result['message_id']}) - DUPLICATE DETECTED")
+
+            return result
+
     except Exception as e:
         logger.error(f"Error storing email message: {e}")
-        # Don't fail the webhook processing if storage fails
-        pass
+        # Return error state but don't fail the webhook
+        return result
+
+
+async def _generate_draft_background(
+    thread_id: str,
+    nylas_message_id: str,
+    email_text: str,
+    subject: str,
+    sender_email: str,
+    sender_name: str
+):
+    """
+    Background task for generating AI draft replies.
+    Runs asynchronously to allow fast webhook response (< 2 seconds).
+
+    This function runs in the background and does NOT block the webhook response.
+    Any errors here are logged but do not affect webhook processing.
+
+    Args:
+        thread_id: Nylas thread ID
+        nylas_message_id: The inbound message that triggered this draft
+        email_text: Email body content
+        subject: Email subject
+        sender_email: Sender's email address
+        sender_name: Sender's name
+    """
+    try:
+        logger.info(f"[DRAFT-BG] Starting background draft generation for message {nylas_message_id} in thread {thread_id}")
+
+        start_time = datetime.now(timezone.utc)
+
+        draft_result = await booking_reply_assistant.generate_reply_draft(
+            nylas_thread_id=thread_id,
+            email_text=email_text,
+            subject=subject,
+            sender_email=sender_email,
+            sender_name=sender_name
+        )
+
+        elapsed_time = (datetime.now(timezone.utc) - start_time).total_seconds()
+
+        if draft_result.get("status") == "success":
+            logger.info(
+                f"[DRAFT-BG] ✅ AI draft generated successfully in {elapsed_time:.2f}s. "
+                f"Thread: {thread_id}, Message: {nylas_message_id}, "
+                f"Classification: {draft_result.get('classification')}, "
+                f"Draft ID: {draft_result.get('draft_id')}"
+            )
+        elif draft_result.get("status") == "skipped":
+            logger.info(
+                f"[DRAFT-BG] ⏭️  Draft generation skipped for thread {thread_id}: "
+                f"{draft_result.get('reason')}"
+            )
+        else:
+            logger.warning(
+                f"[DRAFT-BG] ⚠️  Draft generation had issues for thread {thread_id}: "
+                f"Status={draft_result.get('status')}, "
+                f"Error={draft_result.get('error')}, "
+                f"Elapsed: {elapsed_time:.2f}s"
+            )
+
+    except Exception as draft_error:
+        # Background task errors should not affect webhook processing
+        # Just log the error for monitoring
+        logger.error(
+            f"[DRAFT-BG] ❌ Error in background draft generation for thread {thread_id}: {draft_error}",
+            exc_info=True
+        )
 
 
 @router.get("/health", status_code=status.HTTP_200_OK, summary="Webhook Health Check")
