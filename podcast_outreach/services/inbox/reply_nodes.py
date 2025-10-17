@@ -19,6 +19,7 @@ from podcast_outreach.services.inbox.reply_prompts import (
     soft_rejection_drafting_prompt,
     draft_editing_prompt
 )
+from podcast_outreach.utils.email_formatter import text_to_html
 
 logger = logging.getLogger(__name__)
 
@@ -626,12 +627,29 @@ async def save_draft_to_db_node(state: AgentState) -> dict:
                     "draft_id": None
                 }
 
+        # Convert plain text draft to HTML format for proper email rendering
+        final_draft_text = state['final_draft']
+        final_draft_html = text_to_html(final_draft_text)
+
+        # Determine recipient email: prioritize actual sender (who sent us the email)
+        # over database host_email (which might be outdated)
+        recipient_email = state.get('sender_email') or podcast_info.get('host_email')
+
+        if not recipient_email:
+            logger.error(f"No recipient email found for thread {nylas_thread_id}")
+            return {
+                "draft_status": "Failed: No recipient email available",
+                "draft_id": None
+            }
+
+        logger.info(f"Creating draft reply to: {recipient_email} (sender: {state.get('sender_name', 'Unknown')})")
+
         # Create draft using DraftManager
         draft_result = await DraftManager.create_draft(
             grant_id=grant_id,
-            to_emails=[podcast_info.get('host_email') or state.get('sender_email')],
+            to_emails=[recipient_email],
             subject=f"Re: {state.get('subject', 'Your Podcast Guest Inquiry')}",
-            body=state['final_draft'],
+            body=final_draft_html,
             created_by=client_info.get('person_id'),
             thread_id=nylas_thread_id  # Link to existing thread
         )
