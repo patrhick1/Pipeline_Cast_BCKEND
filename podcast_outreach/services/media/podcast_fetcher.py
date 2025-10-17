@@ -40,6 +40,7 @@ API_CALL_DELAY = 1.2
 KEYWORD_PROCESSING_DELAY = 2
 ENRICHMENT_FRESHNESS_THRESHOLD_DAYS = 180
 MIN_EPISODE_COUNT = 10 # Minimum number of episodes required for podcasts
+RECENCY_THRESHOLD_MONTHS = 4 # Only discover podcasts with episodes in the last 4 months
 
 
 def _sanitize_numeric_string(value: Any, target_type: type = float) -> Optional[Any]:
@@ -68,12 +69,55 @@ class MediaFetcher:
         self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=5)
         self.episode_handler_service = EpisodeHandlerService() # ENSURED INITIALIZATION
         self.db_pool = db_pool  # Store the pool for use in queries
-        logger.info("MediaFetcher services initialized")
+
+        # Calculate recency filter timestamp (4 months ago in Unix milliseconds for ListenNotes)
+        from datetime import timedelta
+        recency_cutoff = datetime.now(dt_timezone.utc) - timedelta(days=RECENCY_THRESHOLD_MONTHS * 30)
+        self.published_after_ms = int(recency_cutoff.timestamp() * 1000)
+        logger.info(f"MediaFetcher services initialized. Recency filter: only podcasts with episodes after {recency_cutoff.strftime('%Y-%m-%d')}")
 
     async def _run_in_executor(self, func, *args, **kwargs):
         loop = asyncio.get_running_loop()
         func_with_args = functools.partial(func, *args, **kwargs)
         return await loop.run_in_executor(self.executor, func_with_args)
+
+    def _is_podcast_recent(self, podcast_data: Dict[str, Any], source_api: str) -> bool:
+        """
+        Check if a podcast has published an episode within the recency threshold (4 months).
+        Returns True if recent, False if stale or missing date.
+        """
+        last_posted = None
+
+        if source_api == "ListenNotes":
+            # ListenNotes provides latest_pub_date_ms
+            last_posted_ms = podcast_data.get('latest_pub_date_ms')
+            if last_posted_ms:
+                last_posted = parse_date(last_posted_ms)
+        elif source_api == "PodscanFM":
+            # Podscan provides last_posted_at
+            last_posted_str = podcast_data.get('last_posted_at')
+            if last_posted_str:
+                last_posted = parse_date(last_posted_str)
+
+        if not last_posted:
+            logger.debug(f"Podcast '{podcast_data.get('podcast_name') or podcast_data.get('title_original')}' has no last_posted date - filtering out")
+            return False
+
+        # Calculate cutoff date (4 months ago)
+        from datetime import timedelta
+        recency_cutoff = datetime.now(dt_timezone.utc) - timedelta(days=RECENCY_THRESHOLD_MONTHS * 30)
+
+        # Ensure last_posted is timezone-aware for comparison
+        if last_posted.tzinfo is None:
+            last_posted = last_posted.replace(tzinfo=dt_timezone.utc)
+
+        is_recent = last_posted >= recency_cutoff
+
+        if not is_recent:
+            days_since = (datetime.now(dt_timezone.utc) - last_posted).days
+            logger.info(f"Filtering out stale podcast '{podcast_data.get('podcast_name') or podcast_data.get('title_original')}' - last episode {days_since} days ago ({last_posted.strftime('%Y-%m-%d')})")
+
+        return is_recent
 
     async def _generate_genre_ids_async(self, keyword: str, campaign_id_str: str) -> Optional[str]:
         try:
@@ -897,7 +941,8 @@ class MediaFetcher:
                     offset=ln_offset,
                     page_size=LISTENNOTES_PAGE_SIZE,
                     episode_count_min=MIN_EPISODE_COUNT,
-                    interviews_only=1
+                    interviews_only=1,
+                    published_after=self.published_after_ms  # Only podcasts with episodes in last 4 months
                 )
                 results = response.get('results', []) if isinstance(response, dict) else []
                 if not results:
@@ -997,10 +1042,14 @@ class MediaFetcher:
                     break
                 
                 for item in results:
+                    # RECENCY FILTER: Skip podcasts without recent episodes
+                    if not self._is_podcast_recent(item, "PodscanFM"):
+                        continue
+
                     ps_api_id = str(item.get('podcast_id', '')).strip()
                     ps_rss = item.get('rss_url')
                     current_item_source_identifier = ps_rss or ps_api_id
-                    
+
                     if current_item_source_identifier and current_item_source_identifier in processed_ids_session:
                         logger.debug(f"PodscanFM: Item {current_item_source_identifier} already processed in this session. Skipping.")
                         continue
@@ -1077,7 +1126,7 @@ class MediaFetcher:
                 try:
                     response = await self._run_in_executor(
                         self.listennotes_client.search_podcasts, keyword, genre_ids=genre_ids,
-                        offset=ln_offset, page_size=LISTENNOTES_PAGE_SIZE)
+                        offset=ln_offset, page_size=LISTENNOTES_PAGE_SIZE, published_after=self.published_after_ms)
                     results = response.get('results', []) if isinstance(response, dict) else []
                     if results:
                         for item in results:
@@ -1136,6 +1185,10 @@ class MediaFetcher:
                 if results:
                     for item in results:
                         if ps_found_count >= max_results_per_source: break
+
+                        # RECENCY FILTER: Skip podcasts without recent episodes
+                        if not self._is_podcast_recent(item, "PodscanFM"):
+                            continue
 
                         ps_item_id = item.get('rss_url') or item.get('podcast_id')
                         if ps_item_id and ps_item_id in processed_api_items_this_admin_call:
