@@ -279,7 +279,10 @@ def create_media_table(conn):
         host_names_last_verified TIMESTAMPTZ, -- Timestamp of last host name verification check
 
         -- NEW: Paid-to-play tracking
-        is_paid_to_play BOOLEAN DEFAULT FALSE -- Indicates whether this podcast requires payment for guest appearances
+        is_paid_to_play BOOLEAN DEFAULT FALSE, -- Indicates whether this podcast requires payment for guest appearances
+        -- Audit trail fields
+        imported_by INTEGER REFERENCES people(person_id),
+        updated_by INTEGER REFERENCES people(person_id)
     );
     COMMENT ON COLUMN media.host_enrichment_attempts IS
                 'Number of times host name enrichment has been attempted. Max 2 attempts to prevent infinite loops.';
@@ -300,6 +303,11 @@ def create_media_table(conn):
     CREATE INDEX IF NOT EXISTS idx_media_is_paid_to_play
     ON media(is_paid_to_play)
     WHERE is_paid_to_play = TRUE;
+    -- Audit trail indexes
+    CREATE INDEX IF NOT EXISTS idx_media_imported_by ON media (imported_by);
+    CREATE INDEX IF NOT EXISTS idx_media_updated_by ON media (updated_by);
+    COMMENT ON COLUMN media.imported_by IS 'Person ID who imported/created this media record (for audit trail)';
+    COMMENT ON COLUMN media.updated_by IS 'Person ID who last updated this media record (for audit trail)';
     """
     execute_sql(conn, sql_statement)
     print("Table MEDIA created/ensured with extended provenance and quality score columns.")
@@ -363,26 +371,34 @@ def create_campaigns_table(conn):
         smart_send_enabled BOOLEAN DEFAULT FALSE,
         smart_send_days INTEGER[],
         smart_send_start_time TIME,
-        smart_send_end_time TIME
+        smart_send_end_time TIME,
+        -- Audit trail fields
+        created_by INTEGER REFERENCES people(person_id),
+        updated_by INTEGER REFERENCES people(person_id)
     );
     CREATE INDEX IF NOT EXISTS idx_campaigns_person_id ON CAMPAIGNS (person_id);
     CREATE INDEX IF NOT EXISTS idx_campaigns_embedding_hnsw ON CAMPAIGNS USING hnsw (embedding vector_cosine_ops);
     -- AUTO-DISCOVERY INDEXES
-    CREATE INDEX IF NOT EXISTS idx_campaigns_auto_discovery 
-        ON campaigns(auto_discovery_enabled, auto_discovery_status) 
+    CREATE INDEX IF NOT EXISTS idx_campaigns_auto_discovery
+        ON campaigns(auto_discovery_enabled, auto_discovery_status)
         WHERE auto_discovery_enabled = TRUE;
-    CREATE INDEX IF NOT EXISTS idx_campaigns_ready_for_discovery 
-        ON campaigns(ideal_podcast_description, auto_discovery_enabled) 
-        WHERE ideal_podcast_description IS NOT NULL 
+    CREATE INDEX IF NOT EXISTS idx_campaigns_ready_for_discovery
+        ON campaigns(ideal_podcast_description, auto_discovery_enabled)
+        WHERE ideal_podcast_description IS NOT NULL
         AND ideal_podcast_description != ''
         AND auto_discovery_enabled = TRUE;
     -- RELIABILITY INDEX
-    CREATE INDEX IF NOT EXISTS idx_campaigns_auto_discovery_status_heartbeat 
-        ON campaigns(auto_discovery_status, auto_discovery_last_heartbeat) 
+    CREATE INDEX IF NOT EXISTS idx_campaigns_auto_discovery_status_heartbeat
+        ON campaigns(auto_discovery_status, auto_discovery_last_heartbeat)
         WHERE auto_discovery_status = 'running';
     -- SMART SEND INDEX
     CREATE INDEX IF NOT EXISTS idx_campaigns_smart_send_enabled
         ON public.campaigns (smart_send_enabled) WHERE smart_send_enabled = TRUE;
+    -- Audit trail indexes
+    CREATE INDEX IF NOT EXISTS idx_campaigns_created_by ON campaigns (created_by);
+    CREATE INDEX IF NOT EXISTS idx_campaigns_updated_by ON campaigns (updated_by);
+    COMMENT ON COLUMN campaigns.created_by IS 'Person ID who created this campaign (for audit trail)';
+    COMMENT ON COLUMN campaigns.updated_by IS 'Person ID who last updated this campaign (for audit trail)';
     """
     execute_sql(conn, sql_statement)
     print("Table CAMPAIGNS created/ensured.")
@@ -514,9 +530,9 @@ def create_match_suggestions(conn):
         match_score NUMERIC,
         matched_keywords TEXT[],
         ai_reasoning TEXT,
-        client_approved BOOLEAN DEFAULT FALSE, 
+        client_approved BOOLEAN DEFAULT FALSE,
         approved_at TIMESTAMPTZ,
-        status VARCHAR(50) DEFAULT 'pending',  
+        status VARCHAR(50) DEFAULT 'pending',
         created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
         best_matching_episode_id INTEGER REFERENCES episodes(episode_id) ON DELETE SET NULL,
         -- *** NEW VETTING FIELDS ***
@@ -525,18 +541,29 @@ def create_match_suggestions(conn):
         vetting_checklist JSONB,
         last_vetted_at TIMESTAMPTZ,
         -- *** NEW CLIENT TRACKING FIELD ***
-        created_by_client BOOLEAN DEFAULT FALSE  -- Track if match was created by client discovery
+        created_by_client BOOLEAN DEFAULT FALSE,  -- Track if match was created by client discovery
+        -- Audit trail fields
+        created_by INTEGER REFERENCES people(person_id),
+        approved_by INTEGER REFERENCES people(person_id),
+        rejected_by INTEGER REFERENCES people(person_id)
     );
     CREATE INDEX IF NOT EXISTS idx_match_suggestions_campaign_id ON match_suggestions (campaign_id);
     CREATE INDEX IF NOT EXISTS idx_match_suggestions_media_id ON match_suggestions (media_id);
     CREATE INDEX IF NOT EXISTS idx_match_suggestions_best_episode_id ON match_suggestions (best_matching_episode_id);
     -- NEW: Client match tracking indexes
-    CREATE INDEX IF NOT EXISTS idx_match_suggestions_created_by_client 
-        ON match_suggestions(created_by_client) 
+    CREATE INDEX IF NOT EXISTS idx_match_suggestions_created_by_client
+        ON match_suggestions(created_by_client)
         WHERE created_by_client = TRUE;
-    CREATE INDEX IF NOT EXISTS idx_match_suggestions_client_created_at 
-        ON match_suggestions(created_at, created_by_client) 
+    CREATE INDEX IF NOT EXISTS idx_match_suggestions_client_created_at
+        ON match_suggestions(created_at, created_by_client)
         WHERE created_by_client = TRUE;
+    -- Audit trail indexes
+    CREATE INDEX IF NOT EXISTS idx_match_suggestions_created_by ON match_suggestions (created_by);
+    CREATE INDEX IF NOT EXISTS idx_match_suggestions_approved_by ON match_suggestions (approved_by);
+    CREATE INDEX IF NOT EXISTS idx_match_suggestions_rejected_by ON match_suggestions (rejected_by);
+    COMMENT ON COLUMN match_suggestions.created_by IS 'Person ID who created this match suggestion (for audit trail)';
+    COMMENT ON COLUMN match_suggestions.approved_by IS 'Person ID who approved this match suggestion (for audit trail)';
+    COMMENT ON COLUMN match_suggestions.rejected_by IS 'Person ID who rejected this match suggestion (for audit trail)';
     """
     execute_sql(conn, sql_statement)
     print("Table MATCH_SUGGESTIONS created/ensured.")
@@ -748,12 +775,19 @@ def create_pitch_generations_table(conn):
         final_text TEXT,
         send_ready_bool BOOLEAN,
         generation_status VARCHAR(100),
-        follow_up_delay_days INTEGER DEFAULT NULL
+        follow_up_delay_days INTEGER DEFAULT NULL,
+        -- Audit trail fields
+        generated_by INTEGER REFERENCES people(person_id),
+        updated_by INTEGER REFERENCES people(person_id)
     );
     CREATE INDEX IF NOT EXISTS idx_pitch_generations_campaign_id ON pitch_generations (campaign_id);
     CREATE INDEX IF NOT EXISTS idx_pitch_generations_media_id ON pitch_generations (media_id);
     CREATE INDEX IF NOT EXISTS idx_pitch_generations_template_id ON pitch_generations (template_id);
+    CREATE INDEX IF NOT EXISTS idx_pitch_generations_generated_by ON pitch_generations (generated_by);
+    CREATE INDEX IF NOT EXISTS idx_pitch_generations_updated_by ON pitch_generations (updated_by);
     COMMENT ON COLUMN public.pitch_generations.follow_up_delay_days IS 'The number of days to wait after the previous pitch is sent before this follow-up should be scheduled.';
+    COMMENT ON COLUMN public.pitch_generations.generated_by IS 'Person ID who triggered the pitch generation (for audit trail)';
+    COMMENT ON COLUMN public.pitch_generations.updated_by IS 'Person ID who last updated the pitch generation (for audit trail)';
     """
     execute_sql(conn, sql_statement)
     print("Table PITCH_GENERATIONS created/ensured.")
@@ -777,7 +811,10 @@ def create_placements_table(conn): # Renamed from BOOKINGS
         notes TEXT,
         system_messages JSONB DEFAULT '[]'::jsonb,
         email_thread JSONB DEFAULT '[]'::jsonb,
-        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        -- Audit trail fields
+        created_by INTEGER REFERENCES people(person_id),
+        updated_by INTEGER REFERENCES people(person_id)
     );
     CREATE INDEX IF NOT EXISTS idx_placements_campaign_id ON placements (campaign_id);
     CREATE INDEX IF NOT EXISTS idx_placements_media_id ON placements (media_id);
@@ -785,6 +822,9 @@ def create_placements_table(conn): # Renamed from BOOKINGS
     CREATE INDEX IF NOT EXISTS idx_placements_email_thread ON placements USING gin (email_thread);
     CREATE INDEX IF NOT EXISTS idx_placements_system_messages ON placements USING gin (system_messages);
     CREATE INDEX IF NOT EXISTS idx_placements_follow_up_date ON placements (follow_up_date) WHERE follow_up_date IS NOT NULL;
+    -- Audit trail indexes
+    CREATE INDEX IF NOT EXISTS idx_placements_created_by ON placements (created_by);
+    CREATE INDEX IF NOT EXISTS idx_placements_updated_by ON placements (updated_by);
     COMMENT ON COLUMN placements.meeting_date IS
     'Pre-interview or prep call date and time with timezone. Used for scheduling initial discussions before recording.';
     COMMENT ON COLUMN placements.call_date IS
@@ -802,6 +842,8 @@ def create_placements_table(conn): # Renamed from BOOKINGS
     COMMENT ON COLUMN placements.email_thread IS
     'Stores the full email conversation thread as JSONB array. Each element contains:
     timestamp, direction (sent/received), from, to, subject, body_text, body_html, message_id, instantly_data';
+    COMMENT ON COLUMN placements.created_by IS 'Person ID who created this placement (for audit trail)';
+    COMMENT ON COLUMN placements.updated_by IS 'Person ID who last updated this placement (for audit trail)';
     """
     execute_sql(conn, sql_statement)
     print("Table PLACEMENTS created/ensured.")
@@ -939,10 +981,17 @@ def create_review_tasks(conn):
         created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
         completed_at TIMESTAMPTZ,
         notes TEXT,
-        reject_reason TEXT -- Optional reason provided when rejecting a match
+        reject_reason TEXT, -- Optional reason provided when rejecting a match
+        -- Audit trail fields
+        created_by INTEGER REFERENCES people(person_id),
+        completed_by INTEGER REFERENCES people(person_id)
     );
     CREATE INDEX IF NOT EXISTS idx_review_tasks_campaign_id ON review_tasks (campaign_id);
     CREATE INDEX IF NOT EXISTS idx_review_tasks_assigned_to ON review_tasks (assigned_to);
+    CREATE INDEX IF NOT EXISTS idx_review_tasks_created_by ON review_tasks (created_by);
+    CREATE INDEX IF NOT EXISTS idx_review_tasks_completed_by ON review_tasks (completed_by);
+    COMMENT ON COLUMN review_tasks.created_by IS 'Person ID who created this review task (for audit trail)';
+    COMMENT ON COLUMN review_tasks.completed_by IS 'Person ID who completed/resolved this review task (for audit trail)';
     """
     execute_sql(conn, sql_statement)
     print("Table REVIEW_TASKS created/ensured.")
@@ -1366,6 +1415,8 @@ def create_email_messages_table(conn):
         scheduled_send_at TIMESTAMPTZ,
         created_by INTEGER REFERENCES people(person_id),
         last_edited_at TIMESTAMPTZ,
+        -- Audit trail fields
+        edited_by INTEGER REFERENCES people(person_id),
 
         -- Raw data
         raw_message JSONB,
@@ -1379,11 +1430,14 @@ def create_email_messages_table(conn):
     CREATE INDEX IF NOT EXISTS idx_email_messages_message_date ON email_messages(message_date DESC);
     CREATE INDEX IF NOT EXISTS idx_email_messages_status ON email_messages(message_status) WHERE message_status IN ('draft', 'scheduled');
     CREATE INDEX IF NOT EXISTS idx_email_messages_scheduled_send ON email_messages(scheduled_send_at) WHERE message_status = 'scheduled';
+    -- Audit trail indexes
+    CREATE INDEX IF NOT EXISTS idx_email_messages_edited_by ON email_messages (edited_by);
 
     COMMENT ON COLUMN email_messages.message_status IS 'Status of the message: draft (unsent), scheduled (queued for send), sent (delivered), failed (send error)';
     COMMENT ON COLUMN email_messages.scheduled_send_at IS 'When a scheduled draft should be sent';
     COMMENT ON COLUMN email_messages.created_by IS 'Person who created this draft/message';
     COMMENT ON COLUMN email_messages.last_edited_at IS 'Last time a draft was edited';
+    COMMENT ON COLUMN email_messages.edited_by IS 'Person ID who last edited this message (for audit trail)';
     """
     execute_sql(conn, sql_statement)
     print("Table EMAIL_MESSAGES created/ensured.")
