@@ -300,7 +300,9 @@ async def count_confirmed_bookings(
     person_id: Optional[int] = None,
     campaign_id: Optional[uuid.UUID] = None,
     days: Optional[int] = None,
-    plan_type: Optional[str] = None
+    plan_type: Optional[str] = None,
+    start_date: Optional[datetime] = None,
+    end_date: Optional[datetime] = None
 ) -> int:
     """
     Counts placements that EVER REACHED confirmed booking stages.
@@ -309,6 +311,14 @@ async def count_confirmed_bookings(
 
     Includes: scheduled, recorded, published, paid.
     This represents confirmed commitments from podcast hosts.
+
+    Args:
+        person_id: Optional filter by person_id
+        campaign_id: Optional filter by campaign_id
+        days: Optional look-back period in days (deprecated - use start_date/end_date for precise ranges)
+        plan_type: Optional filter by subscription plan type
+        start_date: Optional start date for date range filter (inclusive)
+        end_date: Optional end date for date range filter (inclusive)
     """
     pool = await get_db_pool()
     async with pool.acquire() as conn:
@@ -343,7 +353,13 @@ async def count_confirmed_bookings(
                 conditions.append(f"p.campaign_id = ${len(params) + 1}")
                 params.append(campaign_id)
 
-            if days is not None:
+            # Prefer start_date/end_date over days for precise date ranges
+            if start_date is not None and end_date is not None:
+                conditions.append(f"sh.changed_at >= ${len(params) + 1}")
+                params.append(start_date)
+                conditions.append(f"sh.changed_at <= ${len(params) + 1}")
+                params.append(end_date)
+            elif days is not None:
                 conditions.append(f"sh.changed_at >= NOW() - INTERVAL '{days} days'")
 
             query_parts.append("WHERE " + " AND ".join(conditions))
@@ -359,7 +375,9 @@ async def count_completed_placements(
     person_id: Optional[int] = None,
     campaign_id: Optional[uuid.UUID] = None,
     days: Optional[int] = None,
-    plan_type: Optional[str] = None
+    plan_type: Optional[str] = None,
+    start_date: Optional[datetime] = None,
+    end_date: Optional[datetime] = None
 ) -> int:
     """
     Counts placements that EVER REACHED completed recording stages.
@@ -368,6 +386,14 @@ async def count_completed_placements(
 
     Includes: recorded, published, paid.
     This represents recordings that have been done.
+
+    Args:
+        person_id: Optional filter by person_id
+        campaign_id: Optional filter by campaign_id
+        days: Optional look-back period in days (deprecated - use start_date/end_date for precise ranges)
+        plan_type: Optional filter by subscription plan type
+        start_date: Optional start date for date range filter (inclusive)
+        end_date: Optional end date for date range filter (inclusive)
     """
     pool = await get_db_pool()
     async with pool.acquire() as conn:
@@ -402,7 +428,13 @@ async def count_completed_placements(
                 conditions.append(f"p.campaign_id = ${len(params) + 1}")
                 params.append(campaign_id)
 
-            if days is not None:
+            # Prefer start_date/end_date over days for precise date ranges
+            if start_date is not None and end_date is not None:
+                conditions.append(f"sh.changed_at >= ${len(params) + 1}")
+                params.append(start_date)
+                conditions.append(f"sh.changed_at <= ${len(params) + 1}")
+                params.append(end_date)
+            elif days is not None:
                 conditions.append(f"sh.changed_at >= NOW() - INTERVAL '{days} days'")
 
             query_parts.append("WHERE " + " AND ".join(conditions))
@@ -418,7 +450,9 @@ async def count_live_episodes(
     person_id: Optional[int] = None,
     campaign_id: Optional[uuid.UUID] = None,
     days: Optional[int] = None,
-    plan_type: Optional[str] = None
+    plan_type: Optional[str] = None,
+    start_date: Optional[datetime] = None,
+    end_date: Optional[datetime] = None
 ) -> int:
     """
     Counts placements that EVER REACHED published/live status.
@@ -427,6 +461,14 @@ async def count_live_episodes(
 
     Includes: published, paid (both represent live episodes).
     This represents the final goal - live podcast episodes.
+
+    Args:
+        person_id: Optional filter by person_id
+        campaign_id: Optional filter by campaign_id
+        days: Optional look-back period in days (deprecated - use start_date/end_date for precise ranges)
+        plan_type: Optional filter by subscription plan type
+        start_date: Optional start date for date range filter (inclusive)
+        end_date: Optional end date for date range filter (inclusive)
     """
     pool = await get_db_pool()
     async with pool.acquire() as conn:
@@ -461,7 +503,13 @@ async def count_live_episodes(
                 conditions.append(f"p.campaign_id = ${len(params) + 1}")
                 params.append(campaign_id)
 
-            if days is not None:
+            # Prefer start_date/end_date over days for precise date ranges
+            if start_date is not None and end_date is not None:
+                conditions.append(f"sh.changed_at >= ${len(params) + 1}")
+                params.append(start_date)
+                conditions.append(f"sh.changed_at <= ${len(params) + 1}")
+                params.append(end_date)
+            elif days is not None:
                 conditions.append(f"sh.changed_at >= NOW() - INTERVAL '{days} days'")
 
             query_parts.append("WHERE " + " AND ".join(conditions))

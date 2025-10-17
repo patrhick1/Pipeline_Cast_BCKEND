@@ -230,7 +230,9 @@ async def count_unique_media_outreach(
     person_id: Optional[int] = None,
     campaign_id: Optional[uuid.UUID] = None,
     days: Optional[int] = None,
-    plan_type: Optional[str] = None
+    plan_type: Optional[str] = None,
+    start_date: Optional[datetime] = None,
+    end_date: Optional[datetime] = None
 ) -> int:
     """
     Counts unique media outreach (distinct match_id) where pitches were actually sent.
@@ -239,8 +241,10 @@ async def count_unique_media_outreach(
     Args:
         person_id: Optional filter by person_id (for client-specific counts)
         campaign_id: Optional filter by campaign_id
-        days: Optional look-back period in days
+        days: Optional look-back period in days (deprecated - use start_date/end_date for precise ranges)
         plan_type: Optional filter by subscription plan type ('free', 'paid_basic', 'paid_premium')
+        start_date: Optional start date for date range filter (inclusive)
+        end_date: Optional end date for date range filter (inclusive)
 
     Returns:
         Count of unique media contacted (by match_id)
@@ -277,7 +281,13 @@ async def count_unique_media_outreach(
                 conditions.append(f"p.campaign_id = ${len(params) + 1}")
                 params.append(campaign_id)
 
-            if days is not None:
+            # Prefer start_date/end_date over days for precise date ranges
+            if start_date is not None and end_date is not None:
+                conditions.append(f"p.send_ts >= ${len(params) + 1}")
+                params.append(start_date)
+                conditions.append(f"p.send_ts <= ${len(params) + 1}")
+                params.append(end_date)
+            elif days is not None:
                 conditions.append(f"p.send_ts >= NOW() - INTERVAL '{days} days'")
 
             query_parts.append("WHERE " + " AND ".join(conditions))
@@ -293,7 +303,9 @@ async def count_outreach_with_followups(
     person_id: Optional[int] = None,
     campaign_id: Optional[uuid.UUID] = None,
     days: Optional[int] = None,
-    plan_type: Optional[str] = None
+    plan_type: Optional[str] = None,
+    start_date: Optional[datetime] = None,
+    end_date: Optional[datetime] = None
 ) -> int:
     """
     Counts unique media outreach that had follow-up pitches sent.
@@ -302,8 +314,10 @@ async def count_outreach_with_followups(
     Args:
         person_id: Optional filter by person_id (for client-specific counts)
         campaign_id: Optional filter by campaign_id
-        days: Optional look-back period in days
+        days: Optional look-back period in days (deprecated - use start_date/end_date for precise ranges)
         plan_type: Optional filter by subscription plan type ('free', 'paid_basic', 'paid_premium')
+        start_date: Optional start date for date range filter (inclusive)
+        end_date: Optional end date for date range filter (inclusive)
 
     Returns:
         Count of unique media contacted with follow-ups
@@ -340,7 +354,13 @@ async def count_outreach_with_followups(
                 conditions.append(f"p.campaign_id = ${len(params) + 1}")
                 params.append(campaign_id)
 
-            if days is not None:
+            # Prefer start_date/end_date over days for precise date ranges
+            if start_date is not None and end_date is not None:
+                conditions.append(f"p.send_ts >= ${len(params) + 1}")
+                params.append(start_date)
+                conditions.append(f"p.send_ts <= ${len(params) + 1}")
+                params.append(end_date)
+            elif days is not None:
                 conditions.append(f"p.send_ts >= NOW() - INTERVAL '{days} days'")
 
             # Add condition to only count matches with multiple sent pitches
