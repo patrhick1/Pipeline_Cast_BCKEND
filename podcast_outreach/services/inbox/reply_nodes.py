@@ -571,6 +571,8 @@ async def save_draft_to_db_node(state: AgentState) -> dict:
     """
     Save generated draft to email_messages table using DraftManager.
     Replaces Gmail API draft creation.
+
+    For premium clients: Uses the same grant_id that was used to send the original pitch
     """
     try:
         campaign_id = state.get("campaign_id")
@@ -578,26 +580,51 @@ async def save_draft_to_db_node(state: AgentState) -> dict:
         client_info = state.get("client_info", {})
         podcast_info = state.get("podcast_info", {})
 
-        if not campaign_id:
+        if not nylas_thread_id:
             return {
-                "draft_status": "Failed: No campaign_id available",
+                "draft_status": "Failed: No nylas_thread_id available",
                 "draft_id": None
             }
 
-        # Get grant_id from campaign
+        # Get grant_id from the thread's inbound messages
+        # This is the UNIVERSAL solution that works for all plan types:
+        # - Free/Paid Basic: Inbound message has their connected account's grant_id
+        # - Paid Premium: Inbound message has the admin account's grant_id (the one receiving replies)
         async with get_db_async() as db:
-            campaign = await db.fetch_one(
-                "SELECT nylas_grant_id FROM campaigns WHERE campaign_id = $1",
-                campaign_id
-            )
+            # Get grant_id from ANY message in this thread (prefer inbound, but any will work)
+            # The grant_id on inbound messages indicates which account received the reply
+            thread_grant = await db.fetch_one("""
+                SELECT em.grant_id
+                FROM email_threads et
+                JOIN email_messages em ON et.thread_id = em.thread_id
+                WHERE et.nylas_thread_id = $1
+                  AND em.grant_id IS NOT NULL
+                ORDER BY
+                    CASE WHEN em.direction = 'inbound' THEN 0 ELSE 1 END,  -- Prefer inbound
+                    em.message_date DESC  -- Most recent first
+                LIMIT 1
+            """, nylas_thread_id)
 
-            if not campaign or not campaign['nylas_grant_id']:
+            grant_id = None
+            if thread_grant and thread_grant['grant_id']:
+                grant_id = thread_grant['grant_id']
+                logger.info(f"Using grant_id from thread: {grant_id} (works for all plan types)")
+            else:
+                # Fallback: Check if campaign has its own grant_id (legacy/self-service)
+                if campaign_id:
+                    campaign = await db.fetch_one(
+                        "SELECT nylas_grant_id FROM campaigns WHERE campaign_id = $1",
+                        campaign_id
+                    )
+                    if campaign and campaign['nylas_grant_id']:
+                        grant_id = campaign['nylas_grant_id']
+                        logger.info(f"Using grant_id from campaign (fallback): {grant_id}")
+
+            if not grant_id:
                 return {
-                    "draft_status": "Failed: Campaign has no Nylas grant ID configured",
+                    "draft_status": "Failed: No grant_id found in thread messages or campaign",
                     "draft_id": None
                 }
-
-            grant_id = campaign['nylas_grant_id']
 
         # Create draft using DraftManager
         draft_result = await DraftManager.create_draft(

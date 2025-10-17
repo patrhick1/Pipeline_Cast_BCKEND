@@ -60,7 +60,8 @@ class TaskScheduler:
             'match_notifications_morning': asyncio.Semaphore(1), # Only 1 concurrent
             'match_notifications_afternoon': asyncio.Semaphore(1), # Only 1 concurrent
             'check_expired_subscriptions': asyncio.Semaphore(1),  # Only 1 concurrent
-            'scheduled_draft_sender': asyncio.Semaphore(1)      # Only 1 concurrent
+            'scheduled_draft_sender': asyncio.Semaphore(1),     # Only 1 concurrent
+            'weekly_analytics_report': asyncio.Semaphore(1)     # Only 1 concurrent
         }
         
         logger.info("TaskScheduler initialized with concurrency controls")
@@ -207,6 +208,15 @@ class TaskScheduler:
             task_function=self._run_scheduled_draft_sender,
             schedule_type=ScheduleType.INTERVAL,
             interval_seconds=60  # 1 minute
+        ))
+
+        # Weekly analytics report - every Monday at 14:00 UTC (9 AM CT)
+        self.register_task(ScheduledTask(
+            name="weekly_analytics_report",
+            task_function=self._run_weekly_analytics_report,
+            schedule_type=ScheduleType.WEEKLY,
+            day_of_week=0,        # Monday
+            time_of_day="14:00"   # 14:00 UTC = 9:00 AM CT (during DST) / 8:00 AM CT (standard)
         ))
 
         logger.info(f"Registered {len(self.scheduled_tasks)} default background tasks")
@@ -474,6 +484,15 @@ class TaskScheduler:
             )
         except Exception as e:
             logger.error(f"Error processing scheduled drafts: {e}", exc_info=True)
+
+    async def _run_weekly_analytics_report(self):
+        """Generate and send weekly analytics report for paid_premium users."""
+        try:
+            from podcast_outreach.services.analytics import generate_weekly_report
+            await generate_weekly_report()
+            logger.info("Weekly analytics report completed successfully.")
+        except Exception as e:
+            logger.error(f"Error running weekly analytics report: {e}", exc_info=True)
 
     def get_task_status(self) -> Dict[str, Any]:
         """Get status of all scheduled tasks"""

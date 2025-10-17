@@ -364,6 +364,7 @@ async def nylas_webhook_events(
 
                             # LAYER 2 DEDUPLICATION: Store message and check if it's new
                             # This prevents duplicate draft generation for the same inbound message
+                            # IMPORTANT: Store grant_id so draft generation knows which account to use for replies
                             message_result = await store_email_message(
                                 nylas_message_id=message_id,
                                 nylas_thread_id=thread_id,
@@ -377,7 +378,8 @@ async def nylas_webhook_events(
                                 body=body,
                                 message_date=message_date,
                                 direction="inbound",
-                                raw_message=event_object
+                                raw_message=event_object,
+                                grant_id=grant_id  # Store the grant_id from webhook - this is the account receiving the email
                             )
 
                             # Only generate draft if this is a NEW message (not a duplicate webhook)
@@ -691,11 +693,15 @@ async def store_email_message(
     body: str,
     message_date: Optional[int],
     direction: str,
-    raw_message: dict
+    raw_message: dict,
+    grant_id: Optional[str] = None
 ) -> dict:
     """
     Store email message content in the database.
     This function ensures email content is stored for thread tracking.
+
+    Args:
+        grant_id: The Nylas grant_id that received this message (for inbound) or sent it (for outbound)
 
     Returns:
         dict: {
@@ -746,14 +752,14 @@ async def store_email_message(
             existing = await db.fetch_one(msg_check, nylas_message_id)
 
             if not existing:
-                # Store the message
+                # Store the message with grant_id
                 insert_msg = """
                     INSERT INTO email_messages (
                         nylas_message_id, thread_id, sender_email, sender_name,
                         subject, body_text, snippet, message_date,
-                        direction, is_reply, raw_message
+                        direction, is_reply, raw_message, grant_id
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                     RETURNING message_id
                 """
 
@@ -765,7 +771,7 @@ async def store_email_message(
                     insert_msg,
                     nylas_message_id, thread_id, sender_email, sender_name,
                     subject, body or snippet, snippet, msg_timestamp,
-                    direction, "Re:" in (subject or ""), json.dumps(raw_message)
+                    direction, "Re:" in (subject or ""), json.dumps(raw_message), grant_id
                 )
 
                 result['is_new'] = True
