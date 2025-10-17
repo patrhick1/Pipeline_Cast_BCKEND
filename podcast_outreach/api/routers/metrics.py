@@ -154,21 +154,74 @@ async def get_campaign_metrics(
         if not campaign:
             raise HTTPException(status_code=404, detail="Campaign not found")
         
-        # Get pitch statistics
+        # Get pitch statistics (counts individual pitches, not unique matches)
         pitch_stats = await db.fetch_one("""
             SELECT
                 COUNT(*) as total_pitches,
-                COUNT(CASE WHEN pitch_state = 'sent' THEN 1 END) as sent,
-                COUNT(CASE WHEN pitch_state = 'clicked' THEN 1 END) as clicked,
-                COUNT(CASE WHEN pitch_state = 'replied' THEN 1 END) as replied,
-                COUNT(CASE WHEN pitch_state = 'bounced' THEN 1 END) as bounced,
-                COUNT(placement_id) as placements_created,
                 AVG(click_count) as avg_clicks_per_email,
                 COUNT(CASE WHEN bounce_type = 'hard' THEN 1 END) as hard_bounces,
-                COUNT(CASE WHEN bounce_type = 'soft' THEN 1 END) as soft_bounces
+                COUNT(CASE WHEN bounce_type = 'soft' THEN 1 END) as soft_bounces,
+                COUNT(CASE WHEN bounce_type IS NOT NULL THEN 1 END) as total_bounces
             FROM pitches
             WHERE campaign_id = $1
-            AND created_at BETWEEN $2 AND $3
+            AND send_ts BETWEEN $2 AND $3
+        """, campaign_id, start_date, end_date)
+
+        # Get unique match-level statistics
+        # Each match represents one podcast, regardless of how many pitches (initial + follow-ups) were sent
+        unique_outreach_stats = await db.fetch_one("""
+            SELECT
+                COUNT(DISTINCT CASE WHEN p.send_ts IS NOT NULL THEN pg.match_id END) as total_sent,
+                COUNT(DISTINCT CASE WHEN p.reply_ts IS NOT NULL THEN pg.match_id END) as total_replied,
+                COUNT(DISTINCT CASE WHEN p.clicked_ts IS NOT NULL THEN pg.match_id END) as total_clicked,
+                COUNT(DISTINCT CASE WHEN p.bounce_type IS NOT NULL THEN pg.match_id END) as total_bounced,
+                COUNT(DISTINCT p.placement_id) FILTER (WHERE p.placement_id IS NOT NULL) as placements_created
+            FROM pitches p
+            JOIN pitch_generations pg ON p.pitch_gen_id = pg.pitch_gen_id
+            WHERE p.campaign_id = $1
+            AND p.send_ts BETWEEN $2 AND $3
+        """, campaign_id, start_date, end_date)
+
+        # Get confirmed bookings (placements that reached scheduled/recorded/published/paid)
+        # Placements can be created for any response (positive or negative)
+        # But bookings are only when we reach confirmed stages
+        # Note: Filter by status_history changed_at date to align with date range
+        confirmed_bookings_result = await db.fetch_one("""
+            SELECT COUNT(DISTINCT sh.placement_id) as confirmed_bookings
+            FROM status_history sh
+            JOIN placements p ON sh.placement_id = p.placement_id
+            WHERE p.campaign_id = $1
+            AND sh.new_status IN ('scheduled', 'recorded', 'published', 'paid')
+            AND sh.changed_at BETWEEN $2 AND $3
+        """, campaign_id, start_date, end_date)
+
+        # Calculate avg pitches to get a reply
+        avg_pitches_to_reply = await db.fetch_one("""
+            WITH match_pitches AS (
+                SELECT
+                    pg.match_id,
+                    p.pitch_id,
+                    p.send_ts,
+                    p.reply_ts,
+                    ROW_NUMBER() OVER (PARTITION BY pg.match_id ORDER BY p.send_ts) as pitch_number
+                FROM pitches p
+                JOIN pitch_generations pg ON p.pitch_gen_id = pg.pitch_gen_id
+                WHERE p.campaign_id = $1
+                    AND p.send_ts BETWEEN $2 AND $3
+                    AND p.send_ts IS NOT NULL
+            ),
+            first_replies AS (
+                SELECT
+                    match_id,
+                    MIN(pitch_number) as pitches_before_reply
+                FROM match_pitches
+                WHERE reply_ts IS NOT NULL
+                GROUP BY match_id
+            )
+            SELECT
+                AVG(pitches_before_reply) as avg_pitches_to_reply,
+                COUNT(*) as total_replied_matches
+            FROM first_replies
         """, campaign_id, start_date, end_date)
         
         # Get email classifications breakdown
@@ -185,53 +238,73 @@ async def get_campaign_metrics(
             ORDER BY count DESC
         """, campaign_id, start_date, end_date)
         
-        # Get daily breakdown for chart
+        # Get daily breakdown for chart (counts unique matches per day, not all pitches)
         daily_stats = await db.fetch_all("""
-            SELECT 
-                DATE(send_ts) as date,
-                COUNT(*) as sent,
-                COUNT(CASE WHEN clicked_ts IS NOT NULL THEN 1 END) as clicked,
-                COUNT(CASE WHEN reply_ts IS NOT NULL THEN 1 END) as replied
-            FROM pitches
-            WHERE campaign_id = $1
-            AND send_ts BETWEEN $2 AND $3
-            GROUP BY DATE(send_ts)
+            SELECT
+                DATE(p.send_ts) as date,
+                COUNT(DISTINCT pg.match_id) as sent,
+                COUNT(DISTINCT CASE WHEN p.clicked_ts IS NOT NULL THEN pg.match_id END) as clicked,
+                COUNT(DISTINCT CASE WHEN p.reply_ts IS NOT NULL THEN pg.match_id END) as replied
+            FROM pitches p
+            JOIN pitch_generations pg ON p.pitch_gen_id = pg.pitch_gen_id
+            WHERE p.campaign_id = $1
+            AND p.send_ts BETWEEN $2 AND $3
+            GROUP BY DATE(p.send_ts)
             ORDER BY date ASC
         """, campaign_id, start_date, end_date)
         
-        # Calculate conversion rates
-        total = pitch_stats["total_pitches"] or 1  # Avoid division by zero
-        sent = pitch_stats["sent"] or 0
-        
+        # Extract values for easier reference
+        total_pitches = pitch_stats["total_pitches"] or 0
+        total_sent = unique_outreach_stats["total_sent"] or 0
+        total_replied = unique_outreach_stats["total_replied"] or 0
+        total_clicked = unique_outreach_stats["total_clicked"] or 0
+        total_bounced = unique_outreach_stats["total_bounced"] or 0
+        placements_created = unique_outreach_stats["placements_created"] or 0
+        confirmed_bookings = confirmed_bookings_result["confirmed_bookings"] or 0
+
+        # Calculate rates (all based on unique matches, not total pitches)
+        reply_rate = round((total_replied / total_sent) * 100, 2) if total_sent > 0 else 0
+        click_rate = round((total_clicked / total_sent) * 100, 2) if total_sent > 0 else 0
+        bounce_rate = round((total_bounced / total_sent) * 100, 2) if total_sent > 0 else 0
+        booking_rate = round((confirmed_bookings / total_sent) * 100, 2) if total_sent > 0 else 0
+
+        # Calculate avg pitches per match
+        avg_pitches_per_match = round(total_pitches / total_sent, 2) if total_sent > 0 else 0
+
+        # Get avg pitches to reply (only for matches that replied)
+        avg_to_reply = round(avg_pitches_to_reply["avg_pitches_to_reply"], 2) if avg_pitches_to_reply and avg_pitches_to_reply["avg_pitches_to_reply"] else 0
+
         metrics = {
             "campaign_id": str(campaign_id),
-            "campaign_name": campaign["name"],
+            "campaign_name": campaign["campaign_name"],
             "date_range": {
                 "start": start_date.isoformat(),
                 "end": end_date.isoformat()
             },
             "summary": {
-                "total_pitches": pitch_stats["total_pitches"],
-                "total_sent": sent,
-                "total_clicked": pitch_stats["clicked"],
-                "total_replied": pitch_stats["replied"],
-                "total_bounced": pitch_stats["bounced"],
-                "placements_created": pitch_stats["placements_created"]
+                "total_pitches": total_pitches,
+                "total_sent": total_sent,
+                "total_replied": total_replied,
+                "total_clicked": total_clicked,
+                "total_bounced": total_bounced,
+                "placements_created": placements_created,
+                "confirmed_bookings": confirmed_bookings
             },
             "rates": {
-                "send_rate": round((sent / total) * 100, 2) if total > 0 else 0,
-                "click_rate": round((pitch_stats["clicked"] / sent) * 100, 2) if sent > 0 else 0,
-                "reply_rate": round((pitch_stats["replied"] / sent) * 100, 2) if sent > 0 else 0,
-                "bounce_rate": round((pitch_stats["bounced"] / sent) * 100, 2) if sent > 0 else 0,
-                "booking_rate": round((pitch_stats["placements_created"] / sent) * 100, 2) if sent > 0 else 0
+                "reply_rate": reply_rate,
+                "click_rate": click_rate,
+                "bounce_rate": bounce_rate,
+                "booking_rate": booking_rate
             },
             "engagement": {
-                "avg_clicks_per_email": round(pitch_stats["avg_clicks_per_email"] or 0, 2)
+                "avg_clicks_per_email": round(pitch_stats["avg_clicks_per_email"] or 0, 2),
+                "avg_pitches_per_match": avg_pitches_per_match,
+                "avg_pitches_to_get_reply": avg_to_reply
             },
             "deliverability": {
                 "hard_bounces": pitch_stats["hard_bounces"],
                 "soft_bounces": pitch_stats["soft_bounces"],
-                "total_bounces": pitch_stats["bounced"]
+                "total_bounces": pitch_stats["total_bounces"]
             },
             "classifications": [
                 {

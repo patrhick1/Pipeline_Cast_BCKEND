@@ -359,22 +359,31 @@ async def delete_campaign_from_db(campaign_id: uuid.UUID) -> bool:
             logger.exception(f"Error deleting campaign {campaign_id} from DB: {e}")
             raise
 
-async def count_active_campaigns(person_id: Optional[int] = None) -> int:
+async def count_active_campaigns(person_id: Optional[int] = None, plan_type: Optional[str] = None) -> int:
     """Counts active campaigns. An active campaign has no end_date or end_date is in the future."""
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         try:
             today = date.today()
-            base_query = "SELECT COUNT(*) FROM campaigns WHERE (end_date IS NULL OR end_date >= $1)"
+            base_query = "SELECT COUNT(*) FROM campaigns c"
             params = [today]
+            conditions = ["(c.end_date IS NULL OR c.end_date >= $1)"]
+
             if person_id is not None:
-                base_query += f" AND person_id = ${len(params) + 1}"
+                conditions.append(f"c.person_id = ${len(params) + 1}")
                 params.append(person_id)
-            
+
+            if plan_type is not None:
+                base_query += " JOIN client_profiles cp ON c.person_id = cp.person_id"
+                conditions.append(f"cp.plan_type = ${len(params) + 1}")
+                params.append(plan_type)
+
+            base_query += " WHERE " + " AND ".join(conditions)
+
             count = await conn.fetchval(base_query, *params)
             return count if count is not None else 0
         except Exception as e:
-            logger.exception(f"Error counting active campaigns (person_id: {person_id}): {e}")
+            logger.exception(f"Error counting active campaigns (person_id: {person_id}, plan_type: {plan_type}): {e}")
             return 0
 
 async def get_campaigns_with_embeddings(limit: int = 200, offset: int = 0, person_id: Optional[int] = None) -> Tuple[List[Dict[str, Any]], int]:

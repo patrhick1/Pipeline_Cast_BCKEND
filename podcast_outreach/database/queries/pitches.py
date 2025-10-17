@@ -210,20 +210,151 @@ async def count_pitches_by_campaign(
 ) -> int:
     """Count pitches for a specific campaign, optionally filtered by states."""
     pool = await get_db_pool()
-    
+
     query = "SELECT COUNT(*) FROM pitches WHERE campaign_id = $1"
     params = [campaign_id]
-    
+
     if pitch_states:
         query += f" AND pitch_state = ANY(${len(params) + 1})"
         params.append(pitch_states)
-    
+
     async with pool.acquire() as conn:
         try:
             count = await conn.fetchval(query, *params)
             return count if count is not None else 0
         except Exception as e:
             logger.exception(f"Error counting pitches for campaign {campaign_id}: {e}")
+            return 0
+
+async def count_unique_media_outreach(
+    person_id: Optional[int] = None,
+    campaign_id: Optional[uuid.UUID] = None,
+    days: Optional[int] = None,
+    plan_type: Optional[str] = None
+) -> int:
+    """
+    Counts unique media outreach (distinct match_id) where pitches were actually sent.
+    This provides an accurate count of how many podcasts were contacted, regardless of follow-ups.
+
+    Args:
+        person_id: Optional filter by person_id (for client-specific counts)
+        campaign_id: Optional filter by campaign_id
+        days: Optional look-back period in days
+        plan_type: Optional filter by subscription plan type ('free', 'paid_basic', 'paid_premium')
+
+    Returns:
+        Count of unique media contacted (by match_id)
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            # Count distinct match_id where send_ts is not null (pitch was actually sent)
+            query_parts = [
+                "SELECT COUNT(DISTINCT pg.match_id)",
+                "FROM pitches p",
+                "JOIN pitch_generations pg ON p.pitch_gen_id = pg.pitch_gen_id"
+            ]
+
+            conditions = ["p.send_ts IS NOT NULL"]
+            params = []
+            campaigns_joined = False
+
+            if person_id is not None:
+                query_parts.append("JOIN campaigns c ON p.campaign_id = c.campaign_id")
+                campaigns_joined = True
+                conditions.append(f"c.person_id = ${len(params) + 1}")
+                params.append(person_id)
+
+            if plan_type is not None:
+                if not campaigns_joined:
+                    query_parts.append("JOIN campaigns c ON p.campaign_id = c.campaign_id")
+                    campaigns_joined = True
+                query_parts.append("JOIN client_profiles cp ON c.person_id = cp.person_id")
+                conditions.append(f"cp.plan_type = ${len(params) + 1}")
+                params.append(plan_type)
+
+            if campaign_id is not None:
+                conditions.append(f"p.campaign_id = ${len(params) + 1}")
+                params.append(campaign_id)
+
+            if days is not None:
+                conditions.append(f"p.send_ts >= NOW() - INTERVAL '{days} days'")
+
+            query_parts.append("WHERE " + " AND ".join(conditions))
+            query = " ".join(query_parts)
+
+            count = await conn.fetchval(query, *params)
+            return count if count is not None else 0
+        except Exception as e:
+            logger.exception(f"Error counting unique media outreach (person_id: {person_id}, campaign_id: {campaign_id}, plan_type: {plan_type}): {e}")
+            return 0
+
+async def count_outreach_with_followups(
+    person_id: Optional[int] = None,
+    campaign_id: Optional[uuid.UUID] = None,
+    days: Optional[int] = None,
+    plan_type: Optional[str] = None
+) -> int:
+    """
+    Counts unique media outreach that had follow-up pitches sent.
+    This helps track how many outreach efforts included follow-up sequences.
+
+    Args:
+        person_id: Optional filter by person_id (for client-specific counts)
+        campaign_id: Optional filter by campaign_id
+        days: Optional look-back period in days
+        plan_type: Optional filter by subscription plan type ('free', 'paid_basic', 'paid_premium')
+
+    Returns:
+        Count of unique media contacted with follow-ups
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            # Count match_id where more than one pitch was sent (has follow-ups)
+            query_parts = [
+                "SELECT COUNT(DISTINCT pg.match_id)",
+                "FROM pitches p",
+                "JOIN pitch_generations pg ON p.pitch_gen_id = pg.pitch_gen_id"
+            ]
+
+            conditions = ["p.send_ts IS NOT NULL"]
+            params = []
+            campaigns_joined = False
+
+            if person_id is not None:
+                query_parts.append("JOIN campaigns c ON p.campaign_id = c.campaign_id")
+                campaigns_joined = True
+                conditions.append(f"c.person_id = ${len(params) + 1}")
+                params.append(person_id)
+
+            if plan_type is not None:
+                if not campaigns_joined:
+                    query_parts.append("JOIN campaigns c ON p.campaign_id = c.campaign_id")
+                    campaigns_joined = True
+                query_parts.append("JOIN client_profiles cp ON c.person_id = cp.person_id")
+                conditions.append(f"cp.plan_type = ${len(params) + 1}")
+                params.append(plan_type)
+
+            if campaign_id is not None:
+                conditions.append(f"p.campaign_id = ${len(params) + 1}")
+                params.append(campaign_id)
+
+            if days is not None:
+                conditions.append(f"p.send_ts >= NOW() - INTERVAL '{days} days'")
+
+            # Add condition to only count matches with multiple sent pitches
+            query_parts.append("WHERE " + " AND ".join(conditions))
+            query_parts.append("GROUP BY pg.match_id")
+            query_parts.append("HAVING COUNT(p.pitch_id) > 1")
+
+            # Wrap in outer query to count the results
+            query = f"SELECT COUNT(*) FROM ({' '.join(query_parts)}) AS outreach_with_followups"
+
+            count = await conn.fetchval(query, *params)
+            return count if count is not None else 0
+        except Exception as e:
+            logger.exception(f"Error counting outreach with followups (person_id: {person_id}, campaign_id: {campaign_id}, plan_type: {plan_type}): {e}")
             return 0
 
 async def get_all_pitches_enriched(

@@ -427,7 +427,7 @@ async def update_placement_api(placement_id: int, placement_update_data: Placeme
                 placement_id=placement_id,
                 old_status=current_placement.get("current_status"),
                 new_status=update_data["current_status"],
-                changed_by=user.get("email", "unknown")
+                person_id=user.get("person_id")
             )
 
         if not updated_db_placement:
@@ -523,22 +523,33 @@ async def get_placement_status_analytics(
         
         async with pool.acquire() as conn:
             # Build base conditions
-            base_conditions = ["c.person_id = $1"]
-            params = [person_id]
-            
+            # For admin/staff: allow viewing any campaign's analytics
+            # For clients: restrict to their own campaigns only
+            base_conditions = []
+            params = []
+
+            user_role = user.get("role", "client")
+            if user_role not in ["admin", "staff"]:
+                # Clients can only view their own campaigns
+                base_conditions.append(f"c.person_id = ${len(params) + 1}")
+                params.append(person_id)
+
             if campaign_id:
                 base_conditions.append(f"p.campaign_id = ${len(params) + 1}")
                 params.append(campaign_id)
-            
+
+            # Build WHERE clause (use TRUE if no conditions to avoid SQL syntax error)
+            where_clause = " AND ".join(base_conditions) if base_conditions else "TRUE"
+
             # 1. Get current status distribution
             current_status_query = f"""
-            SELECT 
+            SELECT
                 p.current_status as status,
                 COUNT(*) as count,
                 COUNT(*) * 100.0 / SUM(COUNT(*)) OVER() as percentage
             FROM placements p
             JOIN campaigns c ON p.campaign_id = c.campaign_id
-            WHERE {' AND '.join(base_conditions)}
+            WHERE {where_clause}
             GROUP BY p.current_status
             ORDER BY count DESC
             """
@@ -548,18 +559,18 @@ async def get_placement_status_analytics(
             # 2. Get status changes over time periods
             status_history_query = f"""
             WITH period_data AS (
-                SELECT 
+                SELECT
                     date_trunc('{pg_period}', sh.changed_at) as period,
                     sh.new_status as status,
                     COUNT(*) as count
                 FROM status_history sh
                 JOIN placements p ON sh.placement_id = p.placement_id
                 JOIN campaigns c ON p.campaign_id = c.campaign_id
-                WHERE {' AND '.join(base_conditions)}
+                WHERE {where_clause}
                 AND sh.changed_at BETWEEN ${len(params) + 1} AND ${len(params) + 2}
                 GROUP BY period, sh.new_status
             )
-            SELECT 
+            SELECT
                 period,
                 status,
                 count,
@@ -573,7 +584,7 @@ async def get_placement_status_analytics(
             
             # 3. Get status transition patterns
             transitions_query = f"""
-            SELECT 
+            SELECT
                 sh.old_status,
                 sh.new_status,
                 COUNT(*) as transition_count,
@@ -582,14 +593,14 @@ async def get_placement_status_analytics(
             JOIN placements p ON sh.placement_id = p.placement_id
             JOIN campaigns c ON p.campaign_id = c.campaign_id
             LEFT JOIN LATERAL (
-                SELECT changed_at 
-                FROM status_history sh2 
-                WHERE sh2.placement_id = sh.placement_id 
-                AND sh2.changed_at > sh.changed_at 
-                ORDER BY sh2.changed_at 
+                SELECT changed_at
+                FROM status_history sh2
+                WHERE sh2.placement_id = sh.placement_id
+                AND sh2.changed_at > sh.changed_at
+                ORDER BY sh2.changed_at
                 LIMIT 1
             ) next_change ON true
-            WHERE {' AND '.join(base_conditions)}
+            WHERE {where_clause}
             AND sh.changed_at BETWEEN ${len(params) + 1} AND ${len(params) + 2}
             GROUP BY sh.old_status, sh.new_status
             ORDER BY transition_count DESC
@@ -600,7 +611,7 @@ async def get_placement_status_analytics(
             # 4. Get average time in each status
             time_in_status_query = f"""
             WITH status_durations AS (
-                SELECT 
+                SELECT
                     sh.new_status as status,
                     EXTRACT(EPOCH FROM (
                         COALESCE(
@@ -611,10 +622,10 @@ async def get_placement_status_analytics(
                 FROM status_history sh
                 JOIN placements p ON sh.placement_id = p.placement_id
                 JOIN campaigns c ON p.campaign_id = c.campaign_id
-                WHERE {' AND '.join(base_conditions)}
+                WHERE {where_clause}
                 AND sh.changed_at BETWEEN ${len(params) + 1} AND ${len(params) + 2}
             )
-            SELECT 
+            SELECT
                 status,
                 COUNT(*) as occurrences,
                 AVG(days_in_status)::numeric(10,2) as avg_days,
@@ -631,17 +642,16 @@ async def get_placement_status_analytics(
             
             # 5. Get conversion funnel (typical status progression)
             funnel_query = f"""
-            SELECT 
+            SELECT
                 COUNT(DISTINCT CASE WHEN sh.new_status IN ('responded', 'interested') THEN p.placement_id END) as contacted,
-                COUNT(DISTINCT CASE WHEN sh.new_status = 'scheduling' THEN p.placement_id END) as scheduling,
-                COUNT(DISTINCT CASE WHEN sh.new_status = 'scheduled' THEN p.placement_id END) as scheduled,
+                COUNT(DISTINCT CASE WHEN sh.new_status = 'scheduled' THEN p.placement_id END) as confirmed,
                 COUNT(DISTINCT CASE WHEN sh.new_status = 'recorded' THEN p.placement_id END) as recorded,
                 COUNT(DISTINCT CASE WHEN sh.new_status = 'published' THEN p.placement_id END) as published,
                 COUNT(DISTINCT CASE WHEN sh.new_status = 'paid' THEN p.placement_id END) as paid
             FROM status_history sh
             JOIN placements p ON sh.placement_id = p.placement_id
             JOIN campaigns c ON p.campaign_id = c.campaign_id
-            WHERE {' AND '.join(base_conditions)}
+            WHERE {where_clause}
             AND sh.changed_at BETWEEN ${len(params) + 1} AND ${len(params) + 2}
             """
             
@@ -690,16 +700,15 @@ async def get_placement_status_analytics(
         # Format funnel
         funnel = {
             'contacted': funnel_result['contacted'] if funnel_result else 0,
-            'scheduling': funnel_result['scheduling'] if funnel_result else 0,
-            'scheduled': funnel_result['scheduled'] if funnel_result else 0,
+            'confirmed': funnel_result['confirmed'] if funnel_result else 0,
             'recorded': funnel_result['recorded'] if funnel_result else 0,
             'published': funnel_result['published'] if funnel_result else 0,
             'paid': funnel_result['paid'] if funnel_result else 0
         }
-        
+
         # Calculate conversion rates
         if funnel['contacted'] > 0:
-            funnel['scheduling_rate'] = round((funnel['scheduling'] / funnel['contacted']) * 100, 2)
+            funnel['confirmation_rate'] = round((funnel['confirmed'] / funnel['contacted']) * 100, 2)
             funnel['recording_rate'] = round((funnel['recorded'] / funnel['contacted']) * 100, 2)
             funnel['publish_rate'] = round((funnel['published'] / funnel['contacted']) * 100, 2)
         

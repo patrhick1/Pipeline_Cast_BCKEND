@@ -276,10 +276,15 @@ def create_media_table(conn):
         -- NEW: Host name confidence tracking
         host_names_discovery_sources JSONB DEFAULT '[]'::jsonb, -- JSON array of sources where host names were discovered
         host_names_discovery_confidence JSONB DEFAULT '{}'::jsonb, -- JSON object mapping each host name to its confidence score
-        host_names_last_verified TIMESTAMPTZ -- Timestamp of last host name verification check
+        host_names_last_verified TIMESTAMPTZ, -- Timestamp of last host name verification check
+
+        -- NEW: Paid-to-play tracking
+        is_paid_to_play BOOLEAN DEFAULT FALSE -- Indicates whether this podcast requires payment for guest appearances
     );
     COMMENT ON COLUMN media.host_enrichment_attempts IS
                 'Number of times host name enrichment has been attempted. Max 2 attempts to prevent infinite loops.';
+    COMMENT ON COLUMN media.is_paid_to_play IS
+                'Indicates whether this podcast requires payment for guest appearances (paid-to-play model). NOTE: This is NOT related to placement "paid" status which means we paid to appear.';
     CREATE INDEX IF NOT EXISTS idx_media_company_id           ON media (company_id);
     CREATE INDEX IF NOT EXISTS idx_media_embedding_hnsw       ON media USING hnsw (embedding vector_cosine_ops);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_media_api_id        ON media (api_id);
@@ -292,6 +297,9 @@ def create_media_table(conn):
     CREATE INDEX IF NOT EXISTS idx_media_host_enrichment_attempts
     ON media(host_enrichment_attempts)
     WHERE host_enrichment_attempts < 2;
+    CREATE INDEX IF NOT EXISTS idx_media_is_paid_to_play
+    ON media(is_paid_to_play)
+    WHERE is_paid_to_play = TRUE;
     """
     execute_sql(conn, sql_statement)
     print("Table MEDIA created/ensured with extended provenance and quality score columns.")
@@ -874,7 +882,51 @@ def create_status_history_table(conn):
     """
     execute_sql(conn, sql_statement)
     print("Table STATUS_HISTORY created/ensured.")
- 
+
+def create_placement_status_history_trigger(conn):
+    """Creates a trigger to automatically log initial status_history when a placement is created."""
+
+    # Create the trigger function
+    trigger_function_sql = """
+    CREATE OR REPLACE FUNCTION log_initial_placement_status()
+    RETURNS TRIGGER AS $$
+    BEGIN
+        -- Insert initial status history record
+        INSERT INTO status_history (
+            placement_id,
+            old_status,
+            new_status,
+            changed_at,
+            changed_by
+        ) VALUES (
+            NEW.placement_id,
+            NULL,  -- old_status is NULL for initial entry
+            NEW.current_status,
+            NEW.created_at,
+            'system'
+        );
+        RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;
+    """
+
+    # Create the trigger
+    trigger_sql = """
+    DROP TRIGGER IF EXISTS placement_initial_status_log ON placements;
+    CREATE TRIGGER placement_initial_status_log
+    AFTER INSERT ON placements
+    FOR EACH ROW
+    EXECUTE FUNCTION log_initial_placement_status();
+    """
+
+    try:
+        execute_sql(conn, trigger_function_sql)
+        print("Function log_initial_placement_status() created/ensured.")
+        execute_sql(conn, trigger_sql)
+        print("Trigger placement_initial_status_log created on placements table.")
+    except Exception as e:
+        print(f"Error creating placement status history trigger: {e}")
+
 def create_review_tasks(conn):
     sql_statement = """
     CREATE TABLE review_tasks (
@@ -1702,6 +1754,7 @@ def create_all_tables():
         create_placements_table(conn) # Depends on CAMPAIGNS, MEDIA
         create_pitches_table(conn) # Depends on CAMPAIGNS, MEDIA, PITCH_GENERATIONS, PLACEMENTS
         create_status_history_table(conn) # Depends on PLACEMENTS
+        create_placement_status_history_trigger(conn) # Trigger to auto-log initial placement status
         create_ai_usage_logs_table(conn) # NEW: Depends on PITCH_GENERATIONS, CAMPAIGNS, MEDIA
         create_media_kits_table(conn) # ADDED: Depends on CAMPAIGNS, PEOPLE
         create_campaign_media_discoveries(conn) # WORKFLOW OPTIMIZATION: Depends on CAMPAIGNS, MEDIA

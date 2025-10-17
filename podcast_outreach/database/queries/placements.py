@@ -217,12 +217,12 @@ async def count_placements_by_status(statuses: List[str], person_id: Optional[in
         try:
             if not statuses:
                 return 0
-            
+
             status_placeholders = ', '.join([f'${i+1}' for i in range(len(statuses))])
             params = list(statuses)
-            
+
             query_parts = [f"SELECT COUNT(p.*) FROM placements p"]
-            
+
             if person_id is not None:
                 query_parts.append("JOIN campaigns c ON p.campaign_id = c.campaign_id")
                 query_parts.append(f"WHERE c.person_id = ${len(params) + 1} AND p.current_status IN ({status_placeholders})")
@@ -235,6 +235,242 @@ async def count_placements_by_status(statuses: List[str], person_id: Optional[in
             return count if count is not None else 0
         except Exception as e:
             logger.exception(f"Error counting placements by status (person_id: {person_id}, statuses: {statuses}): {e}")
+            return 0
+
+async def count_interested_responses(
+    person_id: Optional[int] = None,
+    campaign_id: Optional[uuid.UUID] = None,
+    days: Optional[int] = None,
+    plan_type: Optional[str] = None
+) -> int:
+    """
+    Counts placements that EVER REACHED positive interest stages.
+    Uses status_history to track placements that progressed to these stages,
+    even if they've moved beyond them or dropped out.
+
+    Includes all stages: interested, scheduling, scheduled, recorded, published, paid.
+    This represents the top of the placement funnel.
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            statuses = ['interested', 'scheduling', 'scheduled', 'recorded', 'published', 'paid']
+            status_placeholders = ', '.join([f"'{status}'" for status in statuses])
+
+            query_parts = [
+                "SELECT COUNT(DISTINCT sh.placement_id)",
+                "FROM status_history sh",
+                "JOIN placements p ON sh.placement_id = p.placement_id"
+            ]
+            conditions = [f"sh.new_status IN ({status_placeholders})"]
+            params = []
+            campaigns_joined = False
+
+            if person_id is not None:
+                query_parts.append("JOIN campaigns c ON p.campaign_id = c.campaign_id")
+                campaigns_joined = True
+                conditions.append(f"c.person_id = ${len(params) + 1}")
+                params.append(person_id)
+
+            if plan_type is not None:
+                if not campaigns_joined:
+                    query_parts.append("JOIN campaigns c ON p.campaign_id = c.campaign_id")
+                    campaigns_joined = True
+                query_parts.append("JOIN client_profiles cp ON c.person_id = cp.person_id")
+                conditions.append(f"cp.plan_type = ${len(params) + 1}")
+                params.append(plan_type)
+
+            if campaign_id is not None:
+                conditions.append(f"p.campaign_id = ${len(params) + 1}")
+                params.append(campaign_id)
+
+            if days is not None:
+                conditions.append(f"sh.changed_at >= NOW() - INTERVAL '{days} days'")
+
+            query_parts.append("WHERE " + " AND ".join(conditions))
+            query = " ".join(query_parts)
+
+            count = await conn.fetchval(query, *params)
+            return count if count is not None else 0
+        except Exception as e:
+            logger.exception(f"Error counting interested responses: {e}")
+            return 0
+
+async def count_confirmed_bookings(
+    person_id: Optional[int] = None,
+    campaign_id: Optional[uuid.UUID] = None,
+    days: Optional[int] = None,
+    plan_type: Optional[str] = None
+) -> int:
+    """
+    Counts placements that EVER REACHED confirmed booking stages.
+    Uses status_history to track placements that progressed to these stages,
+    even if they've moved beyond them or dropped out.
+
+    Includes: scheduled, recorded, published, paid.
+    This represents confirmed commitments from podcast hosts.
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            statuses = ['scheduled', 'recorded', 'published', 'paid']
+            status_placeholders = ', '.join([f"'{status}'" for status in statuses])
+
+            query_parts = [
+                "SELECT COUNT(DISTINCT sh.placement_id)",
+                "FROM status_history sh",
+                "JOIN placements p ON sh.placement_id = p.placement_id"
+            ]
+            conditions = [f"sh.new_status IN ({status_placeholders})"]
+            params = []
+            campaigns_joined = False
+
+            if person_id is not None:
+                query_parts.append("JOIN campaigns c ON p.campaign_id = c.campaign_id")
+                campaigns_joined = True
+                conditions.append(f"c.person_id = ${len(params) + 1}")
+                params.append(person_id)
+
+            if plan_type is not None:
+                if not campaigns_joined:
+                    query_parts.append("JOIN campaigns c ON p.campaign_id = c.campaign_id")
+                    campaigns_joined = True
+                query_parts.append("JOIN client_profiles cp ON c.person_id = cp.person_id")
+                conditions.append(f"cp.plan_type = ${len(params) + 1}")
+                params.append(plan_type)
+
+            if campaign_id is not None:
+                conditions.append(f"p.campaign_id = ${len(params) + 1}")
+                params.append(campaign_id)
+
+            if days is not None:
+                conditions.append(f"sh.changed_at >= NOW() - INTERVAL '{days} days'")
+
+            query_parts.append("WHERE " + " AND ".join(conditions))
+            query = " ".join(query_parts)
+
+            count = await conn.fetchval(query, *params)
+            return count if count is not None else 0
+        except Exception as e:
+            logger.exception(f"Error counting confirmed bookings: {e}")
+            return 0
+
+async def count_completed_placements(
+    person_id: Optional[int] = None,
+    campaign_id: Optional[uuid.UUID] = None,
+    days: Optional[int] = None,
+    plan_type: Optional[str] = None
+) -> int:
+    """
+    Counts placements that EVER REACHED completed recording stages.
+    Uses status_history to track placements that progressed to these stages,
+    even if they've moved beyond them or dropped out.
+
+    Includes: recorded, published, paid.
+    This represents recordings that have been done.
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            statuses = ['recorded', 'published', 'paid']
+            status_placeholders = ', '.join([f"'{status}'" for status in statuses])
+
+            query_parts = [
+                "SELECT COUNT(DISTINCT sh.placement_id)",
+                "FROM status_history sh",
+                "JOIN placements p ON sh.placement_id = p.placement_id"
+            ]
+            conditions = [f"sh.new_status IN ({status_placeholders})"]
+            params = []
+            campaigns_joined = False
+
+            if person_id is not None:
+                query_parts.append("JOIN campaigns c ON p.campaign_id = c.campaign_id")
+                campaigns_joined = True
+                conditions.append(f"c.person_id = ${len(params) + 1}")
+                params.append(person_id)
+
+            if plan_type is not None:
+                if not campaigns_joined:
+                    query_parts.append("JOIN campaigns c ON p.campaign_id = c.campaign_id")
+                    campaigns_joined = True
+                query_parts.append("JOIN client_profiles cp ON c.person_id = cp.person_id")
+                conditions.append(f"cp.plan_type = ${len(params) + 1}")
+                params.append(plan_type)
+
+            if campaign_id is not None:
+                conditions.append(f"p.campaign_id = ${len(params) + 1}")
+                params.append(campaign_id)
+
+            if days is not None:
+                conditions.append(f"sh.changed_at >= NOW() - INTERVAL '{days} days'")
+
+            query_parts.append("WHERE " + " AND ".join(conditions))
+            query = " ".join(query_parts)
+
+            count = await conn.fetchval(query, *params)
+            return count if count is not None else 0
+        except Exception as e:
+            logger.exception(f"Error counting completed placements: {e}")
+            return 0
+
+async def count_live_episodes(
+    person_id: Optional[int] = None,
+    campaign_id: Optional[uuid.UUID] = None,
+    days: Optional[int] = None,
+    plan_type: Optional[str] = None
+) -> int:
+    """
+    Counts placements that EVER REACHED published/live status.
+    Uses status_history to track placements that progressed to these stages,
+    even if they've moved beyond them (e.g., from published to paid).
+
+    Includes: published, paid (both represent live episodes).
+    This represents the final goal - live podcast episodes.
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            statuses = ['published', 'paid']
+            status_placeholders = ', '.join([f"'{status}'" for status in statuses])
+
+            query_parts = [
+                "SELECT COUNT(DISTINCT sh.placement_id)",
+                "FROM status_history sh",
+                "JOIN placements p ON sh.placement_id = p.placement_id"
+            ]
+            conditions = [f"sh.new_status IN ({status_placeholders})"]
+            params = []
+            campaigns_joined = False
+
+            if person_id is not None:
+                query_parts.append("JOIN campaigns c ON p.campaign_id = c.campaign_id")
+                campaigns_joined = True
+                conditions.append(f"c.person_id = ${len(params) + 1}")
+                params.append(person_id)
+
+            if plan_type is not None:
+                if not campaigns_joined:
+                    query_parts.append("JOIN campaigns c ON p.campaign_id = c.campaign_id")
+                    campaigns_joined = True
+                query_parts.append("JOIN client_profiles cp ON c.person_id = cp.person_id")
+                conditions.append(f"cp.plan_type = ${len(params) + 1}")
+                params.append(plan_type)
+
+            if campaign_id is not None:
+                conditions.append(f"p.campaign_id = ${len(params) + 1}")
+                params.append(campaign_id)
+
+            if days is not None:
+                conditions.append(f"sh.changed_at >= NOW() - INTERVAL '{days} days'")
+
+            query_parts.append("WHERE " + " AND ".join(conditions))
+            query = " ".join(query_parts)
+
+            count = await conn.fetchval(query, *params)
+            return count if count is not None else 0
+        except Exception as e:
+            logger.exception(f"Error counting live episodes: {e}")
             return 0
 
 async def get_placements_paginated( # Modified to accept person_id_for_campaign_filter

@@ -374,7 +374,7 @@ def admin_dashboard(request: Request, user: dict = Depends(get_staff_user)):
     Staff or Admin access required.
     """
     import time
-    from podcast_outreach.config import BACKEND_URL
+    from podcast_outreach.config import BACKEND_URL, FRONTEND_ORIGIN
     return templates.TemplateResponse(
         "admin_dashboard.html",
         {
@@ -382,7 +382,8 @@ def admin_dashboard(request: Request, user: dict = Depends(get_staff_user)):
             "username": user["username"],
             "role": user["role"],
             "timestamp": int(time.time()),  # Add timestamp for cache-busting
-            "backend_url": BACKEND_URL  # Add backend URL for media kit links
+            "backend_url": BACKEND_URL,  # Add backend URL for media kit links
+            "frontend_origin": FRONTEND_ORIGIN  # Add frontend origin for media kit links
         }
     )
 

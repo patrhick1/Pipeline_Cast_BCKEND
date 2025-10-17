@@ -238,27 +238,37 @@ async def get_all_review_tasks_paginated(
             logger.exception(f"Error fetching paginated and enriched review tasks: {e}")
             return [], 0
 
-async def count_review_tasks_by_status(status: str, person_id: Optional[int] = None) -> int:
-    """Counts review tasks by status, optionally filtered by person_id (via campaign)."""
+async def count_review_tasks_by_status(status: str, person_id: Optional[int] = None, plan_type: Optional[str] = None) -> int:
+    """Counts review tasks by status, optionally filtered by person_id (via campaign) and plan_type."""
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         try:
             base_query = "SELECT COUNT(rt.*) FROM review_tasks rt"
             params = [status]
             conditions = [f"rt.status = $1"]
+            campaigns_joined = False
 
             if person_id is not None:
                 base_query += " JOIN campaigns c ON rt.campaign_id = c.campaign_id"
+                campaigns_joined = True
                 conditions.append(f"c.person_id = ${len(params) + 1}")
                 params.append(person_id)
-            
+
+            if plan_type is not None:
+                if not campaigns_joined:
+                    base_query += " JOIN campaigns c ON rt.campaign_id = c.campaign_id"
+                    campaigns_joined = True
+                base_query += " JOIN client_profiles cp ON c.person_id = cp.person_id"
+                conditions.append(f"cp.plan_type = ${len(params) + 1}")
+                params.append(plan_type)
+
             where_clause = "WHERE " + " AND ".join(conditions)
             query = f"{base_query} {where_clause};"
-            
+
             count = await conn.fetchval(query, *params)
             return count if count is not None else 0
         except Exception as e:
-            logger.exception(f"Error counting review tasks (person_id: {person_id}, status: {status}): {e}")
+            logger.exception(f"Error counting review tasks (person_id: {person_id}, status: {status}, plan_type: {plan_type}): {e}")
             return 0
 
 async def get_pending_review_task_by_related_id_and_type(
