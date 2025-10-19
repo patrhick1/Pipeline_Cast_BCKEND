@@ -64,6 +64,8 @@ from podcast_outreach.api.routers import discovery as discovery_router, health
 from podcast_outreach.api.routers import admin, admin_inbox, admin_settings
 # Add staff operations router
 from podcast_outreach.api.routers import staff_operations
+# Add performance packages routers (admin and client endpoints)
+from podcast_outreach.api.routers import admin_performance_packages, performance_packages
 
 setup_logging()
 logger = get_logger(__name__)
@@ -303,6 +305,8 @@ app.include_router(admin.callback_router)  # OAuth callbacks don't need authenti
 app.include_router(admin_inbox.router)  # Admin inbox for managing shared account emails
 app.include_router(admin_settings.router)  # Admin settings for global configuration (smart send schedule, etc.)
 app.include_router(staff_operations.router)  # Staff operations (client accounts, media kits)
+app.include_router(admin_performance_packages.router)  # Admin performance package management
+app.include_router(performance_packages.router)  # Client performance package endpoints
 
 
 @app.get("/login")

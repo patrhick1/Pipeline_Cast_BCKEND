@@ -1989,3 +1989,472 @@ async function uploadMediaKitImages() {
         hideLoading();
     }
 }
+
+// =============================================================================
+// PERFORMANCE PACKAGES MANAGEMENT
+// =============================================================================
+
+// Load Performance Packages
+async function loadPerformancePackages(status = 'all', atRisk = null, search = '') {
+    setActiveNav(document.querySelector('[onclick="loadPerformancePackages()"]'));
+    showLoading();
+
+    try {
+        // Build query parameters
+        let params = new URLSearchParams();
+        if (status && status !== 'all') params.append('status', status);
+        if (atRisk !== null) params.append('at_risk', atRisk);
+        if (search) params.append('search', search);
+
+        const packages = await apiCall(`/api/admin/performance-packages?${params.toString()}`);
+
+        const content = document.getElementById('mainContent');
+        content.innerHTML = `
+            <div class="section-header">
+                <h2>Performance Packages</h2>
+                <button onclick="showCreatePackageModal()" class="btn btn-primary">+ Create Package</button>
+            </div>
+
+            <div class="filters-row">
+                <div class="filter-group">
+                    <label>Status:</label>
+                    <select id="packageStatusFilter" onchange="applyPackageFilters()">
+                        <option value="all" ${status === 'all' ? 'selected' : ''}>All Packages</option>
+                        <option value="active" ${status === 'active' ? 'selected' : ''}>Active Only</option>
+                        <option value="completed" ${status === 'completed' ? 'selected' : ''}>Completed</option>
+                        <option value="expired" ${status === 'expired' ? 'selected' : ''}>Expired</option>
+                    </select>
+                </div>
+
+                <div class="filter-group">
+                    <label>At Risk:</label>
+                    <select id="packageRiskFilter" onchange="applyPackageFilters()">
+                        <option value="" ${atRisk === null ? 'selected' : ''}>All</option>
+                        <option value="true" ${atRisk === true ? 'selected' : ''}>At Risk Only</option>
+                        <option value="false" ${atRisk === false ? 'selected' : ''}>On Track Only</option>
+                    </select>
+                </div>
+
+                <div class="filter-group">
+                    <label>Search:</label>
+                    <input type="text" id="packageSearch" placeholder="Email or name..." value="${search}"
+                           onkeyup="if(event.key === 'Enter') applyPackageFilters()">
+                    <button onclick="applyPackageFilters()" class="btn btn-sm">Search</button>
+                </div>
+            </div>
+
+            <div class="stats-row">
+                <div class="stat-card">
+                    <h3>${packages.filter(p => p.status === 'active').length}</h3>
+                    <p>Active Packages</p>
+                </div>
+                <div class="stat-card">
+                    <h3>${packages.filter(p => !p.on_track && p.status === 'active').length}</h3>
+                    <p>At Risk</p>
+                </div>
+                <div class="stat-card">
+                    <h3>${packages.filter(p => p.status === 'completed').length}</h3>
+                    <p>Completed</p>
+                </div>
+                <div class="stat-card">
+                    <h3>${packages.filter(p => p.refund_eligibility !== 'none').length}</h3>
+                    <p>Refund Eligible</p>
+                </div>
+            </div>
+
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Client</th>
+                        <th>Progress</th>
+                        <th>Deadline</th>
+                        <th>Status</th>
+                        <th>On Track</th>
+                        <th>Refund</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${packages.map(pkg => `
+                        <tr>
+                            <td>
+                                <strong>${escapeHtml(pkg.email)}</strong>
+                                ${pkg.full_name ? `<br><small>${escapeHtml(pkg.full_name)}</small>` : ''}
+                            </td>
+                            <td>
+                                <div class="progress-container">
+                                    <div class="progress-bar" style="width: ${pkg.progress_percentage}%"></div>
+                                    <span class="progress-text">${pkg.placements_delivered}/${pkg.placements_guaranteed} (${pkg.progress_percentage}%)</span>
+                                </div>
+                            </td>
+                            <td>
+                                ${new Date(pkg.deadline).toLocaleDateString()}<br>
+                                <small>${pkg.days_remaining}d remaining</small>
+                            </td>
+                            <td>
+                                <span class="status-badge status-${pkg.status}">${pkg.status.toUpperCase()}</span>
+                            </td>
+                            <td>
+                                ${pkg.on_track
+                                    ? '<span class="badge badge-success">✓ On Track</span>'
+                                    : '<span class="badge badge-warning">⚠ At Risk</span>'}
+                            </td>
+                            <td>
+                                ${pkg.refund_eligibility !== 'none'
+                                    ? `<span class="badge badge-refund">${pkg.refund_eligibility.toUpperCase()}<br>$${(pkg.refund_amount_cents / 100).toFixed(2)}</span>`
+                                    : '<span class="badge badge-none">None</span>'}
+                            </td>
+                            <td>
+                                <button onclick="showPackageDetails(${pkg.person_id})" class="btn btn-sm">View</button>
+                                <button onclick="showUpdatePackageModal(${pkg.person_id})" class="btn btn-sm">Edit</button>
+                                ${pkg.refund_eligibility !== 'none'
+                                    ? `<button onclick="showRefundModal(${pkg.person_id}, ${pkg.refund_amount_cents})" class="btn btn-sm btn-warning">Refund</button>`
+                                    : ''}
+                            </td>
+                        </tr>
+                    `).join('')}
+                </tbody>
+            </table>
+
+            ${packages.length === 0 ? '<p class="no-data">No performance packages found.</p>' : ''}
+        `;
+
+    } catch (error) {
+        console.error('Error loading performance packages:', error);
+    } finally {
+        hideLoading();
+    }
+}
+
+// Apply package filters
+function applyPackageFilters() {
+    const status = document.getElementById('packageStatusFilter').value;
+    const atRiskValue = document.getElementById('packageRiskFilter').value;
+    const search = document.getElementById('packageSearch').value.trim();
+
+    const atRisk = atRiskValue === '' ? null : atRiskValue === 'true';
+
+    loadPerformancePackages(status, atRisk, search);
+}
+
+// Show package details modal
+async function showPackageDetails(personId) {
+    showLoading();
+    try {
+        const packageData = await apiCall(`/api/admin/performance-packages/${personId}`);
+
+        const modal = document.getElementById('editModal');
+        const modalTitle = document.getElementById('modalTitle');
+        const formFields = document.getElementById('formFields');
+
+        modalTitle.textContent = 'Performance Package Details';
+
+        const pkg = packageData.package_details;
+        const deadline = new Date(pkg.deadline);
+        const startDate = new Date(pkg.start_date);
+
+        formFields.innerHTML = `
+            <div class="package-detail-view">
+                <section>
+                    <h3>Client Information</h3>
+                    <p><strong>Email:</strong> ${escapeHtml(packageData.email)}</p>
+                    <p><strong>Name:</strong> ${escapeHtml(packageData.full_name || 'N/A')}</p>
+                    <p><strong>Plan:</strong> ${packageData.plan_type}</p>
+                    <p><strong>Weekly Allowance:</strong> ${packageData.weekly_match_allowance} matches</p>
+                </section>
+
+                <section>
+                    <h3>Package Details</h3>
+                    <p><strong>Amount Paid:</strong> $${(pkg.amount_paid / 100).toFixed(2)}</p>
+                    <p><strong>Guarantee:</strong> ${pkg.placements_guaranteed} recorded placements</p>
+                    <p><strong>Delivered:</strong> ${pkg.placements_delivered}</p>
+                    <p><strong>Status:</strong> <span class="status-badge status-${pkg.status}">${pkg.status}</span></p>
+                    <p><strong>Start Date:</strong> ${startDate.toLocaleDateString()}</p>
+                    <p><strong>Deadline:</strong> ${deadline.toLocaleDateString()}</p>
+                    <p><strong>Refund Eligibility:</strong> ${pkg.refund_eligibility.toUpperCase()}</p>
+                    ${pkg.refund_amount_cents ? `<p><strong>Refund Amount:</strong> $${(pkg.refund_amount_cents / 100).toFixed(2)}</p>` : ''}
+                </section>
+
+                <section>
+                    <h3>Recorded Placements (${packageData.placements.length})</h3>
+                    <ul class="placement-list">
+                        ${packageData.placements.map(p => `
+                            <li>
+                                <strong>${escapeHtml(p.podcast_name || 'Unknown Podcast')}</strong><br>
+                                <small>Placement ID: ${p.placement_id} | Recorded: ${new Date(p.updated_at).toLocaleDateString()}</small>
+                            </li>
+                        `).join('')}
+                    </ul>
+                    ${packageData.placements.length === 0 ? '<p class="no-data">No recorded placements yet.</p>' : ''}
+                </section>
+
+                ${pkg.notes ? `
+                    <section>
+                        <h3>Notes</h3>
+                        <p>${escapeHtml(pkg.notes).replace(/\n/g, '<br>')}</p>
+                    </section>
+                ` : ''}
+            </div>
+        `;
+
+        // Hide form submit button since this is view-only
+        document.querySelector('#editForm .form-actions').style.display = 'none';
+        modal.style.display = 'block';
+
+    } catch (error) {
+        console.error('Error loading package details:', error);
+    } finally {
+        hideLoading();
+    }
+}
+
+// Show create package modal
+function showCreatePackageModal() {
+    const modal = document.getElementById('editModal');
+    const modalTitle = document.getElementById('modalTitle');
+    const formFields = document.getElementById('formFields');
+    const form = document.getElementById('editForm');
+
+    modalTitle.textContent = 'Create Performance Package';
+
+    formFields.innerHTML = `
+        <div class="form-group">
+            <label>Client Email *</label>
+            <input type="email" id="pkg_email" required placeholder="client@example.com">
+        </div>
+
+        <div class="form-group">
+            <label>Amount Paid (USD) *</label>
+            <input type="number" id="pkg_amount" value="1000" step="0.01" required>
+            <small>Enter amount in dollars (e.g., 1000 for $1,000)</small>
+        </div>
+
+        <div class="form-group">
+            <label>Placements Guaranteed *</label>
+            <input type="number" id="pkg_guaranteed" value="5" min="1" required>
+        </div>
+
+        <div class="form-group">
+            <label>Deadline (Months) *</label>
+            <input type="number" id="pkg_deadline_months" value="6" min="1" required>
+        </div>
+
+        <div class="form-group">
+            <label>Notes</label>
+            <textarea id="pkg_notes" rows="3" placeholder="Optional notes..."></textarea>
+        </div>
+    `;
+
+    // Show form actions
+    document.querySelector('#editForm .form-actions').style.display = 'flex';
+
+    // Setup form submit handler
+    form.onsubmit = async (e) => {
+        e.preventDefault();
+        await createPackage();
+    };
+
+    modal.style.display = 'block';
+}
+
+// Create package
+async function createPackage() {
+    showLoading();
+    try {
+        const email = document.getElementById('pkg_email').value.trim();
+        const amountDollars = parseFloat(document.getElementById('pkg_amount').value);
+        const guaranteed = parseInt(document.getElementById('pkg_guaranteed').value);
+        const deadlineMonths = parseInt(document.getElementById('pkg_deadline_months').value);
+        const notes = document.getElementById('pkg_notes').value.trim();
+
+        const requestData = {
+            email: email,
+            amount_paid: Math.round(amountDollars * 100), // Convert to cents
+            placements_guaranteed: guaranteed,
+            deadline_months: deadlineMonths,
+            notes: notes || null
+        };
+
+        const result = await apiCall('/api/admin/performance-packages', {
+            method: 'POST',
+            body: JSON.stringify(requestData)
+        });
+
+        showToast('Performance package created successfully!', 'success');
+        closeModal();
+        loadPerformancePackages(); // Reload list
+
+    } catch (error) {
+        console.error('Error creating package:', error);
+        showToast(error.message, 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
+// Show update package modal
+async function showUpdatePackageModal(personId) {
+    showLoading();
+    try {
+        const packageData = await apiCall(`/api/admin/performance-packages/${personId}`);
+        const pkg = packageData.package_details;
+
+        const modal = document.getElementById('editModal');
+        const modalTitle = document.getElementById('modalTitle');
+        const formFields = document.getElementById('formFields');
+        const form = document.getElementById('editForm');
+
+        modalTitle.textContent = `Update Package: ${packageData.email}`;
+
+        formFields.innerHTML = `
+            <div class="form-group">
+                <label>Placements Delivered</label>
+                <input type="number" id="upd_delivered" value="${pkg.placements_delivered}" min="0" max="${pkg.placements_guaranteed}">
+                <small>Current: ${pkg.placements_delivered} / ${pkg.placements_guaranteed}</small>
+            </div>
+
+            <div class="form-group">
+                <label>Extend Deadline</label>
+                <input type="date" id="upd_deadline" value="${new Date(pkg.deadline).toISOString().split('T')[0]}">
+                <small>Current deadline: ${new Date(pkg.deadline).toLocaleDateString()}</small>
+            </div>
+
+            <div class="form-group">
+                <label>Add Note</label>
+                <textarea id="upd_notes" rows="3" placeholder="Add administrative note..."></textarea>
+            </div>
+        `;
+
+        // Show form actions
+        document.querySelector('#editForm .form-actions').style.display = 'flex';
+
+        // Setup form submit handler
+        form.onsubmit = async (e) => {
+            e.preventDefault();
+            await updatePackage(personId);
+        };
+
+        modal.style.display = 'block';
+
+    } catch (error) {
+        console.error('Error loading package for update:', error);
+    } finally {
+        hideLoading();
+    }
+}
+
+// Update package
+async function updatePackage(personId) {
+    showLoading();
+    try {
+        const delivered = document.getElementById('upd_delivered').value;
+        const deadline = document.getElementById('upd_deadline').value;
+        const notes = document.getElementById('upd_notes').value.trim();
+
+        const updateData = {};
+        if (delivered) updateData.placements_delivered = parseInt(delivered);
+        if (deadline) updateData.deadline = new Date(deadline).toISOString();
+        if (notes) updateData.notes = notes;
+
+        if (Object.keys(updateData).length === 0) {
+            showToast('No changes to save', 'warning');
+            return;
+        }
+
+        await apiCall(`/api/admin/performance-packages/${personId}`, {
+            method: 'PATCH',
+            body: JSON.stringify(updateData)
+        });
+
+        showToast('Package updated successfully!', 'success');
+        closeModal();
+        loadPerformancePackages(); // Reload list
+
+    } catch (error) {
+        console.error('Error updating package:', error);
+        showToast(error.message, 'error');
+    } finally {
+        hideLoading();
+    }
+}
+
+// Show refund modal
+async function showRefundModal(personId, suggestedAmountCents) {
+    const modal = document.getElementById('editModal');
+    const modalTitle = document.getElementById('modalTitle');
+    const formFields = document.getElementById('formFields');
+    const form = document.getElementById('editForm');
+
+    modalTitle.textContent = 'Process Refund';
+
+    formFields.innerHTML = `
+        <div class="alert alert-warning">
+            <strong>⚠ Warning:</strong> This does NOT process the actual Stripe refund.
+            You must process the refund in Stripe separately, then record it here.
+        </div>
+
+        <div class="form-group">
+            <label>Refund Amount (USD) *</label>
+            <input type="number" id="refund_amount" value="${(suggestedAmountCents / 100).toFixed(2)}" step="0.01" required>
+            <small>Suggested: $${(suggestedAmountCents / 100).toFixed(2)}</small>
+        </div>
+
+        <div class="form-group">
+            <label>Stripe Refund ID</label>
+            <input type="text" id="refund_stripe_id" placeholder="re_1234567890">
+            <small>Optional: Enter the Stripe refund ID if already processed</small>
+        </div>
+
+        <div class="form-group">
+            <label>Reason *</label>
+            <textarea id="refund_reason" rows="3" required placeholder="Reason for refund..."></textarea>
+        </div>
+    `;
+
+    // Show form actions
+    document.querySelector('#editForm .form-actions').style.display = 'flex';
+
+    // Setup form submit handler
+    form.onsubmit = async (e) => {
+        e.preventDefault();
+        await processRefund(personId);
+    };
+
+    modal.style.display = 'block';
+}
+
+// Process refund
+async function processRefund(personId) {
+    showLoading();
+    try {
+        const amountDollars = parseFloat(document.getElementById('refund_amount').value);
+        const stripeRefundId = document.getElementById('refund_stripe_id').value.trim() || null;
+        const reason = document.getElementById('refund_reason').value.trim();
+
+        if (!reason) {
+            showToast('Reason is required', 'error');
+            return;
+        }
+
+        const refundData = {
+            refund_amount_cents: Math.round(amountDollars * 100),
+            stripe_refund_id: stripeRefundId,
+            reason: reason
+        };
+
+        await apiCall(`/api/admin/performance-packages/${personId}/refund`, {
+            method: 'POST',
+            body: JSON.stringify(refundData)
+        });
+
+        showToast('Refund recorded successfully!', 'success');
+        closeModal();
+        loadPerformancePackages(); // Reload list
+
+    } catch (error) {
+        console.error('Error processing refund:', error);
+        showToast(error.message, 'error');
+    } finally {
+        hideLoading();
+    }
+}

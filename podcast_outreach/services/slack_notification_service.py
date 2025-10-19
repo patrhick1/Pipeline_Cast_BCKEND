@@ -352,6 +352,58 @@ class SlackNotificationService:
             logger.error(f"Error sending custom Slack notification: {str(e)}")
             return False
 
+    async def send_message(self, message: str) -> bool:
+        """
+        Send a simple text message to Slack (for performance package notifications).
+
+        Args:
+            message: Message text (supports markdown)
+
+        Returns:
+            True if sent successfully, False otherwise
+        """
+        if not self.client:
+            logger.debug("Slack notifications disabled - skipping message")
+            return False
+
+        try:
+            response = self.client.send(text=message)
+            return response.status_code == 200
+        except Exception as e:
+            logger.error(f"Error sending Slack message: {str(e)}")
+            return False
+
+    async def send_alert(self, message: str) -> bool:
+        """
+        Send an alert/warning message to Slack (for important notifications).
+
+        Args:
+            message: Alert message text (supports markdown)
+
+        Returns:
+            True if sent successfully, False otherwise
+        """
+        if not self.client:
+            logger.debug("Slack notifications disabled - skipping alert")
+            return False
+
+        try:
+            # Format as alert with warning emoji
+            blocks = [
+                {
+                    "type": "section",
+                    "text": {
+                        "type": "mrkdwn",
+                        "text": message
+                    }
+                }
+            ]
+            response = self.client.send(text=f"⚠️ {message}", blocks=blocks)
+            return response.status_code == 200
+        except Exception as e:
+            logger.error(f"Error sending Slack alert: {str(e)}")
+            return False
+
 
 # Global instance
 _slack_service: Optional[SlackNotificationService] = None

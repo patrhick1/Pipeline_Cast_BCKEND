@@ -618,7 +618,76 @@ async def handle_charge_succeeded(conn, charge):
         elif description:
             payment_type = description
 
-        # Send Slack notification
+        # PERFORMANCE PACKAGE DETECTION: Check if this is a performance package payment
+        is_performance_package = False
+        if metadata.get('package_type') == 'performance' or metadata.get('product_type') == 'performance_package':
+            is_performance_package = True
+        elif description and 'performance' in description.lower() and 'package' in description.lower():
+            is_performance_package = True
+
+        # If performance package, create it automatically
+        if is_performance_package:
+            logger.info(f"Detected performance package payment: {charge.get('id')}")
+            try:
+                from ...database.queries.performance_packages import create_performance_package_from_payment
+
+                # Match client by email
+                person = await conn.fetchrow("""
+                    SELECT person_id, email, full_name FROM people WHERE LOWER(email) = LOWER($1)
+                """, customer_email)
+
+                if person:
+                    # Extract package details from metadata or use defaults
+                    placements_guaranteed = int(metadata.get('placements_guaranteed', 5))
+                    deadline_months = int(metadata.get('deadline_months', 6))
+
+                    # Create performance package
+                    package_details = await create_performance_package_from_payment(
+                        conn=conn,
+                        person_id=person['person_id'],
+                        amount_paid=charge.get('amount', 0),
+                        currency=charge.get('currency', 'usd'),
+                        placements_guaranteed=placements_guaranteed,
+                        deadline_months=deadline_months,
+                        stripe_payment_intent_id=charge.get('payment_intent'),
+                        stripe_charge_id=charge.get('id'),
+                        notes=f"Auto-created from charge {charge.get('id')}"
+                    )
+
+                    # Send success notification
+                    await slack_service.send_message(
+                        f"🎯 Performance Package Created!\n\n"
+                        f"**Client:** {customer_email}\n"
+                        f"**Amount:** ${charge.get('amount', 0)/100:.2f}\n"
+                        f"**Guarantee:** {placements_guaranteed} recorded placements in {deadline_months} months\n"
+                        f"**Status:** Activated - Client upgraded to paid_premium"
+                    )
+
+                    logger.info(f"Successfully created performance package for {customer_email}")
+                else:
+                    # No matching account - send alert
+                    await slack_service.send_alert(
+                        f"⚠️ Performance Package Payment - Client Not Found\n\n"
+                        f"**Charge Details:**\n"
+                        f"• Email: {customer_email}\n"
+                        f"• Amount: ${charge.get('amount', 0)/100:.2f}\n"
+                        f"• Charge ID: {charge.get('id')}\n\n"
+                        f"**Action Required:**\n"
+                        f"1. Create account for {customer_email}, OR\n"
+                        f"2. Manually link payment to existing account"
+                    )
+                    logger.warning(f"No account found for performance package payment: {customer_email}")
+
+            except Exception as e:
+                logger.error(f"Failed to create performance package: {e}")
+                await slack_service.send_alert(
+                    f"⚠️ Performance Package Creation Failed\n\n"
+                    f"**Error:** {str(e)}\n"
+                    f"**Email:** {customer_email}\n"
+                    f"**Charge ID:** {charge.get('id')}"
+                )
+
+        # Send standard Slack notification
         await slack_service.send_payment_notification(
             amount=charge.get('amount', 0),
             currency=charge.get('currency', 'usd'),
@@ -631,7 +700,8 @@ async def handle_charge_succeeded(conn, charge):
                 **metadata,
                 'charge_id': charge.get('id'),
                 'payment_method': charge.get('payment_method_details', {}).get('type', 'card'),
-                'description': description
+                'description': description,
+                'is_performance_package': is_performance_package
             }
         )
 
@@ -662,18 +732,134 @@ async def handle_checkout_session_completed(conn, session):
     """
     Handle completed Checkout Session.
 
-    Note: Checkout Sessions create either invoices or payment intents,
-    which will trigger their respective events. We log this for tracking
-    but don't send duplicate notifications.
+    This handler now checks for performance packages by examining price descriptions
+    in line_items. If detected, creates the performance package immediately.
     """
-    logger.info(f"Checkout Session completed: {session.get('id')}")
+    session_id = session.get('id')
+    logger.info(f"Checkout Session completed: {session_id}")
 
-    # Sessions trigger charge.succeeded or invoice.paid, so those will handle notifications
-    # We just log this for debugging and analytics
     customer_id = session.get('customer')
     mode = session.get('mode')  # 'payment' or 'subscription'
     amount_total = session.get('amount_total', 0)
 
     logger.debug(f"Checkout Session: customer={customer_id}, mode={mode}, amount={amount_total/100}")
+
+    # PERFORMANCE PACKAGE DETECTION
+    try:
+        is_performance_package = False
+
+        # METHOD 1: Check custom_fields (fastest - no API call needed)
+        custom_fields = session.get('custom_fields', [])
+        for field in custom_fields:
+            field_key = field.get('key', '').lower()
+            if field_key in ['packagetype', 'package_type']:
+                text_value = field.get('text', {}).get('value', '')
+                if text_value and 'performance' in text_value.lower():
+                    is_performance_package = True
+                    logger.info(f"Detected performance package from custom field: {field_key}={text_value}")
+                    break
+
+        # METHOD 2: Check price description (fallback - requires API call)
+        if not is_performance_package:
+            import stripe
+
+            # Retrieve session with expanded line_items and prices
+            expanded_session = stripe.checkout.Session.retrieve(
+                session_id,
+                expand=['line_items', 'line_items.data.price']
+            )
+
+            line_items = expanded_session.get('line_items', {}).get('data', [])
+
+            # Check each line item's price description
+            for item in line_items:
+                price = item.get('price', {})
+                price_description = price.get('description', '')
+
+                # Check if price description contains "performance"
+                if price_description and 'performance' in price_description.lower():
+                    is_performance_package = True
+                    logger.info(f"Detected performance package from price description: {price_description}")
+                    break
+
+        # Use expanded_session for the rest of the flow (get it if not already retrieved)
+        if is_performance_package and 'expanded_session' not in locals():
+            import stripe
+            expanded_session = stripe.checkout.Session.retrieve(session_id)
+        elif not is_performance_package:
+            logger.debug("Not a performance package - no detection triggers found")
+            return
+
+        # If performance package detected, create it
+        if is_performance_package and mode == 'payment':  # Only for one-time payments
+            logger.info(f"Creating performance package from checkout session: {session_id}")
+
+            # Get customer email from session
+            customer_details = expanded_session.get('customer_details', {})
+            customer_email = customer_details.get('email', 'Unknown')
+
+            # Get metadata for package configuration
+            metadata = expanded_session.get('metadata', {})
+
+            # Match client by email
+            person = await conn.fetchrow("""
+                SELECT person_id, email, full_name FROM people WHERE LOWER(email) = LOWER($1)
+            """, customer_email)
+
+            if person:
+                from ...database.queries.performance_packages import create_performance_package_from_payment
+
+                # Extract package details from metadata or use defaults
+                placements_guaranteed = int(metadata.get('placements_guaranteed', 5))
+                deadline_months = int(metadata.get('deadline_months', 6))
+
+                # Create performance package
+                package_details = await create_performance_package_from_payment(
+                    conn=conn,
+                    person_id=person['person_id'],
+                    amount_paid=amount_total,  # Already in cents
+                    currency=expanded_session.get('currency', 'usd'),
+                    placements_guaranteed=placements_guaranteed,
+                    deadline_months=deadline_months,
+                    stripe_payment_intent_id=expanded_session.get('payment_intent'),
+                    stripe_charge_id=None,  # Not available in session
+                    notes=f"Auto-created from checkout session {session_id}"
+                )
+
+                # Send success notification
+                from ...services.slack_notification_service import get_slack_service
+                slack_service = get_slack_service()
+                if slack_service:
+                    await slack_service.send_message(
+                        f"🎯 Performance Package Created!\n\n"
+                        f"**Client:** {customer_email}\n"
+                        f"**Amount:** ${amount_total/100:.2f}\n"
+                        f"**Guarantee:** {placements_guaranteed} recorded placements in {deadline_months} months\n"
+                        f"**Status:** Activated - Client upgraded to paid_premium\n"
+                        f"**Source:** Checkout Session (Price Description)"
+                    )
+
+                logger.info(f"Successfully created performance package for {customer_email} from checkout session")
+            else:
+                # No matching account - send alert
+                from ...services.slack_notification_service import get_slack_service
+                slack_service = get_slack_service()
+                if slack_service:
+                    await slack_service.send_alert(
+                        f"⚠️ Performance Package Payment - Client Not Found\n\n"
+                        f"**Session Details:**\n"
+                        f"• Email: {customer_email}\n"
+                        f"• Amount: ${amount_total/100:.2f}\n"
+                        f"• Session ID: {session_id}\n\n"
+                        f"**Action Required:**\n"
+                        f"1. Create account for {customer_email}, OR\n"
+                        f"2. Manually link payment to existing account"
+                    )
+                logger.warning(f"No account found for performance package payment: {customer_email}")
+
+    except Exception as e:
+        logger.error(f"Error processing checkout session for performance package: {e}")
+        import traceback
+        traceback.print_exc()
 
     # Optionally, you could track checkout session conversions here for analytics

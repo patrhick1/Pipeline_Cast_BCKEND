@@ -329,6 +329,29 @@ class TaskManager:
             logger.warning("No event loop running for workflow_health_check")
             return self._executor.submit(asyncio.run, _cleanup_wrapper())
     
+    def run_performance_package_monitor(self, task_id: str):
+        """Run performance package monitoring (deadlines, alerts, expiration)"""
+        async def _cleanup_wrapper():
+            try:
+                from podcast_outreach.services.performance_package_monitor import monitor_performance_packages
+                results = await monitor_performance_packages()
+                logger.info(
+                    f"Performance package monitoring completed: "
+                    f"{results['active_packages']} active, {results['at_risk_count']} at-risk, "
+                    f"{results['urgent_count']} urgent, {results['expired_count']} expired"
+                )
+                return results
+            finally:
+                self.cleanup_task(task_id)
+
+        try:
+            loop = asyncio.get_event_loop()
+            task = loop.create_task(_cleanup_wrapper())
+            return task
+        except RuntimeError:
+            logger.warning("No event loop running for performance_package_monitor")
+            return self._executor.submit(asyncio.run, _cleanup_wrapper())
+
     def run_ai_description_completion(self, task_id: str):
         """Run AI description completion for discoveries missing AI descriptions"""
         async def ai_description_completion_logic():

@@ -61,7 +61,8 @@ class TaskScheduler:
             'match_notifications_afternoon': asyncio.Semaphore(1), # Only 1 concurrent
             'check_expired_subscriptions': asyncio.Semaphore(1),  # Only 1 concurrent
             'scheduled_draft_sender': asyncio.Semaphore(1),     # Only 1 concurrent
-            'weekly_analytics_report': asyncio.Semaphore(1)     # Only 1 concurrent
+            'weekly_analytics_report': asyncio.Semaphore(1),    # Only 1 concurrent
+            'performance_package_monitor': asyncio.Semaphore(1) # Only 1 concurrent
         }
         
         logger.info("TaskScheduler initialized with concurrency controls")
@@ -217,6 +218,14 @@ class TaskScheduler:
             schedule_type=ScheduleType.WEEKLY,
             day_of_week=0,        # Monday
             time_of_day="14:00"   # 14:00 UTC = 9:00 AM CT (during DST) / 8:00 AM CT (standard)
+        ))
+
+        # Performance package monitoring - daily at 09:00 UTC
+        self.register_task(ScheduledTask(
+            name="performance_package_monitor",
+            task_function=self._run_performance_package_monitor,
+            schedule_type=ScheduleType.DAILY,
+            time_of_day="09:00"  # 9 AM UTC daily
         ))
 
         logger.info(f"Registered {len(self.scheduled_tasks)} default background tasks")
@@ -493,6 +502,12 @@ class TaskScheduler:
             logger.info("Weekly analytics report completed successfully.")
         except Exception as e:
             logger.error(f"Error running weekly analytics report: {e}", exc_info=True)
+
+    async def _run_performance_package_monitor(self):
+        """Monitor performance packages for deadlines, alerts, and auto-expiration."""
+        task_id = f"scheduled_perf_pkg_monitor_{int(datetime.now().timestamp())}"
+        self.task_manager.start_task(task_id, "scheduled_performance_package_monitor")
+        self.task_manager.run_performance_package_monitor(task_id)
 
     def get_task_status(self) -> Dict[str, Any]:
         """Get status of all scheduled tasks"""

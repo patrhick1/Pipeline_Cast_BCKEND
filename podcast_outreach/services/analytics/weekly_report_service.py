@@ -15,6 +15,10 @@ from podcast_outreach.database.connection import get_db_pool
 from podcast_outreach.database.queries import pitches as pitch_queries
 from podcast_outreach.database.queries import placements as placement_queries
 from podcast_outreach.database.queries import campaigns as campaign_queries
+from podcast_outreach.services.analytics.google_sheets_dashboard import (
+    fetch_dashboard_data,
+    format_dashboard_for_slack
+)
 from slack_sdk.webhook import WebhookClient
 from slack_sdk.errors import SlackApiError
 
@@ -183,7 +187,7 @@ async def fetch_campaign_breakdown(conn, start_date: datetime, end_date: datetim
 
 
 async def fetch_weekly_analytics(start_date: datetime, end_date: datetime) -> Dict[str, Any]:
-    """Fetch all analytics data for the previous week (aggregate + per-campaign)."""
+    """Fetch all analytics data for the previous week (aggregate + per-campaign + dashboard)."""
     logger.info(f"Fetching analytics from {start_date} to {end_date}")
 
     # Calculate days parameter for existing query functions
@@ -230,6 +234,17 @@ async def fetch_weekly_analytics(start_date: datetime, end_date: datetime) -> Di
         # Fetch per-campaign breakdown
         campaign_breakdown = await fetch_campaign_breakdown(conn, start_date, end_date)
 
+    # Fetch dashboard data from Google Sheets (non-blocking)
+    dashboard_data = None
+    try:
+        dashboard_data = await fetch_dashboard_data(start_date, end_date)
+        if dashboard_data:
+            logger.info("Dashboard data fetched successfully from Google Sheets")
+        else:
+            logger.warning("Dashboard data not available from Google Sheets")
+    except Exception as e:
+        logger.error(f"Failed to fetch dashboard data (non-critical): {e}")
+
     # Calculate success rates
     booking_rate = round((confirmed_bookings / unique_outreach * 100), 2) if unique_outreach > 0 else 0
     publish_rate = round((live_episodes / unique_outreach * 100), 2) if unique_outreach > 0 else 0
@@ -247,7 +262,8 @@ async def fetch_weekly_analytics(start_date: datetime, end_date: datetime) -> Di
             'booking_rate': booking_rate,
             'publish_rate': publish_rate
         },
-        'campaigns': campaign_breakdown
+        'campaigns': campaign_breakdown,
+        'dashboard': dashboard_data
     }
 
     logger.info(f"Analytics fetched: {unique_outreach} outreach, {len(campaign_breakdown)} active campaigns")
@@ -256,10 +272,11 @@ async def fetch_weekly_analytics(start_date: datetime, end_date: datetime) -> Di
 
 
 def format_slack_message(data: Dict[str, Any], week_range: Tuple[datetime, datetime]) -> Dict[str, Any]:
-    """Format analytics data into Slack blocks with campaign breakdown."""
+    """Format analytics data into Slack blocks with campaign breakdown and dashboard."""
     start_date, end_date = week_range
     agg = data['aggregate']
     campaigns = data['campaigns']
+    dashboard = data.get('dashboard')
 
     # Format date range
     date_range_str = f"{start_date.strftime('%A, %b %d')} - {end_date.strftime('%A, %b %d, %Y')}"
@@ -349,6 +366,11 @@ def format_slack_message(data: Dict[str, Any], week_range: Tuple[datetime, datet
                 "text": "*🎯 CAMPAIGN BREAKDOWN*\n_No campaigns had activity this week_"
             }
         })
+
+    # Add PGL Weekly Dashboard section (after campaign breakdown)
+    if dashboard:
+        dashboard_blocks = format_dashboard_for_slack(dashboard)
+        blocks.extend(dashboard_blocks)
 
     # Add footer
     generated_at = datetime.now(CT).strftime('%A, %b %d, %Y at %I:%M %p CT')

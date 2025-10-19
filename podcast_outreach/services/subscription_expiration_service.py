@@ -112,19 +112,20 @@ class SubscriptionExpirationService:
                 sh.stripe_subscription_id
             FROM client_profiles cp
             JOIN people p ON cp.person_id = p.person_id
-            LEFT JOIN subscription_history sh ON 
+            LEFT JOIN subscription_history sh ON
                 sh.stripe_subscription_id = cp.subscription_provider_id
                 AND sh.id = (
-                    SELECT id FROM subscription_history 
-                    WHERE stripe_subscription_id = cp.subscription_provider_id 
+                    SELECT id FROM subscription_history
+                    WHERE stripe_subscription_id = cp.subscription_provider_id
                     ORDER BY updated_at DESC LIMIT 1
                 )
-            WHERE 
+            WHERE
                 cp.plan_type != 'free'
+                AND cp.payment_model = 'subscription'  -- CRITICAL: Only subscription clients, NOT performance packages
                 AND (
                     -- Subscription has ended based on subscription_ends_at
                     (cp.subscription_ends_at IS NOT NULL AND cp.subscription_ends_at < NOW())
-                    OR 
+                    OR
                     -- Subscription set to cancel at period end and period has passed
                     (sh.cancel_at_period_end = TRUE AND sh.current_period_end < NOW())
                     OR

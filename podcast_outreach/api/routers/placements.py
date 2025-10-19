@@ -430,6 +430,26 @@ async def update_placement_api(placement_id: int, placement_update_data: Placeme
                 person_id=user.get("person_id")
             )
 
+            # PERFORMANCE PACKAGE HOOK: Check if placement reached 'recorded' status
+            if update_data["current_status"] == 'recorded':
+                try:
+                    from podcast_outreach.database.queries.performance_packages import (
+                        check_and_increment_package_placement
+                    )
+                    from podcast_outreach.database.connection import get_db_pool
+
+                    pool = await get_db_pool()
+                    async with pool.acquire() as conn:
+                        await check_and_increment_package_placement(
+                            conn=conn,
+                            placement_id=placement_id,
+                            new_status=update_data["current_status"],
+                            old_status=current_placement.get("current_status")
+                        )
+                except Exception as e:
+                    # Log but don't block placement update
+                    logger.error(f"Error in performance package hook for placement {placement_id}: {e}")
+
         if not updated_db_placement:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Placement with ID {placement_id} not found or update failed.")
 

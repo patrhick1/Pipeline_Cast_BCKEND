@@ -145,34 +145,47 @@ def create_client_profiles_table(conn):
         client_profile_id         SERIAL PRIMARY KEY,
         person_id                 INTEGER NOT NULL UNIQUE REFERENCES people(person_id) ON DELETE CASCADE,
         plan_type                 VARCHAR(50) DEFAULT 'free' NOT NULL, -- 'free' or 'paid_basic' or 'paid_premium'
-        
+
         -- UNIFIED MATCH TRACKING (for both free and paid users)
         weekly_match_allowance    INTEGER NOT NULL, -- 50 for free, 200 for paid
         current_weekly_matches    INTEGER DEFAULT 0,  -- Current week's quality match count (vetting_score >= 50)
         last_weekly_match_reset   TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- When match count was last reset
         last_auto_discovery_reset TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- Kept for backward compatibility
-        
+
         -- MATCH NOTIFICATION PREFERENCES
         match_notification_enabled BOOLEAN DEFAULT TRUE, -- Whether to send match notifications
         match_notification_threshold INTEGER DEFAULT 30, -- Number of matches to trigger notification
         last_match_notification_sent TIMESTAMPTZ, -- When last notification was sent
-        
+
         -- SUBSCRIPTION TRACKING
         subscription_provider_id  VARCHAR(255), -- e.g., Stripe subscription ID
         subscription_status       VARCHAR(50),  -- e.g., 'active', 'canceled', 'past_due'
         subscription_ends_at      TIMESTAMPTZ,
-        
+
+        -- PERFORMANCE PACKAGE SUPPORT
+        payment_model             VARCHAR(50) DEFAULT 'subscription' CHECK (payment_model IN ('subscription', 'performance_package')),
+        performance_package_active BOOLEAN DEFAULT FALSE,
+        package_details           JSONB DEFAULT NULL,
+
         created_at                TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
         updated_at                TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_client_profiles_person_id ON client_profiles (person_id);
     CREATE INDEX IF NOT EXISTS idx_client_profiles_plan_type ON client_profiles (plan_type);
-    
+    CREATE INDEX IF NOT EXISTS idx_client_profiles_payment_model ON client_profiles (payment_model);
+    CREATE INDEX IF NOT EXISTS idx_client_profiles_performance_active ON client_profiles (performance_package_active) WHERE performance_package_active = TRUE;
+
     -- Add comments for clarity
-    COMMENT ON COLUMN client_profiles.current_weekly_matches IS 
+    COMMENT ON COLUMN client_profiles.current_weekly_matches IS
         'Unified tracking for quality matches (vetting_score >= 50). Limit: 50/week for free, 200/week for paid_basic, and 500/week for paid_premium.';
-    COMMENT ON COLUMN client_profiles.weekly_match_allowance IS 
+    COMMENT ON COLUMN client_profiles.weekly_match_allowance IS
         'Weekly limit for quality matches. Set to 50 for free, 200 for paid_basic, and 500 for paid_premium.';
+    COMMENT ON COLUMN client_profiles.payment_model IS
+        'How this client pays: subscription (recurring via Stripe) OR performance_package (one-time for guaranteed placements). MUTUALLY EXCLUSIVE - cannot be both.';
+    COMMENT ON COLUMN client_profiles.performance_package_active IS
+        'Whether client currently has an active performance-based package';
+    COMMENT ON COLUMN client_profiles.package_details IS
+        'JSON structure storing performance package details: {"amount_paid": 100000, "currency": "usd", "placements_guaranteed": 5, "placements_delivered": 0, "counted_placement_ids": [], "start_date": "2025-01-15T00:00:00Z", "deadline": "2025-07-15T00:00:00Z", "refund_policy": "Full refund if guarantee not met", "stripe_payment_intent_id": "pi_xxxxx", "stripe_charge_id": "ch_xxxxx", "status": "active", "created_by_admin": 123, "notes": "Special requirements", "refund_eligibility": "none", "refund_amount_cents": 0, "history": []}';
     """
     execute_sql(conn, sql_statement)
     print("Table CLIENT_PROFILES created/ensured.")
