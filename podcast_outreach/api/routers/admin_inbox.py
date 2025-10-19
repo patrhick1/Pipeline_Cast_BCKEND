@@ -318,7 +318,9 @@ async def get_admin_thread_details(
                     em.starred,
                     em.folder,
                     em.grant_id,
-                    em.scheduled_send_at
+                    em.scheduled_send_at,
+                    em.created_at,
+                    em.last_edited_at
                 FROM email_messages em
                 WHERE em.thread_id = $1
                 ORDER BY em.message_date ASC NULLS LAST, em.created_at ASC
@@ -360,7 +362,9 @@ async def get_admin_thread_details(
                 "unread": msg["unread"],
                 "starred": msg["starred"],
                 "folder": msg["folder"],
-                "scheduled_send_at": msg["scheduled_send_at"]
+                "scheduled_send_at": msg["scheduled_send_at"],
+                "created_at": msg["created_at"],
+                "last_edited_at": msg["last_edited_at"]
             })
 
         return {

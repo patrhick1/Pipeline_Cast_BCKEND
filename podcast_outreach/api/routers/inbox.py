@@ -213,7 +213,9 @@ async def get_thread_details(thread_id: str):
                 em.starred,
                 false as has_attachments,
                 em.is_reply,
-                em.scheduled_send_at
+                em.scheduled_send_at,
+                em.created_at,
+                em.last_edited_at
             FROM email_messages em
             WHERE em.thread_id = $1
             ORDER BY em.message_date ASC NULLS LAST, em.created_at ASC
