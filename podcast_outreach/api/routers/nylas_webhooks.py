@@ -843,12 +843,63 @@ async def _generate_draft_background(
         elapsed_time = (datetime.now(timezone.utc) - start_time).total_seconds()
 
         if draft_result.get("status") == "success":
+            classification = draft_result.get('classification')
+
             logger.info(
                 f"[DRAFT-BG] ✅ AI draft generated successfully in {elapsed_time:.2f}s. "
                 f"Thread: {thread_id}, Message: {nylas_message_id}, "
-                f"Classification: {draft_result.get('classification')}, "
+                f"Classification: {classification}, "
                 f"Draft ID: {draft_result.get('draft_id')}"
             )
+
+            # Update email_threads with AI classification
+            if classification:
+                try:
+                    async with get_db_async() as db:
+                        await db.execute("""
+                            UPDATE email_threads
+                            SET classification = $1,
+                                updated_at = NOW()
+                            WHERE nylas_thread_id = $2
+                        """, classification, thread_id)
+
+                        logger.info(f"[DRAFT-BG] Updated thread {thread_id} with classification: {classification}")
+
+                        # If classified as Pay-to-Play, flag the media as paid-to-play
+                        if classification == "Pay-to-Play":
+                            media_update_result = await db.execute("""
+                                UPDATE media
+                                SET is_paid_to_play = TRUE,
+                                    updated_at = NOW()
+                                WHERE media_id = (
+                                    SELECT media_id
+                                    FROM email_threads
+                                    WHERE nylas_thread_id = $1
+                                    AND media_id IS NOT NULL
+                                )
+                            """, thread_id)
+
+                            # Get the media_id for logging
+                            media_info = await db.fetch_one("""
+                                SELECT media_id, m.name as media_name
+                                FROM email_threads et
+                                LEFT JOIN media m ON et.media_id = m.media_id
+                                WHERE et.nylas_thread_id = $1
+                            """, thread_id)
+
+                            if media_info and media_info['media_id']:
+                                logger.info(
+                                    f"[DRAFT-BG] 💰 Automatically marked media {media_info['media_id']} "
+                                    f"('{media_info['media_name']}') as paid-to-play based on AI classification"
+                                )
+                            else:
+                                logger.warning(
+                                    f"[DRAFT-BG] Pay-to-Play classification detected but no media_id found for thread {thread_id}"
+                                )
+
+                except Exception as class_error:
+                    logger.error(f"[DRAFT-BG] Failed to update classification for thread {thread_id}: {class_error}")
+                    # Don't fail draft generation if classification update fails
         elif draft_result.get("status") == "skipped":
             logger.info(
                 f"[DRAFT-BG] ⏭️  Draft generation skipped for thread {thread_id}: "

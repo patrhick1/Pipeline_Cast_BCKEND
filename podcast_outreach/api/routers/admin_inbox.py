@@ -100,6 +100,7 @@ async def get_admin_inbox_threads(
     account_id: int = Query(..., description="The ID of the admin sending account."),
     folder: Optional[str] = Query("inbox", description="Email folder to fetch from"),
     unread_only: bool = Query(False, description="Filter to unread messages only"),
+    classification: Optional[str] = Query(None, description="Filter by AI classification (Accepted, Conditional, Rejection types, etc.)"),
     page: int = Query(1, ge=1, description="Page number"),
     size: int = Query(20, ge=1, le=100, description="Page size"),
     current_user: dict = Depends(get_staff_user)  # Allow both admin and staff
@@ -162,6 +163,11 @@ async def get_admin_inbox_threads(
                 """)
                 params.append(folder)
 
+            # Add classification filter (AI-based content classification)
+            if classification:
+                base_conditions.append(f"et.classification = ${len(params) + 1}")
+                params.append(classification)
+
             # Query to get threads with their latest message info
             thread_query = f"""
                 WITH thread_details AS (
@@ -187,7 +193,9 @@ async def get_admin_inbox_threads(
                         (SELECT folder FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled', 'failed') ORDER BY message_date DESC LIMIT 1) as folder,
                         (SELECT direction FROM email_messages WHERE thread_id = et.thread_id AND message_status NOT IN ('draft', 'scheduled', 'failed') ORDER BY message_date DESC LIMIT 1) as direction,
                         -- Check if there are any unread messages in the thread
-                        EXISTS (SELECT 1 FROM email_messages WHERE thread_id = et.thread_id AND unread = true) as has_unread
+                        EXISTS (SELECT 1 FROM email_messages WHERE thread_id = et.thread_id AND unread = true) as has_unread,
+                        -- AI-generated classification (null if not yet classified)
+                        et.classification
                     FROM email_threads et
                     {folder_join}
                     WHERE {" AND ".join(base_conditions)}
@@ -224,7 +232,8 @@ async def get_admin_inbox_threads(
                 "message_count": thread["message_count"],
                 "campaign_id": str(thread["campaign_id"]) if thread["campaign_id"] else None,
                 "media_id": thread["media_id"],
-                "media_name": thread["media_name"]
+                "media_name": thread["media_name"],
+                "classification": thread["classification"]
             })
 
         return {
@@ -895,6 +904,93 @@ async def update_admin_thread_folder(
         raise
     except Exception as e:
         logger.error(f"Error updating folder for admin thread {thread_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.patch("/threads/{thread_id}/classification", summary="Update Thread Classification")
+async def update_thread_classification(
+    thread_id: str,
+    classification: str = Body(..., embed=True, description="New classification value"),
+    current_user: dict = Depends(get_staff_user)
+):
+    """
+    Manually update the AI classification for a thread.
+
+    This allows admins to override the AI-generated classification when needed.
+
+    Args:
+        thread_id: The Nylas thread ID
+        classification: New classification (Accepted, Conditional, No Guests, etc.)
+        current_user: Current authenticated admin/staff user
+
+    Returns:
+        Success status with thread_id and updated classification
+
+    Example:
+        PATCH /api/admin/inbox/threads/abc123/classification
+        Body: {"classification": "Accepted"}
+    """
+    try:
+        async with get_db_async() as db:
+            # Update classification in email_threads table
+            result = await db.execute("""
+                UPDATE email_threads
+                SET classification = $1,
+                    updated_at = NOW()
+                WHERE nylas_thread_id = $2
+            """, classification, thread_id)
+
+            if result == "UPDATE 0":
+                raise HTTPException(status_code=404, detail="Thread not found")
+
+            logger.info(
+                f"Admin {current_user.get('email')} manually updated classification "
+                f"for thread {thread_id} to '{classification}'"
+            )
+
+            # If manually classified as Pay-to-Play, flag the media as paid-to-play
+            if classification == "Pay-to-Play":
+                media_update_result = await db.execute("""
+                    UPDATE media
+                    SET is_paid_to_play = TRUE,
+                        updated_at = NOW()
+                    WHERE media_id = (
+                        SELECT media_id
+                        FROM email_threads
+                        WHERE nylas_thread_id = $1
+                        AND media_id IS NOT NULL
+                    )
+                """, thread_id)
+
+                # Get the media_id for logging
+                media_info = await db.fetch_one("""
+                    SELECT media_id, m.name as media_name
+                    FROM email_threads et
+                    LEFT JOIN media m ON et.media_id = m.media_id
+                    WHERE et.nylas_thread_id = $1
+                """, thread_id)
+
+                if media_info and media_info['media_id']:
+                    logger.info(
+                        f"Admin {current_user.get('email')} manually marked media {media_info['media_id']} "
+                        f"('{media_info['media_name']}') as paid-to-play"
+                    )
+                else:
+                    logger.warning(
+                        f"Pay-to-Play classification set by admin but no media_id found for thread {thread_id}"
+                    )
+
+            return {
+                "status": "success",
+                "thread_id": thread_id,
+                "classification": classification,
+                "updated_by": current_user.get('email')
+            }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating classification for thread {thread_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 

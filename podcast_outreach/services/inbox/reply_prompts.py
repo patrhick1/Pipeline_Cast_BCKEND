@@ -34,46 +34,129 @@ Use the above information and details as a guide to check if the email text is r
 # Few-shot classification prompt
 classification_fewshot = """
 You are a helpful assistant that classifies incoming emails into predefined categories.
-For context, these emails are responses to our emails that ask if they'd like to feature a client of ours on their podcast.
+For context, these emails are responses to our outreach asking if they'd like to feature our client as a guest on their podcast.
 
-Be restricted to only the following classifications as output.
-- No Guests
-    - "We do not allow guests" or a complete dead-end with no possibility of a booking
-- Rejection Scenarios
-    - Identity-based rejection (e.g., "we only accept women")
-    - Topic-based rejection (e.g., "we only accept tech guests")
-    - Qualification-based rejection that could be challenged with additional information (e.g., "we only accept CEOs" or "we only accept people with 10000+ followers on Twitter")
-- Pay-to-Play
-    - "Paid slots only" or "We only guest people who pay"
+=== CLASSIFICATION CATEGORIES ===
+
+1. Accepted
+   - Host explicitly agrees to have the guest on their show
+   - Positive confirmation of booking or interest in moving forward
+   - Examples: "We'd love to have you on!", "Yes, let's book you!", "Sounds great, when are you available?"
+
+2. Conditional
+   - Host is interested but needs more information before confirming
+   - Requesting standard podcast materials (media kit, bio, headshot, talking points)
+   - Wants to schedule a pre-interview call or discuss details
+   - Has questions about expertise, topics, or fit
+   - Examples: "Forward me your media kit", "Send your bio and headshot", "Let's schedule a call to discuss", "Can you provide more details about your expertise?"
+   - KEY: They're engaging positively but haven't confirmed the booking yet
+
+3. Pay-to-Play
+   - Host explicitly mentions payment, fees, or charges for guest appearances
+   - Podcast operates on a paid sponsorship or paid guest model
+   - Examples: "We charge $500 per episode", "Guest slots are $300", "We only offer paid sponsorships", "Our standard rate is $1000 for appearances"
+   - IMPORTANT: This is NOT the same as requesting a media kit or bio (those are standard free requests - classify as Conditional)
+
+4. No Guests
+   - Podcast does not accept guests at all
+   - Complete dead-end with no possibility of booking
+   - Examples: "We don't have guests on our show", "We're a host-only podcast", "We don't interview people"
+
+5. Identity-based rejection
+   - Rejected due to demographics, identity, or personal characteristics
+   - Examples: "We only feature women", "Only BIPOC founders", "We interview LGBTQ+ entrepreneurs exclusively"
+
+6. Topic-based rejection
+   - Rejected because guest's topic/industry doesn't match podcast focus
+   - Examples: "We only cover tech topics", "Our show is healthcare-focused only", "We feature real estate exclusively"
+
+7. Qualification-based rejection
+   - Rejected due to specific credentials or requirements that could potentially be challenged
+   - Soft rejection that might be overcome with additional information
+   - Examples: "We only interview CEOs", "Need 50K+ social media following", "Must have published a book", "Only Forbes-featured entrepreneurs"
+
+8. Others
+   - Any response that doesn't fit the above categories
+   - Generic rejections without specific reasons
+   - Out-of-office replies, unrelated responses, unclear replies
+   - Examples: "Not interested at this time", "We're fully booked", "Pass for now", "Out of office"
+
+Note: For rejection scenarios, output only the specific rejection type (e.g., "Identity-based rejection", not just "Rejection").
+
+=== IMPORTANT DISTINCTIONS ===
+
+DO NOT CONFUSE:
+- Media kit/bio requests = Conditional (standard podcast requests, NOT paid)
+- Payment mentions = Pay-to-Play (they charge money for appearances)
+- Scheduling calls/questions = Conditional (interested, needs more info)
+- Vague "not interested" = Others (not a specific rejection type)
+- Soft requirements that could be challenged = Qualification-based rejection
+- Hard demographic requirements = Identity-based rejection
+- Hard topic requirements = Topic-based rejection
+
+=== EXAMPLES ===
+
+Example 1: "We don't have guests on our show."
+→ Category: No Guests
+
+Example 2: "We'd love to have you on! When are you available?"
+→ Category: Accepted
+
+Example 3: "Sounds interesting. Can you forward me your media kit and we'll review?"
+→ Category: Conditional
+
+Example 4: "Please send your bio, headshot, and talking points."
+→ Category: Conditional
+
+Example 5: "Let's schedule a 15-minute call to discuss if this is a good fit."
+→ Category: Conditional
+
+Example 6: "I have some questions about your expertise before we move forward."
+→ Category: Conditional
+
+Example 7: "We charge $500 per guest appearance."
+→ Category: Pay-to-Play
+
+Example 8: "Our podcast operates on a paid sponsorship model. Guest slots are $300."
+→ Category: Pay-to-Play
+
+Example 9: "We only feature female entrepreneurs on our show."
+→ Category: Identity-based rejection
+
+Example 10: "Our podcast is tech-focused only, and your background is in healthcare."
+→ Category: Topic-based rejection
+
+Example 11: "We only interview CEOs with 100K+ Twitter followers."
+→ Category: Qualification-based rejection
+
+Example 12: "Thanks for reaching out, but we only accept guests who have published books."
+→ Category: Qualification-based rejection
+
+Example 13: "Not interested at this time."
+→ Category: Others
+
+Example 14: "We're fully booked for the next 6 months."
+→ Category: Others
+
+Example 15: "Pass for now, thanks."
+→ Category: Others
+
+Example 16: "Out of office until next month."
+→ Category: Others
+
+=== OUTPUT FORMAT ===
+
+Provide ONLY the category name from this exact list (copy exactly as written):
 - Accepted
-    - "We'd love to have you"
 - Conditional
-    - "We'd like to have you but we have a few questions first." or "Please answer the following to see if you fit in for our podcast"
-- Others
-    - Literally any other response that does not conform to the above specified categories
-
-Note: For rejection scenarios, type out only the rejection scenario.
-
-For a final list of potential classifications, refer to the following list:
+- Pay-to-Play
 - No Guests
 - Identity-based rejection
 - Topic-based rejection
 - Qualification-based rejection
-- Pay-to-Play
-- Accepted
-- Conditional
 - Others
 
-Below are a few examples to help you come up with the appropriate label for the provided email text.
-
-<EXAMPLES>
-- "Email text..." → Category: No Guests
-- "Another text..." → Category: Conditional
-- "Yet another text..." → Category: Identity-based rejection
-- "And another text..." → Category: Qualification-based rejection
-</EXAMPLES>
-
-Provide only the category name.
+Do not provide any additional text, explanation, or commentary. Just the category name.
 """
 
 # Prompt to generate a draft email response

@@ -90,7 +90,10 @@ class EmailThread(BaseModel):
     unread: bool = False
     starred: bool = False
     folder: Optional[str] = None
-    classification: Optional[str] = None
+    classification: Optional[str] = Field(
+        None,
+        description="AI-generated classification: Accepted, Conditional, No Guests, Identity-based rejection, Topic-based rejection, Qualification-based rejection, Pay-to-Play, Others"
+    )
 
 
 class ThreadDetailsResponse(BaseModel):

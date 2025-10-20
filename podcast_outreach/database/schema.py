@@ -1371,15 +1371,22 @@ def create_email_threads_table(conn):
         last_reply_at TIMESTAMPTZ,
         client_last_sent_at TIMESTAMPTZ,
         host_last_sent_at TIMESTAMPTZ,
-        
+
+        -- AI Classification
+        classification VARCHAR(100), -- AI-generated classification from booking assistant
+
         created_at TIMESTAMPTZ DEFAULT NOW(),
         updated_at TIMESTAMPTZ DEFAULT NOW()
     );
-    
+
     CREATE INDEX IF NOT EXISTS idx_email_threads_nylas_thread_id ON email_threads(nylas_thread_id);
     CREATE INDEX IF NOT EXISTS idx_email_threads_pitch_id ON email_threads(pitch_id);
     CREATE INDEX IF NOT EXISTS idx_email_threads_placement_id ON email_threads(placement_id);
     CREATE INDEX IF NOT EXISTS idx_email_threads_campaign_id ON email_threads(campaign_id);
+    CREATE INDEX IF NOT EXISTS idx_email_threads_classification ON email_threads(classification) WHERE classification IS NOT NULL;
+
+    COMMENT ON COLUMN email_threads.classification IS
+        'AI-generated classification from booking assistant based on conversation content. Values: Accepted, Conditional, No Guests, Identity-based rejection, Topic-based rejection, Qualification-based rejection, Pay-to-Play, Others';
     """
     execute_sql(conn, sql_statement)
     print("Table EMAIL_THREADS created/ensured.")

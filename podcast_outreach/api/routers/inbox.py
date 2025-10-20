@@ -390,6 +390,7 @@ async def get_inbox_threads(
     starred_only: bool = Query(False),
     search_query: Optional[str] = Query(None),
     pitch_id: Optional[int] = Query(None, description="Filter threads by pitch ID"),
+    classification: Optional[str] = Query(None, description="Filter by AI classification (Accepted, Conditional, Rejection types, etc.)"),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
     current_user: dict = Depends(get_current_user)
@@ -477,11 +478,8 @@ async def get_inbox_threads(
                 -- has_attachments field doesn't exist in email_threads, set false as default
                 false as has_attachments,
                 (SELECT COUNT(*) FROM email_messages WHERE thread_id = et.thread_id) as message_count,
-                CASE
-                    WHEN pl.placement_id IS NOT NULL THEN 'booking_confirmation'
-                    WHEN et.last_reply_at IS NOT NULL THEN 'pitch_response'
-                    ELSE 'pitch'
-                END as classification,
+                -- AI-generated classification from booking assistant (null if not yet classified)
+                et.classification as classification,
                 p.pitch_id,
                 et.campaign_id,
                 pl.placement_id,
@@ -529,7 +527,12 @@ async def get_inbox_threads(
         if pitch_id:
             query += f" AND et.pitch_id = ${len(params) + 1}"
             params.append(pitch_id)
-            
+
+        # Apply classification filter (AI-based content classification)
+        if classification:
+            query += f" AND et.classification = ${len(params) + 1}"
+            params.append(classification)
+
         if search_query:
             query += f" AND (et.subject ILIKE ${len(params) + 1})"
             params.append(f"%{search_query}%")
@@ -567,7 +570,11 @@ async def get_inbox_threads(
         if pitch_id:
             count_query += f" AND et.pitch_id = ${len(count_params) + 1}"
             count_params.append(pitch_id)
-        
+
+        if classification:
+            count_query += f" AND et.classification = ${len(count_params) + 1}"
+            count_params.append(classification)
+
         if search_query:
             count_query += f" AND et.subject ILIKE ${len(count_params) + 1}"
             count_params.append(f"%{search_query}%")
@@ -747,37 +754,111 @@ async def mark_thread_read(thread_id: str):
 @router.post("/threads/{thread_id}/star")
 async def toggle_thread_star(thread_id: str, starred: Optional[bool] = None):
     """Toggle or set star status for a thread."""
-    
+
     async with get_db_async() as db:
         # First get the internal thread_id from nylas_thread_id
         thread = await db.fetch_one("""
-            SELECT thread_id FROM email_threads 
+            SELECT thread_id FROM email_threads
             WHERE nylas_thread_id = $1
         """, thread_id)
-        
+
         if thread:
             # Get current star status if toggling
             if starred is None:
                 current = await db.fetch_one("""
-                    SELECT starred FROM email_messages 
-                    WHERE thread_id = $1 
+                    SELECT starred FROM email_messages
+                    WHERE thread_id = $1
                     ORDER BY message_date DESC LIMIT 1
                 """, thread["thread_id"])
-                
+
                 new_starred = not (current["starred"] if current else False)
             else:
                 new_starred = starred
-            
+
             # Update all messages in thread
             await db.execute("""
-                UPDATE email_messages 
+                UPDATE email_messages
                 SET starred = $1
                 WHERE thread_id = $2
             """, new_starred, thread["thread_id"])
-            
+
             return {"status": "success", "thread_id": thread_id, "starred": new_starred}
-        
+
     return {"status": "error", "message": "Thread not found"}
+
+
+class UpdateClassificationRequest(BaseModel):
+    classification: str
+
+
+@router.patch("/threads/{thread_id}/classification", summary="Update Thread Classification")
+async def update_thread_classification(
+    thread_id: str,
+    request: UpdateClassificationRequest,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Update the AI classification for a thread.
+
+    This allows clients to manually categorize their email threads.
+
+    Args:
+        thread_id: The Nylas thread ID
+        request: Contains the new classification value
+        current_user: Current authenticated user
+
+    Returns:
+        Success status with thread_id and updated classification
+
+    Example:
+        PATCH /api/inbox/threads/abc123/classification
+        Body: {"classification": "Archive later"}
+    """
+    try:
+        person_id = current_user.get("person_id")
+        if not person_id:
+            raise HTTPException(status_code=400, detail="User not properly authenticated")
+
+        async with get_db_async() as db:
+            # First verify the user owns this thread
+            thread = await db.fetch_one("""
+                SELECT et.thread_id, et.campaign_id, c.person_id
+                FROM email_threads et
+                LEFT JOIN campaigns c ON et.campaign_id = c.campaign_id
+                WHERE et.nylas_thread_id = $1
+            """, thread_id)
+
+            if not thread:
+                raise HTTPException(status_code=404, detail="Thread not found")
+
+            # Verify user owns this thread
+            if thread["person_id"] != person_id:
+                raise HTTPException(status_code=403, detail="Not authorized to modify this thread")
+
+            # Update classification in email_threads table
+            await db.execute("""
+                UPDATE email_threads
+                SET classification = $1,
+                    updated_at = NOW()
+                WHERE nylas_thread_id = $2
+            """, request.classification, thread_id)
+
+            logger.info(
+                f"User {current_user.get('email')} updated classification "
+                f"for thread {thread_id} to '{request.classification}'"
+            )
+
+            return {
+                "status": "success",
+                "thread_id": thread_id,
+                "classification": request.classification
+            }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating classification for thread {thread_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.get("/threads/{thread_id}/smart-replies")
