@@ -1,9 +1,10 @@
 # podcast_outreach/api/schemas/person_schemas.py
 
 import uuid
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional, Dict
 from datetime import datetime
+from podcast_outreach.utils.url_utils import validate_and_normalize_profile_url
 
 class PersonBase(BaseModel):
     company_id: Optional[int] = None # Foreign key to COMPANIES table
@@ -62,6 +63,46 @@ class UserProfileUpdate(BaseModel): # Specific schema for user updating their ow
     timezone: Optional[str] = None # Assuming 'timezone' is a field in your 'people' table
     profile_image_url: Optional[str] = None # Profile image URL from S3
     notification_settings: Optional[Dict[str, bool]] = None
+
+    @field_validator('website', mode='before')
+    @classmethod
+    def normalize_website_url(cls, v):
+        """Normalize website URL - add https:// if missing"""
+        if v:
+            return validate_and_normalize_profile_url(v)
+        return v
+
+    @field_validator('linkedin_profile_url', mode='before')
+    @classmethod
+    def normalize_linkedin_url(cls, v):
+        """Normalize LinkedIn URL and validate platform"""
+        if v:
+            return validate_and_normalize_profile_url(v, expected_platform='linkedin')
+        return v
+
+    @field_validator('twitter_profile_url', mode='before')
+    @classmethod
+    def normalize_twitter_url(cls, v):
+        """Normalize Twitter/X URL and validate platform"""
+        if v:
+            return validate_and_normalize_profile_url(v, expected_platform='twitter')
+        return v
+
+    @field_validator('instagram_profile_url', mode='before')
+    @classmethod
+    def normalize_instagram_url(cls, v):
+        """Normalize Instagram URL and validate platform"""
+        if v:
+            return validate_and_normalize_profile_url(v, expected_platform='instagram')
+        return v
+
+    @field_validator('tiktok_profile_url', mode='before')
+    @classmethod
+    def normalize_tiktok_url(cls, v):
+        """Normalize TikTok URL and validate platform"""
+        if v:
+            return validate_and_normalize_profile_url(v, expected_platform='tiktok')
+        return v
 
 class PersonSetPassword(BaseModel):
     password: str = Field(min_length=8, description="New password for the person (min 8 characters)")
