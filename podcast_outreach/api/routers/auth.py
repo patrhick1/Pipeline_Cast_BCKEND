@@ -25,6 +25,7 @@ from ...database.queries import email_verification_queries
 from ...database.queries import onboarding_queries
 from ...config import FRONTEND_ORIGIN, FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
 from ...utils.pii_masking import mask_email, mask_user_id
+from ...utils.notification_defaults import get_default_notification_settings
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -145,6 +146,7 @@ async def register_user(registration_data: UserRegistration):
             "dashboard_username": registration_data.email,
             "dashboard_password_hash": hashed_password,
             "role": "client",
+            "notification_settings": get_default_notification_settings("client"),
         }
         
         created_person = await people_queries.create_person_in_db(new_person_data)

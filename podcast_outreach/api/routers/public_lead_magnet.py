@@ -11,6 +11,7 @@ from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.services.media_kits.generator import MediaKitService
 # Assuming this helper function exists or can be created, e.g., in questionnaire_processor or a utils file
 from podcast_outreach.services.campaigns.questionnaire_processor import construct_mock_interview_from_questionnaire
+from podcast_outreach.utils.notification_defaults import get_default_notification_settings
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +54,8 @@ async def submit_lead_magnet_questionnaire(submission_data: schemas.LeadMagnetSu
         "email": submission_data.email,
         "dashboard_username": submission_data.email, # Using email as username
         "role": "prospect",
-        "dashboard_password_hash": None # No password yet
+        "dashboard_password_hash": None, # No password yet
+        "notification_settings": get_default_notification_settings("prospect")
     }
     print(f"--- [PUBLIC LEAD MAGNET] --- Creating prospect person with data: {prospect_person_data}") # DEBUG PRINT
     new_person = await people_queries.create_person_in_db(prospect_person_data)

@@ -22,6 +22,7 @@ from ..database.queries import onboarding_queries
 from ..api.dependencies import prepare_session_data
 from ..config import FRONTEND_ORIGIN, BACKEND_URL, FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
 from .email_service import email_service
+from ..utils.notification_defaults import get_default_notification_settings
 
 logger = logging.getLogger(__name__)
 
@@ -304,7 +305,8 @@ class OAuthService:
             "role": "client",
             "oauth_provider": provider,
             "oauth_provider_id": user_info["provider_id"],
-            "oauth_email_verified": user_info.get("email_verified", True)
+            "oauth_email_verified": user_info.get("email_verified", True),
+            "notification_settings": get_default_notification_settings("client")
         }
 
         created_person = await people_queries.create_person_in_db(person_data)

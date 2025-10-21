@@ -13,6 +13,7 @@ from passlib.context import CryptContext
 from podcast_outreach.database.queries import people as people_queries
 from podcast_outreach.database.queries import client_profiles as client_profile_queries
 from podcast_outreach.database.queries import campaigns as campaign_queries
+from podcast_outreach.utils.notification_defaults import get_default_notification_settings
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +146,8 @@ class ClientAccountService:
                 "role": "client",
                 "email_verified": True,  # Skip email verification for manually created accounts
                 "email_verified_at": datetime.now(timezone.utc),
-                "onboarding_completed": True
+                "onboarding_completed": True,
+                "notification_settings": get_default_notification_settings("client")
             }
 
             # Insert into database
