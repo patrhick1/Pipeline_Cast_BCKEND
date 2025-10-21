@@ -167,10 +167,11 @@ async def list_campaigns_api(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 @router.get("/with-subscriptions", response_model=List[CampaignWithSubscription], summary="Get Campaigns with Subscription Info")
-async def get_campaigns_with_subscriptions_api(user: dict = Depends(get_staff_user)):
+async def get_campaigns_with_subscriptions_api(user: dict = Depends(get_current_user)):
     """
-    Retrieves all campaigns with enriched subscription information.
-    Staff/Admin access required.
+    Retrieves campaigns with enriched subscription information.
+    - Clients will only see their own campaigns.
+    - Staff/Admin can see all campaigns.
 
     Returns:
         List of campaigns with client details and subscription plan information.
@@ -179,7 +180,24 @@ async def get_campaigns_with_subscriptions_api(user: dict = Depends(get_staff_us
     """
     try:
         campaigns_data = await campaign_queries.get_campaigns_with_subscriptions()
+
+        # Filter campaigns for clients - only show their own campaigns
+        if user.get("role") == "client":
+            user_person_id = user.get("person_id")
+            if not user_person_id:
+                logger.error(f"Client user {user.get('username')} missing person_id in token/session.")
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User profile incomplete.")
+
+            # Filter to only campaigns belonging to this client
+            campaigns_data = [
+                campaign for campaign in campaigns_data
+                if campaign.get("person_id") == user_person_id
+            ]
+        # Staff/Admin see all campaigns (no filtering needed)
+
         return [CampaignWithSubscription(**campaign) for campaign in campaigns_data]
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception(f"Error in get_campaigns_with_subscriptions_api: {e}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
