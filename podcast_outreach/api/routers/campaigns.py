@@ -505,26 +505,34 @@ async def save_campaign_questionnaire_draft_api(
 async def trigger_angles_bio_generation_api(campaign_id: uuid.UUID, user: dict = Depends(get_current_user)):
     """
     Triggers the AI-powered generation of client bio and talking angles for a campaign.
-    Requires the campaign to have mock_interview_transcript populated (usually from questionnaire).
+    Requires the campaign to have questionnaire_responses populated.
     Clients can generate bio/angles for their own campaigns. Staff/Admin can generate for any campaign.
+
+    NOTE: This endpoint now checks for questionnaire_responses instead of mock_interview_transcript,
+    as the system has moved to using questionnaire data directly for bio/angles generation.
     """
     campaign_exists = await campaign_queries.get_campaign_by_id(campaign_id)
     if not campaign_exists:
          raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Campaign {campaign_id} not found.")
-    
+
     # Authorization: Ensure user can access this campaign
     if user.get("role") == "client":
         if campaign_exists.get("person_id") != user.get("person_id"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only generate bio/angles for your own campaigns.")
     # Admin/staff can generate for any campaign
-    
-    if not campaign_exists.get("mock_interview_transcript"):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Campaign {campaign_id} does not have a mock interview transcript. Please submit the questionnaire first.")
 
-    processor = AnglesProcessorPG() 
+    # Updated validation: Check for questionnaire_responses instead of deprecated mock_interview_transcript
+    questionnaire_responses = campaign_exists.get("questionnaire_responses")
+    if not questionnaire_responses or not isinstance(questionnaire_responses, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Campaign {campaign_id} does not have questionnaire responses. Please submit the questionnaire first."
+        )
+
+    processor = AnglesProcessorPG()
     try:
-        # The process_campaign method in AnglesProcessorPG should use the mock_interview_transcript
-        # and other fields from the campaign record.
+        # The process_campaign method in AnglesProcessorPG uses questionnaire_responses
+        # directly to generate bios and angles (no longer uses mock_interview_transcript)
         result = await processor.process_campaign(str(campaign_id))
         
         response_status = result.get("status", "error")

@@ -212,7 +212,8 @@ Please respond with exactly 20 keywords separated by commas, no numbering or add
             logger.info(f"Generating keywords from questionnaire using LLM for campaign {campaign_id}")
             generated_keywords = await self._generate_keywords_from_questionnaire_llm(questionnaire_data)
 
-            # Generate mock interview transcript
+            # Generate mock interview transcript (DEPRECATED - now just returns placeholder)
+            # NOTE: This field is kept for backward compatibility but no longer uses AI generation
             mock_interview_transcript = await self._generate_mock_interview_transcript(questionnaire_data)
 
             # Update campaign with enriched questionnaire data, mock interview, and LLM-generated keywords
@@ -269,47 +270,32 @@ Please respond with exactly 20 keywords separated by commas, no numbering or add
             }
 
     async def _generate_mock_interview_transcript(self, questionnaire_data: Dict[str, Any]) -> str:
-        """Generate a mock interview transcript from questionnaire data"""
+        """
+        DEPRECATED: Generate a mock interview transcript from questionnaire data
+
+        NOTE: This method is deprecated as mock interview transcripts are no longer used
+        in the bio/angles generation pipeline. The system now uses questionnaire_responses
+        directly. This method now returns a placeholder to avoid unnecessary AI costs.
+
+        Historical context: Previously generated full interview transcripts using Gemini 2.0-flash,
+        which cost ~3,500-4,500 tokens per campaign but were never actually used in any prompts
+        or displayed to users.
+        """
         try:
-            # Extract key information for transcript generation
+            # Extract guest name for the placeholder message
             contact_info = questionnaire_data.get("contactInfo", {})
             full_name = contact_info.get("fullName", "Guest")
-            
-            professional_bio = questionnaire_data.get("professionalBio", {})
-            about_work = professional_bio.get("aboutWork", "")
-            
-            stories = questionnaire_data.get("stories", [])
-            achievements = questionnaire_data.get("achievements", [])
-            
-            # Create a structured prompt for transcript generation
-            prompt = f"""Generate a natural podcast interview transcript based on this questionnaire data:
 
-Guest Name: {full_name}
-Professional Background: {about_work}
+            # Return a simple placeholder instead of generating expensive AI content
+            # This satisfies the validation check without wasting tokens
+            placeholder = f"Bio and angles generated directly from questionnaire responses for {full_name}. Mock interview transcripts are no longer generated to optimize AI costs."
 
-Stories Shared: {len(stories)}
-Key Achievements: {len(achievements)}
+            logger.info(f"Skipping mock interview transcript generation (deprecated feature) for {full_name}")
+            return placeholder
 
-Create a realistic 5-7 minute interview transcript that naturally incorporates the guest's information.
-Include both interviewer questions and guest responses.
-Make it conversational and engaging."""
-
-            response = await self.gemini_service.create_message(
-                prompt=prompt,
-                model="gemini-2.0-flash",
-                workflow="questionnaire_mock_interview"
-            )
-            
-            if response:
-                return response.strip()
-            else:
-                # Fallback to basic transcript
-                return f"Interview transcript with {full_name} discussing their expertise and achievements."
-                
         except Exception as e:
-            logger.error(f"Error generating mock interview transcript: {e}")
-            # Return a minimal transcript so processing can continue
-            return "Mock interview transcript could not be generated from questionnaire data."
+            logger.error(f"Error in deprecated mock interview transcript method: {e}")
+            return "Bio and angles will be generated directly from questionnaire data."
 
     async def process_questionnaire_with_social_enrichment(
         self, 
