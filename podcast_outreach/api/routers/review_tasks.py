@@ -35,8 +35,10 @@ async def create_review_task(
         db_task_data = task_data.dict(exclude_unset=True)
         if 'assigned_to_id' in db_task_data:
             db_task_data['assigned_to'] = db_task_data.pop('assigned_to_id')
-        
-        created_task = await review_task_queries.create_review_task_in_db(db_task_data)
+
+        # Audit trail: Track who created this task
+        person_id = current_user.get('person_id')
+        created_task = await review_task_queries.create_review_task_in_db(db_task_data, created_by=person_id)
         if not created_task:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to create review task in database.")
         return created_task
@@ -353,11 +355,14 @@ async def update_review_task(
     # For status updates, we might trigger specific processing logic
     if update_data.status:
         if existing_task.get('task_type') == 'match_suggestion' and update_data.status in ['approved', 'rejected']:
+            # Audit trail: Track who completed this task
+            person_id = current_user.get('person_id')
             success = await review_task_queries.process_match_suggestion_approval(
                 review_task_id=review_task_id,
                 new_status=update_data.status,
                 approver_notes=update_data.notes,
-                reject_reason=update_data.reject_reason if update_data.status == 'rejected' else None
+                reject_reason=update_data.reject_reason if update_data.status == 'rejected' else None,
+                completed_by=person_id
             )
             if not success:
                 raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, 
@@ -372,10 +377,13 @@ async def update_review_task(
             # So, if we call that from here, ensure it doesn't create a loop.
             # For now, a simple status update. The specific approval logic for pitches is in the pitch_generations router.
             # If direct pitch approval from here is needed, wire it similarly to match_suggestion_approval.
+            # Audit trail: Track who completed this task
+            person_id = current_user.get('person_id')
             updated_task = await review_task_queries.update_review_task_status_in_db(
                 review_task_id=review_task_id,
                 status=update_data.status,
-                notes=update_data.notes
+                notes=update_data.notes,
+                completed_by=person_id
             )
             if not updated_task:
                  raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to update review task status to {update_data.status}")
@@ -454,11 +462,14 @@ async def approve_review_task(
         
         # Process the approval (this handles match suggestion updates, etc.)
         if existing_task.get('task_type') == 'match_suggestion' and approval_data.status in ['approved', 'rejected']:
+            # Audit trail: Track who completed this task
+            person_id = current_user.get('person_id')
             success = await review_task_queries.process_match_suggestion_approval(
                 review_task_id=review_task_id,
                 new_status=approval_data.status,
                 approver_notes=approval_data.notes,
-                reject_reason=approval_data.reject_reason if approval_data.status == 'rejected' else None
+                reject_reason=approval_data.reject_reason if approval_data.status == 'rejected' else None,
+                completed_by=person_id
             )
             if not success:
                 raise HTTPException(
@@ -470,7 +481,7 @@ async def approve_review_task(
         elif existing_task.get('task_type') == 'pitch_review' and approval_data.status == 'approved':
             # Import pitch_generations queries
             from podcast_outreach.database.queries import pitch_generations as pitch_gen_queries
-            
+
             # Get the pitch generation ID from metadata
             pitch_gen_id = existing_task.get('metadata', {}).get('pitch_generation_id')
             if not pitch_gen_id:
@@ -478,11 +489,15 @@ async def approve_review_task(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="No pitch generation ID found in review task metadata"
                 )
-            
+
+            # Audit trail: Track who approved this pitch
+            person_id = current_user.get('person_id')
+
             # Approve the pitch generation
             success = await pitch_gen_queries.approve_pitch_generation(
                 pitch_gen_id=pitch_gen_id,
-                reviewer_id=current_user.get('person_id')
+                reviewer_id=current_user.get('person_id'),
+                approved_by=person_id
             )
             if not success:
                 raise HTTPException(
@@ -555,12 +570,16 @@ async def bulk_approve_review_tasks(
                         detail=f"You don't have permission to approve task {task_id}"
                     )
         
+        # Audit trail: Track who approved these tasks
+        person_id = current_user.get('person_id')
+
         # Process bulk approval
         results = await review_task_queries.bulk_process_match_suggestion_approvals(
             review_task_ids=bulk_approval_data.review_task_ids,
             new_status=bulk_approval_data.status,
             approver_notes=bulk_approval_data.notes,
-            reject_reason=bulk_approval_data.reject_reason if bulk_approval_data.status == 'rejected' else None
+            reject_reason=bulk_approval_data.reject_reason if bulk_approval_data.status == 'rejected' else None,
+            completed_by=person_id
         )
         
         # Log the operation

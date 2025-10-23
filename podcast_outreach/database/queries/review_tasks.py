@@ -7,12 +7,18 @@ from podcast_outreach.database.queries import match_suggestions # For process_ma
 
 logger = logging.getLogger(__name__)
 
-async def create_review_task_in_db(task_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Creates a new review task in the database."""
+async def create_review_task_in_db(task_data: Dict[str, Any], created_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """
+    Creates a new review task in the database.
+
+    Args:
+        task_data: Dictionary containing review task data
+        created_by: person_id of the user who created this task (for audit trail)
+    """
     query = """
     INSERT INTO review_tasks (
-        task_type, related_id, campaign_id, assigned_to, status, notes, reject_reason
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+        task_type, related_id, campaign_id, assigned_to, status, notes, reject_reason, created_by
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
     RETURNING *;
     """
     pool = await get_db_pool()
@@ -26,7 +32,8 @@ async def create_review_task_in_db(task_data: Dict[str, Any]) -> Optional[Dict[s
                 task_data.get('assigned_to'),
                 task_data.get('status', 'pending'), # Default status if not provided
                 task_data.get('notes'),
-                task_data.get('reject_reason')
+                task_data.get('reject_reason'),
+                created_by  # $8 - Audit trail
             )
             if row:
                 logger.info(f"ReviewTask created for type '{row['task_type']}' related_id {row['related_id']}")
@@ -36,8 +43,17 @@ async def create_review_task_in_db(task_data: Dict[str, Any]) -> Optional[Dict[s
             logger.exception(f"Error creating ReviewTask in DB: {e}")
             raise
 
-async def update_review_task_status_in_db(review_task_id: int, status: str, notes: Optional[str] = None, reject_reason: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """Updates the status and completed_at timestamp of a review task. Optionally updates notes and reject_reason."""
+async def update_review_task_status_in_db(review_task_id: int, status: str, notes: Optional[str] = None, reject_reason: Optional[str] = None, completed_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """
+    Updates the status and completed_at timestamp of a review task. Optionally updates notes and reject_reason.
+
+    Args:
+        review_task_id: The ID of the review task to update
+        status: New status for the task
+        notes: Optional notes about the update
+        reject_reason: Optional reason for rejection
+        completed_by: person_id of the user who completed this task (for audit trail)
+    """
     set_clauses = ["status = $1", "completed_at = NOW()"]
     values = [status]
     idx = 2 # Start parameter index from $2
@@ -46,10 +62,15 @@ async def update_review_task_status_in_db(review_task_id: int, status: str, note
         set_clauses.append(f"notes = ${idx}")
         values.append(notes)
         idx += 1
-    
+
     if reject_reason is not None:
         set_clauses.append(f"reject_reason = ${idx}")
         values.append(reject_reason)
+        idx += 1
+
+    if completed_by is not None:
+        set_clauses.append(f"completed_by = ${idx}")
+        values.append(completed_by)
         idx += 1
 
     query = f"""
@@ -85,9 +106,18 @@ async def get_review_task_by_id_from_db(review_task_id: int) -> Optional[Dict[st
             logger.exception(f"Error fetching ReviewTask by ID {review_task_id}: {e}")
             raise
 
-async def process_match_suggestion_approval(review_task_id: int, new_status: str, approver_notes: Optional[str] = None, reject_reason: Optional[str] = None) -> bool:
-    """Processes the approval/rejection of a review task, specifically handling match_suggestion approvals."""
-    
+async def process_match_suggestion_approval(review_task_id: int, new_status: str, approver_notes: Optional[str] = None, reject_reason: Optional[str] = None, completed_by: Optional[int] = None) -> bool:
+    """
+    Processes the approval/rejection of a review task, specifically handling match_suggestion approvals.
+
+    Args:
+        review_task_id: The ID of the review task to process
+        new_status: New status for the task
+        approver_notes: Optional notes from the approver
+        reject_reason: Optional reason for rejection
+        completed_by: person_id of the user who completed this task (for audit trail)
+    """
+
     # Step 1: Fetch the review task to get its details (like task_type and related_id)
     review_task = await get_review_task_by_id_from_db(review_task_id)
     if not review_task:
@@ -95,7 +125,7 @@ async def process_match_suggestion_approval(review_task_id: int, new_status: str
         return False
 
     # Step 2: Update the review task itself, including reject_reason if status is 'rejected'
-    updated_review_task = await update_review_task_status_in_db(review_task_id, new_status, approver_notes, reject_reason)
+    updated_review_task = await update_review_task_status_in_db(review_task_id, new_status, approver_notes, reject_reason, completed_by)
     if not updated_review_task:
         logger.error(f"Failed to update ReviewTask ID {review_task_id}. Aborting further processing.")
         return False
@@ -354,20 +384,22 @@ async def complete_review_tasks_for_match(match_id: int, completion_notes: str =
             return False
 
 async def bulk_process_match_suggestion_approvals(
-    review_task_ids: List[int], 
-    new_status: str, 
+    review_task_ids: List[int],
+    new_status: str,
     approver_notes: Optional[str] = None,
-    reject_reason: Optional[str] = None
+    reject_reason: Optional[str] = None,
+    completed_by: Optional[int] = None
 ) -> Dict[str, Any]:
     """
     Process bulk approval/rejection of multiple review tasks.
-    
+
     Args:
         review_task_ids: List of review task IDs to process
         new_status: 'approved' or 'rejected'
         approver_notes: Optional notes from the approver
         reject_reason: Optional reason for rejection
-    
+        completed_by: person_id of the user who completed these tasks (for audit trail)
+
     Returns:
         Dict with results including successful, failed, and details
     """
@@ -407,10 +439,11 @@ async def bulk_process_match_suggestion_approvals(
                         
                         # Update the review task status
                         updated_task = await update_review_task_status_in_db(
-                            review_task_id, 
-                            new_status, 
-                            approver_notes, 
-                            reject_reason
+                            review_task_id,
+                            new_status,
+                            approver_notes,
+                            reject_reason,
+                            completed_by  # Audit trail
                         )
                         
                         if not updated_task:

@@ -11,19 +11,23 @@ from podcast_outreach.database.queries import review_tasks
 
 logger = get_logger(__name__)
 
-async def create_pitch_generation_in_db(pitch_gen_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+async def create_pitch_generation_in_db(pitch_gen_data: Dict[str, Any], generated_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
     """
     Inserts a new pitch generation record into the database.
+
+    Args:
+        pitch_gen_data: Dictionary containing pitch generation data
+        generated_by: person_id of the user who triggered this generation (for audit trail)
     """
     query = """
     INSERT INTO pitch_generations (
-        campaign_id, media_id, match_id, pitch_type, sequence_number, 
+        campaign_id, media_id, match_id, pitch_type, sequence_number,
         parent_pitch_gen_id, template_id, draft_text, ai_model_used,
         pitch_topic, temperature, reviewer_id, reviewed_at,
         final_text, send_ready_bool, generation_status,
-        follow_up_delay_days
+        follow_up_delay_days, generated_by
     ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
     ) RETURNING *;
     """
     pool = await get_db_pool()
@@ -47,7 +51,8 @@ async def create_pitch_generation_in_db(pitch_gen_data: Dict[str, Any]) -> Optio
                 pitch_gen_data.get('final_text'),
                 pitch_gen_data.get('send_ready_bool', False),
                 pitch_gen_data.get('generation_status', 'draft'),
-                pitch_gen_data.get('follow_up_delay_days')
+                pitch_gen_data.get('follow_up_delay_days'),
+                generated_by  # $18 - Audit trail
             )
             if row:
                 logger.info(f"Pitch generation record created: {row['pitch_gen_id']}")
@@ -69,11 +74,22 @@ async def get_pitch_generation_by_id(pitch_gen_id: int) -> Optional[Dict[str, An
             logger.exception(f"Error fetching pitch generation {pitch_gen_id}: {e}")
             raise
 
-async def update_pitch_generation_in_db(pitch_gen_id: int, update_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Updates a pitch generation record."""
+async def update_pitch_generation_in_db(pitch_gen_id: int, update_data: Dict[str, Any], updated_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """
+    Updates a pitch generation record.
+
+    Args:
+        pitch_gen_id: The ID of the pitch generation to update
+        update_data: Dictionary of fields to update
+        updated_by: person_id of the user who updated this record (for audit trail)
+    """
     if not update_data:
         logger.warning(f"No update data provided for pitch generation {pitch_gen_id}.")
         return await get_pitch_generation_by_id(pitch_gen_id)
+
+    # Add audit trail field if provided
+    if updated_by is not None:
+        update_data = {**update_data, 'updated_by': updated_by}
 
     set_clauses = []
     values = []
@@ -103,14 +119,16 @@ async def update_pitch_generation_in_db(pitch_gen_id: int, update_data: Dict[str
 
 async def bulk_approve_pitch_generations(
     pitch_gen_ids: List[int],
-    reviewer_id: Optional[str] = None
+    reviewer_id: Optional[str] = None,
+    approved_by: Optional[int] = None
 ) -> Dict[str, Any]:
     """
     Bulk approve multiple pitch generations at once.
 
     Args:
         pitch_gen_ids: List of pitch generation IDs to approve
-        reviewer_id: Optional reviewer identifier
+        reviewer_id: Optional reviewer identifier (legacy text field)
+        approved_by: person_id of the user who approved these (for audit trail)
 
     Returns:
         Dictionary with successful/failed results and details
@@ -124,7 +142,7 @@ async def bulk_approve_pitch_generations(
 
     for pitch_gen_id in pitch_gen_ids:
         try:
-            approved = await approve_pitch_generation(pitch_gen_id, reviewer_id)
+            approved = await approve_pitch_generation(pitch_gen_id, reviewer_id, approved_by)
             if approved:
                 results["successful"].append(pitch_gen_id)
                 results["details"][pitch_gen_id] = {
@@ -155,10 +173,15 @@ async def bulk_approve_pitch_generations(
     return results
 
 
-async def approve_pitch_generation(pitch_gen_id: int, reviewer_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+async def approve_pitch_generation(pitch_gen_id: int, reviewer_id: Optional[str] = None, approved_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
     """
     Approves a pitch generation, setting it as send-ready and updating its status.
     Also marks the associated review task as completed.
+
+    Args:
+        pitch_gen_id: The ID of the pitch generation to approve
+        reviewer_id: Optional reviewer identifier (legacy text field)
+        approved_by: person_id of the user who approved this (for audit trail)
     """
     pool = await get_db_pool()
     async with pool.acquire() as conn:
@@ -192,7 +215,12 @@ async def approve_pitch_generation(pitch_gen_id: int, reviewer_id: Optional[str]
 
                 if pending_review_task:
                     review_task_id = pending_review_task['review_task_id']
-                    await review_tasks.update_review_task_status_in_db(review_task_id, 'completed', f"Pitch approved by {reviewer_id or 'system'}")
+                    await review_tasks.update_review_task_status_in_db(
+                        review_task_id,
+                        'completed',
+                        notes=f"Pitch approved by {reviewer_id or 'system'}",
+                        completed_by=approved_by  # Audit trail
+                    )
                     logger.info(f"Associated review task {review_task_id} marked as completed.")
                 else:
                     logger.warning(f"No pending pitch_review task found for pitch_gen_id {pitch_gen_id}.")

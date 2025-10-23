@@ -304,11 +304,16 @@ async def delete_media_from_db(media_id: int) -> bool:
             logger.exception(f"Error deleting media {media_id} from DB: {e}")
             raise
 
-async def upsert_media_in_db(media_data: Dict[str, Any], pool: Optional[asyncpg.Pool] = None) -> Optional[Dict[str, Any]]:
+async def upsert_media_in_db(media_data: Dict[str, Any], pool: Optional[asyncpg.Pool] = None, imported_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
     """
     Atomically creates a new media record or updates an existing one based on the `api_id`.
     This version uses a standard, non-dynamic ON CONFLICT statement for robustness.
     A UNIQUE index on `api_id` is required in the `media` table.
+
+    Args:
+        media_data: Dictionary containing media data
+        pool: Optional database pool to use
+        imported_by: person_id of the user who imported this media (for audit trail, only on INSERT)
     """
     # Clean the data before processing
     cleaned_data = media_data.copy()
@@ -336,23 +341,26 @@ async def upsert_media_in_db(media_data: Dict[str, Any], pool: Optional[asyncpg.
     # Define the full list of columns that can be inserted or updated.
     # This order MUST match the order of values provided in the query.
     cols = [
-        'api_id', 'source_api', 'name', 'title', 'rss_url', 'website', 'description', 
-        'contact_email', 'language', 'category', 'image_url', 'total_episodes', 
-        'itunes_id', 'podcast_spotify_id', 'listen_score', 'listen_score_global_rank', 
+        'api_id', 'source_api', 'name', 'title', 'rss_url', 'website', 'description',
+        'contact_email', 'language', 'category', 'image_url', 'total_episodes',
+        'itunes_id', 'podcast_spotify_id', 'listen_score', 'listen_score_global_rank',
         'itunes_rating_average', 'itunes_rating_count', 'audience_size', 'last_posted_at',
         'podcast_twitter_url', 'podcast_linkedin_url', 'podcast_instagram_url',
-        'podcast_facebook_url', 'podcast_youtube_url', 'podcast_tiktok_url', 
-        'podcast_other_social_url', 'host_names', 'last_enriched_timestamp'
+        'podcast_facebook_url', 'podcast_youtube_url', 'podcast_tiktok_url',
+        'podcast_other_social_url', 'host_names', 'last_enriched_timestamp',
+        'imported_by'  # Audit trail - only set on INSERT
         # Add any other columns from your schema that you want to manage through this upsert
     ]
 
     # Prepare values tuple, using .get(col, None) to prevent KeyErrors
-    values = [cleaned_data.get(c) for c in cols]
+    values = [cleaned_data.get(c) for c in cols[:-1]]  # All except imported_by
+    values.append(imported_by)  # Add imported_by at the end
 
     # Build the SET clause for the UPDATE part of the query
-    # This will update every column (except api_id) with the new value if it's not NULL,
+    # This will update every column (except api_id and imported_by) with the new value if it's not NULL,
     # otherwise it keeps the existing value.
-    update_set_parts = [f"{col} = COALESCE(EXCLUDED.{col}, media.{col})" for col in cols if col != 'api_id']
+    # NOTE: imported_by is excluded from UPDATE to preserve original importer
+    update_set_parts = [f"{col} = COALESCE(EXCLUDED.{col}, media.{col})" for col in cols if col not in ('api_id', 'imported_by')]
     update_set_parts.append("updated_at = NOW()") # Always update the timestamp
     update_set_clause = ", ".join(update_set_parts)
 
@@ -611,11 +619,22 @@ async def get_media_for_quality_score_update(batch_size: int = 20, stale_hours: 
             logger.exception(f"Error fetching media for quality score update: {e}")
             raise
 
-async def update_media_enrichment_data(media_id: int, update_fields: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Updates a media record with enriched data."""
+async def update_media_enrichment_data(media_id: int, update_fields: Dict[str, Any], updated_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """
+    Updates a media record with enriched data.
+
+    Args:
+        media_id: The ID of the media record to update
+        update_fields: Dictionary of fields to update
+        updated_by: person_id of the user who updated this record (for audit trail)
+    """
     if not update_fields:
         logger.warning(f"No enrichment update data for media {media_id}.")
         return await get_media_by_id_from_db(media_id)
+
+    # Add audit trail field if provided
+    if updated_by is not None:
+        update_fields = {**update_fields, 'updated_by': updated_by}
 
     # Clean the update fields before processing
     cleaned_fields = update_fields.copy()
@@ -867,11 +886,20 @@ async def update_media_with_confidence_check(media_id: int, update_fields: Dict[
     # Use existing update function
     return await update_media_enrichment_data(media_id, filtered_updates)
 
-async def update_media_manual_override(media_id: int, update_fields: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+async def update_media_manual_override(media_id: int, update_fields: Dict[str, Any], updated_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
     """
     Updates media data with manual overrides. These always have the highest confidence (1.0)
     and will not be overridden by API or LLM data.
+
+    Args:
+        media_id: The ID of the media record to update
+        update_fields: Dictionary of fields to update
+        updated_by: person_id of the user who updated this record (for audit trail)
     """
+    # Add audit trail field if provided
+    if updated_by is not None:
+        update_fields = {**update_fields, 'updated_by': updated_by}
+
     return await update_media_with_confidence_check(
         media_id, update_fields, source="manual", confidence=1.0
     )
