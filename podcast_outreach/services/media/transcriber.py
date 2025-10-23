@@ -690,8 +690,11 @@ Provide a comprehensive but concise summary (400-600 words) that captures the ep
         
         try:
             async with self._gemini_api_semaphore:
-                response = await self._model.generate_content_async(
-                    [prompt], 
+                # Use asyncio.to_thread to avoid the known bug in generate_content_async
+                # See: https://github.com/google-gemini/deprecated-generative-ai-python/issues/732
+                response = await asyncio.to_thread(
+                    self._model.generate_content,
+                    [prompt],
                     generation_config={"temperature": 0.3, "max_output_tokens": 4096}
                 )
             return response.text
