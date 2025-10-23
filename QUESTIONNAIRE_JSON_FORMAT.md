@@ -21,9 +21,7 @@ This document describes the JSON format used for the questionnaire data that is 
   "professionalBio": {
     "aboutWork": "string",           // Description of current role and professional background
     "expertiseTopics": "string",      // Comma-separated list of expertise areas
-    "achievements": "string | array", // Can be either:
-                                     // - String: pipe-separated (|) or comma-separated for multiple items
-                                     // - Array: ["Achievement 1", "Achievement 2", ...]
+    "achievements": [],              // Array of achievements: ["Achievement 1", "Achievement 2", ...]
     "uniquePerspectives": "string"    // What makes this person's perspective unique
   },
   "suggestedTopics": {
@@ -69,10 +67,7 @@ Contains basic contact information and social media profiles:
 Professional background and expertise:
 - **aboutWork**: Current role, company, and professional background
 - **expertiseTopics**: Areas of expertise as comma-separated values
-- **achievements**: Notable achievements, can be either:
-  - String format: Use pipe separator (|) or comma separator for multiple items
-  - Array format: `["Achievement 1", "Achievement 2", "Achievement 3"]`
-  - The system will parse both formats correctly
+- **achievements**: Array of notable achievements: `["Achievement 1", "Achievement 2", "Achievement 3"]`
 - **uniquePerspectives**: What makes their perspective unique or valuable
 
 ### suggestedTopics
@@ -129,7 +124,6 @@ The questionnaire data is stored in the `campaigns` table in the `questionnaire_
 
 ## Example Usage
 
-### Example 1: Achievements as String (pipe-separated)
 ```python
 await update_campaign_questionnaire_data(
     campaign_id=campaign_id,
@@ -142,22 +136,6 @@ await update_campaign_questionnaire_data(
                 {"platform": "linkedin", "url": "https://linkedin.com/in/johndoe"}
             ]
         },
-        "professionalBio": {
-            "aboutWork": "CEO of Tech Startup, 10+ years in AI/ML",
-            "expertiseTopics": "artificial intelligence, machine learning, entrepreneurship",
-            "achievements": "Raised $10M Series A | Featured in Forbes 30 Under 30 | Built team from 2 to 50 employees",
-            "uniquePerspectives": "Bridge between technical AI capabilities and business applications"
-        },
-        # ... additional fields
-    }
-)
-```
-
-### Example 2: Achievements as Array
-```python
-await update_campaign_questionnaire_data(
-    campaign_id=campaign_id,
-    questionnaire_data={
         "professionalBio": {
             "aboutWork": "CEO of Tech Startup, 10+ years in AI/ML",
             "expertiseTopics": "artificial intelligence, machine learning, entrepreneurship",
@@ -180,4 +158,15 @@ await update_campaign_questionnaire_data(
 - Empty fields can be omitted or set to empty strings/arrays
 - The DataMerger service handles conversion from various chatbot formats to this structure
 - Social media platforms are normalized to lowercase
-- Multiple values in string fields can use comma or pipe separators as indicated
+- Achievements should always be provided as an array for consistency
+
+## Admin UI Example
+
+The Media Kit Tools admin interface (`http://localhost:8000/admin#` → Media Kit Tools) now includes:
+
+- **Interactive example JSON structure** with fake data (Sarah Johnson example)
+- **"View Example JSON Structure" toggle** to show/hide the example
+- **"Copy Example" button** to copy the example to clipboard for quick template creation
+- **JSON validation** when pasting or uploading files
+
+This makes it easy for staff to understand the correct format and start with a proper template.

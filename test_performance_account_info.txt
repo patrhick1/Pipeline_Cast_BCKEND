@@ -1,0 +1,14 @@
+PERFORMANCE PACKAGE TEST ACCOUNT
+================================================================================
+
+Email:       test_performance@example.com
+Password:    TestPerformance123!
+Person ID:   1136
+Campaign ID: 7dcd0dd6-5dad-4053-9e7c-85497130bdef
+
+Media IDs:
+  1. 1
+  2. 2
+  3. 3
+  4. 4
+  5. 5

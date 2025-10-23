@@ -36,7 +36,7 @@ class ReviewTaskResponse(ReviewTaskBase):
     parent_pitch_gen_id: Optional[int] = None # ID of the initial pitch if this is a follow-up
     media_id: Optional[int] = None
     sequence_number: Optional[int] = None # Sequence number from pitch_generations table
-    
+
     # AI Context Fields (for match_suggestion tasks)
     match_id: Optional[int] = Field(None, description="Match suggestion ID (for match_suggestion tasks)")
     ai_reasoning: Optional[str] = Field(None, description="AI reasoning for the match")
@@ -44,6 +44,10 @@ class ReviewTaskResponse(ReviewTaskBase):
     vetting_reasoning: Optional[str] = Field(None, description="AI detailed vetting analysis")
     vetting_checklist: Optional[Dict[str, Any]] = Field(None, description="Dynamic vetting criteria with weights")
     match_score: Optional[int] = Field(None, description="Quantitative match score (0-100)")
+
+    # Audit trail fields
+    created_by: Optional[int] = None
+    completed_by: Optional[int] = None
 
     model_config = ConfigDict(
         from_attributes=True,  # Replaces orm_mode = True

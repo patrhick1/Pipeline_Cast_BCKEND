@@ -68,7 +68,7 @@ class PitchInDB(BaseModel):
     placement_id: Optional[int]
     pitch_state: Optional[str]
     client_approval_status: Optional[str]
-    created_by: Optional[str]
+    created_by: Optional[int]
     created_at: datetime
     recipient_email: Optional[str] = None  # Added for recipient email tracking
 
@@ -101,6 +101,9 @@ class PitchGenerationInDB(BaseModel):
     final_text: Optional[str]
     send_ready_bool: Optional[bool]
     generation_status: Optional[str]
+    # Audit trail fields
+    generated_by: Optional[int] = None
+    updated_by: Optional[int] = None
 
     class Config:
         from_attributes = True

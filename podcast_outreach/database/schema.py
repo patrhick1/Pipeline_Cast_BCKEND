@@ -766,10 +766,12 @@ def create_pitch_templates_table(conn):
         language_code VARCHAR(10),
         tone VARCHAR(100),
         prompt_body TEXT,
-        created_by TEXT,
+        created_by INTEGER REFERENCES people(person_id),
         created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE INDEX IF NOT EXISTS idx_pitch_templates_created_by ON pitch_templates (created_by);
     COMMENT ON COLUMN pitch_templates.template_type IS 'Defines the purpose of the template (e.g., AI Prompt, Pitch Template)';
+    COMMENT ON COLUMN pitch_templates.created_by IS 'Person ID who created this pitch template (for audit trail)';
     """
     execute_sql(conn, sql_statement)
     print("Table PITCH_TEMPLATES created/ensured.")

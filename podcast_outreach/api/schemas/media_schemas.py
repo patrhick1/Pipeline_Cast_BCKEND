@@ -115,6 +115,9 @@ class MediaInDB(MediaBase):
     created_at: datetime
     last_manual_update_ts: Optional[datetime] = None # Expose this timestamp
     social_stats_last_fetched_at: Optional[datetime] = None # Expose this timestamp
+    # Audit trail fields
+    imported_by: Optional[int] = None
+    updated_by: Optional[int] = None
 
     class Config:
         from_attributes = True

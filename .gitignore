@@ -4,6 +4,7 @@
 service-account-key.json
 token.json
 credentials.json
+test_config.py
 
 # Data Files
 *.csv

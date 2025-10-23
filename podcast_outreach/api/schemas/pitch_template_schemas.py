@@ -9,7 +9,7 @@ class PitchTemplateBase(BaseModel):
     language_code: Optional[str] = Field(None, description="Language code, e.g., 'en-US', 'es-ES'", max_length=10)
     tone: Optional[str] = Field(None, description="Tone of the pitch (e.g., 'formal', 'friendly', 'humorous')", max_length=100)
     prompt_body: str = Field(..., description="The main template content with placeholders like {client_name}, {podcast_name}, {custom_angle}, etc.")
-    created_by: Optional[str] = Field(None, description="Identifier of the user who created/last modified the template", max_length=255)
+    created_by: Optional[int] = Field(None, description="Person ID who created/last modified the template (references people.person_id)")
 
     model_config = ConfigDict(
         from_attributes=True,  # Replaces orm_mode = True

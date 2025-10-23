@@ -46,6 +46,9 @@ class PlacementInDB(PlacementBase):
     client_name: Optional[str] = None # Person's full_name associated with campaign_id
     media_name: Optional[str] = None
     media_website: Optional[str] = None
+    # Audit trail fields
+    created_by: Optional[int] = None
+    updated_by: Optional[int] = None
 
     class Config:
         from_attributes = True

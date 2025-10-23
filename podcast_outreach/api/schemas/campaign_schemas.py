@@ -77,6 +77,9 @@ class CampaignInDB(CampaignBase):
     campaign_id: uuid.UUID
     created_at: datetime
     # Auto-discovery fields are inherited from CampaignBase
+    # Audit trail fields
+    created_by: Optional[int] = None
+    updated_by: Optional[int] = None
 
     class Config:
         from_attributes = True # For SQLAlchemy or other ORMs; helps map to DB objects

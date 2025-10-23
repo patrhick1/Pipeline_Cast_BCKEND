@@ -45,10 +45,16 @@ class MatchSuggestionInDB(MatchSuggestionBase):
     client_approved: bool # Will have a default from DB if not set
     approved_at: Optional[datetime]
     created_at: datetime
-    media_name: Optional[str] = None 
+    media_name: Optional[str] = None
     media_website: Optional[str] = None
     campaign_name: Optional[str] = None
     client_name: Optional[str] = None
     review_task_id: Optional[int] = Field(None, description="Associated review task ID if exists")
+    # Audit trail fields
+    created_by: Optional[int] = None
+    approved_by: Optional[int] = None
+    rejected_by: Optional[int] = None
+    updated_by: Optional[int] = None
+
     class Config:
         from_attributes = True

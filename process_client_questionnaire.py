@@ -15,7 +15,7 @@ Usage:
     python process_client_questionnaire.py <json_file_path> <campaign_id>
 
 Example:
-    python process_client_questionnaire.py questionnaire.json 8bc6cb64-5fdb-47f5-b48d-f08b1c23b0b7
+    python process_client_questionnaire.py jared_leuschen_questionnaire.json 27705741-ace3-40fd-a410-8e473de9c4b8
 """
 
 import asyncio
