@@ -134,11 +134,17 @@ async def get_all_review_tasks_paginated(
     task_type: Optional[str] = None,
     status: Optional[str] = None,
     assigned_to_id: Optional[int] = None,
-    campaign_id: Optional[str] = None 
+    campaign_id: Optional[str] = None
 ) -> tuple[List[Dict[str, Any]], int]:
-    """Fetches review tasks with filtering, pagination, and enrichment for pitch_review tasks."""
+    """
+    Fetches review tasks with filtering, pagination, and enrichment for pitch_review tasks.
+
+    IMPORTANT: For pitch_review tasks, this ensures ALL pitch generations in a sequence are returned together.
+    The 'size' parameter limits the number of unique MATCHES, not individual tasks.
+    This prevents returning incomplete pitch sequences (e.g., sequence 2 and 3 without sequence 1).
+    """
     offset = (page - 1) * size
-    
+
     select_clauses = [
         "rt.*",
         "c.campaign_name",
@@ -148,7 +154,7 @@ async def get_all_review_tasks_paginated(
         "pg.draft_text",
         "pg.parent_pitch_gen_id AS parent_pitch_gen_id",
         "pg.sequence_number",
-        "pch.subject_line", 
+        "pch.subject_line",
         "pg.media_id AS pitch_media_id",
         # Match suggestion AI fields (for match_suggestion tasks)
         "ms.match_id",
@@ -161,7 +167,7 @@ async def get_all_review_tasks_paginated(
         # Match ID for pitch_review tasks (find the related match through campaign and media)
         "ms_pitch.match_id AS pitch_match_id"
     ]
-    
+
     joins = [
         "LEFT JOIN campaigns c ON rt.campaign_id = c.campaign_id",
         "LEFT JOIN people p ON c.person_id = p.person_id",
@@ -172,7 +178,7 @@ async def get_all_review_tasks_paginated(
         "LEFT JOIN match_suggestions ms ON rt.task_type = 'match_suggestion' AND rt.related_id = ms.match_id",
         "LEFT JOIN media m_match ON ms.media_id = m_match.media_id"
     ]
-    
+
     conditions = []
     params = []
     param_idx = 1
@@ -196,21 +202,46 @@ async def get_all_review_tasks_paginated(
 
     where_clause = " AND ".join(conditions) if conditions else "1=1"
 
+    # NEW QUERY STRATEGY: Use CTE to get top N matches, then fetch ALL tasks for those matches
+    # This ensures complete pitch sequences are returned (sequence 1, 2, 3 all together)
     query_string = f"""
+    WITH top_matches AS (
+        -- Get the top N unique matches by vetting score
+        SELECT
+            COALESCE(ms.match_id, ms_pitch.match_id) AS match_id,
+            MAX(COALESCE(ms.vetting_score, ms.match_score, 0)) AS max_score,
+            MIN(rt.created_at) AS first_created_at
+        FROM review_tasks rt
+        LEFT JOIN campaigns c ON rt.campaign_id = c.campaign_id
+        LEFT JOIN people p ON c.person_id = p.person_id
+        LEFT JOIN pitch_generations pg ON rt.task_type = 'pitch_review' AND rt.related_id = pg.pitch_gen_id
+        LEFT JOIN match_suggestions ms_pitch ON rt.task_type = 'pitch_review' AND pg.campaign_id = ms_pitch.campaign_id AND pg.media_id = ms_pitch.media_id
+        LEFT JOIN match_suggestions ms ON rt.task_type = 'match_suggestion' AND rt.related_id = ms.match_id
+        WHERE {where_clause}
+            AND COALESCE(ms.match_id, ms_pitch.match_id) IS NOT NULL
+        GROUP BY COALESCE(ms.match_id, ms_pitch.match_id)
+        ORDER BY max_score DESC, first_created_at DESC
+        LIMIT ${param_idx} OFFSET ${param_idx + 1}
+    )
     SELECT {', '.join(select_clauses)}
     FROM review_tasks rt
     {' '.join(joins)}
+    INNER JOIN top_matches tm ON (
+        (rt.task_type = 'match_suggestion' AND ms.match_id = tm.match_id)
+        OR
+        (rt.task_type = 'pitch_review' AND ms_pitch.match_id = tm.match_id)
+    )
     WHERE {where_clause}
-    ORDER BY COALESCE(ms.vetting_score, ms.match_score, 0) DESC, rt.created_at DESC
-    LIMIT ${param_idx} OFFSET ${param_idx + 1};
+    ORDER BY tm.max_score DESC, COALESCE(ms.match_id, ms_pitch.match_id), pg.sequence_number NULLS LAST;
     """
     params_for_query = params + [size, offset]
-    
+
     count_query_string = f"""
-    SELECT COUNT(rt.*) AS total
+    SELECT COUNT(DISTINCT COALESCE(ms.match_id, ms_pitch.match_id)) AS total
     FROM review_tasks rt
     {' '.join(joins)}
-    WHERE {where_clause};
+    WHERE {where_clause}
+        AND COALESCE(ms.match_id, ms_pitch.match_id) IS NOT NULL;
     """
     params_for_count = params
 
@@ -220,7 +251,7 @@ async def get_all_review_tasks_paginated(
             rows = await conn.fetch(query_string, *params_for_query)
             total_record = await conn.fetchrow(count_query_string, *params_for_count)
             total = total_record['total'] if total_record else 0
-            
+
             results = []
             for row in rows:
                 r = dict(row)
@@ -233,6 +264,8 @@ async def get_all_review_tasks_paginated(
                 elif r.get('task_type') == 'match_suggestion':
                     r['media_id'] = r.get('match_media_id')
                 results.append(r)
+
+            logger.info(f"Fetched {len(results)} review tasks for {total} unique matches (page {page}, size {size})")
             return results, total
         except Exception as e:
             logger.exception(f"Error fetching paginated and enriched review tasks: {e}")

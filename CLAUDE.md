@@ -6,6 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Run any Python script with venv/Scripts/python.exe
 
+The .env file is in the root directory, use dotenv and load any credentials you need from there
+
 ### NEVER ASSUME - Always Verify
 - **NEVER ASSUME** a function or method exists without verifying its actual implementation
 - Always trace back to where functions/methods are created or imported before using them
@@ -14,6 +16,21 @@ Run any Python script with venv/Scripts/python.exe
   2. What parameters it accepts
   3. What it returns
 - Use Grep or Read tools to confirm function signatures and implementations
+
+### NEVER DUPLICATE - Always Reuse
+- **NEVER CREATE** a new function/method if one already exists in the codebase
+- **ALWAYS IMPORT** existing functions rather than recreating them
+- Before writing new code, search for existing implementations:
+  1. Use Grep to find similar function names
+  2. Check if functionality already exists
+  3. Import and reuse existing code
+- **WHY THIS MATTERS**:
+  - Prevents code duplication (DRY principle violation)
+  - Avoids maintenance nightmares (bugs fixed in only one place)
+  - Ensures consistency across the codebase
+  - Makes the system easier to understand and debug
+  - Single source of truth for each piece of functionality
+- If you find yourself writing similar logic to existing code, STOP and import instead
 
 ### Database Schema Source of Truth
 - **`podcast_outreach/database/schema.py`** is the CENTRAL SOURCE OF TRUTH for database structure
@@ -157,9 +174,20 @@ The system requires:
 
 ### Embedding System
 - Chunked text embeddings for semantic search
-- Episode transcript analysis for content matching
+- **CRITICAL WORKFLOW**:
+  1. Source Content → AI Summary (via MediaTranscriber.summarize_transcript)
+     - Uses `transcript` if available (full episode transcription)
+     - Falls back to `episode_summary` if no transcript exists
+     - **NEVER** skip AI summary generation - it's essential for quality embeddings
+  2. AI Summary → Embeddings (via ChunkedEmbeddingService)
+  3. **NEVER** embed raw transcripts directly - always use AI summary
+- AI summaries condense source content into key semantic content (400-600 words)
+- Embeddings generated from **ONLY AI summary** (title + ai_episode_summary)
 - Stored in `episode_embeddings` table with vector similarity search
-- Used for advanced podcast-client matching
+- Used for semantic episode matching in campaign workflows
+- **Two paths for AI summary generation**:
+  - Episodes with transcript: Full transcription → AI summary
+  - Episodes without transcript: Episode summary → AI summary
 
 ## Common Development Tasks
 
