@@ -586,11 +586,13 @@ async def create_manual_pitch(
             "pitch_gen_id": created_pitch_gen['pitch_gen_id'],
             "pitch_state": "ready_to_send",  # Manual pitches are immediately ready to send
             "client_approval_status": "approved",  # Manual pitches are pre-approved by the creator
-            "created_by": f"user_{user.get('person_id', 'unknown')}",
             "recipient_email": recipient_email  # Include recipient email
         }
-        
-        created_pitch = await pitch_queries.create_pitch_in_db(pitch_data)
+
+        # Extract person_id from authenticated user for audit trail
+        user_person_id = user.get('person_id')
+
+        created_pitch = await pitch_queries.create_pitch_in_db(pitch_data, created_by=user_person_id)
         if not created_pitch:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

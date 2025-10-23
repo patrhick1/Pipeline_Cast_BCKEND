@@ -9,14 +9,24 @@ from podcast_outreach.database.connection import get_db_pool
 
 logger = get_logger(__name__)
 
-async def create_placement_in_db(placement_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+async def create_placement_in_db(placement_data: Dict[str, Any], created_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """
+    Creates a new placement record in the database.
+
+    Args:
+        placement_data: Dictionary containing placement data
+        created_by: person_id of the user who created this placement (for audit trail)
+
+    Returns:
+        The created placement record as a dictionary, or None on failure
+    """
     query = """
     INSERT INTO placements (
         campaign_id, media_id, current_status, status_ts, meeting_date,
         call_date, outreach_topic, recording_date, go_live_date, follow_up_date,
-        episode_link, notes, system_messages, pitch_id, email_thread
+        episode_link, notes, system_messages, pitch_id, email_thread, created_by
     ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
     ) RETURNING *;
     """
     pool = await get_db_pool()
@@ -39,7 +49,8 @@ async def create_placement_in_db(placement_data: Dict[str, Any]) -> Optional[Dic
                 placement_data.get('notes'),
                 json.dumps(placement_data.get('system_messages', [])) if placement_data.get('system_messages') else '[]',
                 placement_data.get('pitch_id'),
-                json.dumps(placement_data.get('email_thread', [])) if placement_data.get('email_thread') else '[]'
+                json.dumps(placement_data.get('email_thread', [])) if placement_data.get('email_thread') else '[]',
+                created_by  # Audit trail: who created this placement
             )
             logger.info(f"Placement created: {row.get('placement_id')}")
             return dict(row) if row else None
@@ -58,10 +69,25 @@ async def get_placement_by_id(placement_id: int) -> Optional[Dict[str, Any]]:
             logger.exception(f"Error fetching placement {placement_id}: {e}")
             raise
 
-async def update_placement_in_db(placement_id: int, update_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+async def update_placement_in_db(placement_id: int, update_data: Dict[str, Any], updated_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """
+    Updates a placement record in the database.
+
+    Args:
+        placement_id: The ID of the placement to update
+        update_data: Dictionary of fields to update
+        updated_by: person_id of the user who updated this placement (for audit trail)
+
+    Returns:
+        The updated placement record as a dictionary, or None on failure
+    """
     if not update_data:
         logger.warning(f"No update data provided for placement {placement_id}.")
         return await get_placement_by_id(placement_id)
+
+    # Add updated_by to update_data if provided
+    if updated_by is not None:
+        update_data = {**update_data, 'updated_by': updated_by}
 
     set_clauses = []
     values = []
@@ -122,71 +148,44 @@ async def get_placements_for_campaign(campaign_id: uuid.UUID) -> List[Dict[str, 
             logger.exception(f"Error fetching placements for campaign {campaign_id}: {e}")
             return []
 
-async def get_placements_paginated(
-    campaign_id: Optional[uuid.UUID] = None,
-    page: int = 1,
-    size: int = 20
-) -> Tuple[List[Dict[str, Any]], int]:
-    """Fetches placements with pagination, optionally filtered by campaign_id."""
-    offset = (page - 1) * size
-    
-    base_query = "FROM placements"
-    conditions = []
-    params = []
-    
-    if campaign_id:
-        conditions.append(f"campaign_id = ${len(params) + 1}")
-        params.append(campaign_id)
-        
-    where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
-    
-    query = f"""
-        SELECT * {base_query} {where_clause}
-        ORDER BY created_at DESC
-        LIMIT ${len(params) + 1} OFFSET ${len(params) + 2};
-    """
-    params.extend([size, offset])
-    
-    count_query = f"SELECT COUNT(*) AS total {base_query} {where_clause};"
-    count_params = params[:-2] # Exclude limit and offset for count
-
-    pool = await get_db_pool()
-    async with pool.acquire() as conn:
-        try:
-            rows = await conn.fetch(query, *params)
-            total_record = await conn.fetchrow(count_query, *count_params)
-            total = total_record['total'] if total_record else 0
-            return [dict(row) for row in rows], total
-        except Exception as e:
-            logger.exception(f"Error fetching paginated placements: {e}")
-            return [], 0
-
 async def get_placements_for_person_paginated(
     person_id: int,
     campaign_id: Optional[uuid.UUID] = None, # Optional: further filter by specific campaign of this person
     status: Optional[str] = None, # Optional: filter by placement status
+    search: Optional[str] = None, # Optional: search by podcast name or campaign name
     page: int = 1,
     size: int = 20
 ) -> Tuple[List[Dict[str, Any]], int]:
     """Fetches placements for all campaigns belonging to a specific person, with pagination and filtering."""
     offset = (page - 1) * size
-    
+
     base_query = """
         FROM placements p
         JOIN campaigns c ON p.campaign_id = c.campaign_id
-        WHERE c.person_id = $1
     """
+
+    # Add media join if search is needed
+    if search:
+        base_query += " LEFT JOIN media m ON p.media_id = m.media_id"
+
+    base_query += " WHERE c.person_id = $1"
+
     params = [person_id]
-    
+
     conditions = []
     if campaign_id:
         conditions.append(f"p.campaign_id = ${len(params) + 1}")
         params.append(campaign_id)
-    
+
     if status:
         conditions.append(f"p.current_status = ${len(params) + 1}")
         params.append(status)
-        
+
+    if search:
+        search_pattern = f"%{search}%"
+        conditions.append(f"(m.name ILIKE ${len(params) + 1} OR c.campaign_name ILIKE ${len(params) + 1})")
+        params.append(search_pattern)
+
     where_clause_additional = " AND " + " AND ".join(conditions) if conditions else ""
 
     query = f"""
@@ -195,7 +194,7 @@ async def get_placements_for_person_paginated(
         LIMIT ${len(params) + 1} OFFSET ${len(params) + 2};
     """
     params.extend([size, offset])
-    
+
     count_query = f"SELECT COUNT(p.*) AS total {base_query} {where_clause_additional};"
     count_params = params[:-2]
 
@@ -524,13 +523,15 @@ async def count_live_episodes(
 async def get_placements_paginated( # Modified to accept person_id_for_campaign_filter
     campaign_id: Optional[uuid.UUID] = None,
     person_id_for_campaign_filter: Optional[int] = None, # New parameter
+    status: Optional[str] = None, # Filter by placement status
+    search: Optional[str] = None, # Search across podcast name, client name, campaign name
     page: int = 1,
     size: int = 20,
     sort_by: str = "created_at",
     sort_order: str = "DESC"
 ) -> Tuple[List[Dict[str, Any]], int]:
     offset = (page - 1) * size
-    
+
     valid_sort_columns = ["created_at", "status_ts", "meeting_date", "recording_date", "go_live_date"]
     if sort_by not in valid_sort_columns:
         sort_by = "created_at"
@@ -540,27 +541,55 @@ async def get_placements_paginated( # Modified to accept person_id_for_campaign_
     base_query_from = "FROM placements p"
     conditions = []
     params = []
-    
+
+    # Track if tables are already joined to avoid duplicate joins
+    campaigns_joined = False
+    media_joined = False
+    people_joined = False
+
     if person_id_for_campaign_filter is not None:
         base_query_from += " JOIN campaigns c ON p.campaign_id = c.campaign_id"
+        campaigns_joined = True
         conditions.append(f"c.person_id = ${len(params) + 1}")
         params.append(person_id_for_campaign_filter)
 
     if campaign_id: # Can be used in conjunction with person_id_for_campaign_filter
         conditions.append(f"p.campaign_id = ${len(params) + 1}")
         params.append(campaign_id)
-        
+
+    # Status filter
+    if status:
+        conditions.append(f"p.current_status = ${len(params) + 1}")
+        params.append(status)
+
+    # Search filter - search across podcast name, client name, and campaign name
+    if search:
+        # Need to join campaigns, media, and people tables for search
+        if not campaigns_joined:
+            base_query_from += " JOIN campaigns c ON p.campaign_id = c.campaign_id"
+            campaigns_joined = True
+
+        base_query_from += " LEFT JOIN media m ON p.media_id = m.media_id"
+        media_joined = True
+
+        base_query_from += " LEFT JOIN people pe ON c.person_id = pe.person_id"
+        people_joined = True
+
+        search_pattern = f"%{search}%"
+        conditions.append(f"(m.name ILIKE ${len(params) + 1} OR pe.full_name ILIKE ${len(params) + 1} OR c.campaign_name ILIKE ${len(params) + 1})")
+        params.append(search_pattern)
+
     where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
-    
+
     query = f"""
         {base_query_select} {base_query_from} {where_clause}
         ORDER BY p.{sort_by} {sort_order_sql} NULLS LAST
         LIMIT ${len(params) + 1} OFFSET ${len(params) + 2};
     """
     params.extend([size, offset])
-    
+
     count_query = f"SELECT COUNT(p.*) AS total {base_query_from} {where_clause};"
-    count_params = params[:-2] 
+    count_params = params[:-2]
 
     pool = await get_db_pool()
     async with pool.acquire() as conn:

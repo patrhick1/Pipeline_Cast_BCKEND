@@ -55,18 +55,18 @@ def _process_campaign_row(row: dict, campaign_id: Optional[uuid.UUID] = None) ->
     
     return processed_row
 
-async def create_campaign_in_db(campaign_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+async def create_campaign_in_db(campaign_data: Dict[str, Any], created_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
     query = """
     INSERT INTO campaigns (
         campaign_id, person_id, attio_client_id, campaign_name, campaign_type,
         campaign_bio, campaign_angles, campaign_keywords, questionnaire_keywords,
-        gdoc_keywords, compiled_social_posts, podcast_transcript_content, 
-        compiled_articles_content, mock_interview_transcript, start_date, end_date, 
+        gdoc_keywords, compiled_social_posts, podcast_transcript_content,
+        compiled_articles_content, mock_interview_transcript, start_date, end_date,
         goal_note, media_kit_content, instantly_campaign_id, ideal_podcast_description,
-        questionnaire_responses
+        questionnaire_responses, created_by
     ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 
-        $17, $18, $19, $20, $21
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+        $17, $18, $19, $20, $21, $22
     ) RETURNING *;
     """
     pool = await get_db_pool()
@@ -90,27 +90,28 @@ async def create_campaign_in_db(campaign_data: Dict[str, Any]) -> Optional[Dict[
 
             row = await conn.fetchrow(
                 query,
-                campaign_data['campaign_id'], 
-                campaign_data['person_id'], 
+                campaign_data['campaign_id'],
+                campaign_data['person_id'],
                 campaign_data.get('attio_client_id'),
-                campaign_data['campaign_name'], 
+                campaign_data['campaign_name'],
                 campaign_data.get('campaign_type'),
-                campaign_data.get('campaign_bio'), 
-                campaign_data.get('campaign_angles'), 
+                campaign_data.get('campaign_bio'),
+                campaign_data.get('campaign_angles'),
                 keywords,
                 campaign_data.get('questionnaire_keywords', []) or [],
                 campaign_data.get('gdoc_keywords', []) or [],
-                campaign_data.get('compiled_social_posts'), 
+                campaign_data.get('compiled_social_posts'),
                 campaign_data.get('podcast_transcript_content'),
-                campaign_data.get('compiled_articles_content'), 
+                campaign_data.get('compiled_articles_content'),
                 campaign_data.get('mock_interview_transcript'),
-                campaign_data.get('start_date'), 
+                campaign_data.get('start_date'),
                 campaign_data.get('end_date'),
-                campaign_data.get('goal_note'), 
+                campaign_data.get('goal_note'),
                 campaign_data.get('media_kit_content'),
                 campaign_data.get('instantly_campaign_id'),
                 campaign_data.get('ideal_podcast_description'),
-                q_responses_json_str
+                q_responses_json_str,
+                created_by  # Audit trail: who created this campaign
             )
             logger.info(f"Campaign created: {campaign_data.get('campaign_id')}")
             return dict(row) if row else None
@@ -241,10 +242,14 @@ async def get_all_campaigns_from_db(
             # Consider re-raising or returning empty list based on desired error handling
             raise
 
-async def update_campaign(campaign_id: uuid.UUID, update_fields: Dict[str, Any], pool: Optional[asyncpg.Pool] = None) -> Optional[Dict[str, Any]]:
+async def update_campaign(campaign_id: uuid.UUID, update_fields: Dict[str, Any], updated_by: Optional[int] = None, pool: Optional[asyncpg.Pool] = None) -> Optional[Dict[str, Any]]:
     if not update_fields:
         logger.warning(f"No update data for campaign {campaign_id}. Fetching current.")
         return await get_campaign_by_id(campaign_id)
+
+    # Add updated_by to update_fields if provided
+    if updated_by is not None:
+        update_fields = {**update_fields, 'updated_by': updated_by}
 
     set_clauses = []
     values = []
@@ -438,7 +443,7 @@ async def update_campaign_status(campaign_id: uuid.UUID, status: str, status_mes
 
 async def update_campaign_questionnaire_data(campaign_id: str, questionnaire_data: Dict[str, Any],
                                            mock_interview_transcript: str, questionnaire_keywords: List[str],
-                                           ideal_podcast_description: str) -> bool:
+                                           ideal_podcast_description: str, updated_by: Optional[int] = None) -> bool:
     """Update campaign with questionnaire/chatbot data"""
     query = """
     UPDATE campaigns
@@ -446,7 +451,8 @@ async def update_campaign_questionnaire_data(campaign_id: str, questionnaire_dat
         mock_interview_transcript = $2,
         questionnaire_keywords = $3,
         ideal_podcast_description = $4,
-        campaign_keywords = COALESCE(campaign_keywords, '{}') || $3
+        campaign_keywords = COALESCE(campaign_keywords, '{}') || $3,
+        updated_by = $6
     WHERE campaign_id = $5
     RETURNING campaign_id;
     """
@@ -457,12 +463,13 @@ async def update_campaign_questionnaire_data(campaign_id: str, questionnaire_dat
             questionnaire_json = json.dumps(questionnaire_data) if isinstance(questionnaire_data, dict) else questionnaire_data
             
             row = await conn.fetchrow(
-                query, 
+                query,
                 questionnaire_json,
                 mock_interview_transcript,
                 questionnaire_keywords,
                 ideal_podcast_description,
-                uuid.UUID(campaign_id)
+                uuid.UUID(campaign_id),
+                updated_by  # Audit trail: who updated questionnaire data
             )
             
             if row:
@@ -473,7 +480,7 @@ async def update_campaign_questionnaire_data(campaign_id: str, questionnaire_dat
             logger.exception(f"Error updating campaign questionnaire data: {e}")
             raise
 
-async def update_campaign_keywords(campaign_id: str, keywords: List[str]) -> bool:
+async def update_campaign_keywords(campaign_id: str, keywords: List[str], updated_by: Optional[int] = None) -> bool:
     """Update campaign keywords (auto-save from chatbot)"""
     query = """
     UPDATE campaigns
@@ -489,22 +496,23 @@ async def update_campaign_keywords(campaign_id: str, keywords: List[str]) -> boo
                 "SELECT campaign_keywords FROM campaigns WHERE campaign_id = $1",
                 uuid.UUID(campaign_id)
             )
-            
+
             if existing:
                 all_keywords = list(existing) + keywords
                 unique_keywords = list(dict.fromkeys(all_keywords))  # Remove duplicates
             else:
                 unique_keywords = keywords
-            
+
             # Update with unique keywords
             update_query = """
             UPDATE campaigns
-            SET campaign_keywords = $1
+            SET campaign_keywords = $1,
+                updated_by = $3
             WHERE campaign_id = $2
             RETURNING campaign_id;
             """
-            
-            row = await conn.fetchrow(update_query, unique_keywords, uuid.UUID(campaign_id))
+
+            row = await conn.fetchrow(update_query, unique_keywords, uuid.UUID(campaign_id), updated_by)
             
             if row:
                 logger.info(f"Updated keywords for campaign {campaign_id}: {len(unique_keywords)} total")
@@ -514,14 +522,15 @@ async def update_campaign_keywords(campaign_id: str, keywords: List[str]) -> boo
             logger.exception(f"Error updating campaign keywords: {e}")
             raise
 
-async def update_campaign_smart_send_settings(campaign_id: uuid.UUID, settings: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+async def update_campaign_smart_send_settings(campaign_id: uuid.UUID, settings: Dict[str, Any], updated_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
     """Updates the smart send settings for a specific campaign."""
     query = """
     UPDATE campaigns
     SET smart_send_enabled = $1,
         smart_send_days = $2,
         smart_send_start_time = $3,
-        smart_send_end_time = $4
+        smart_send_end_time = $4,
+        updated_by = $6
     WHERE campaign_id = $5
     RETURNING *;
     """
@@ -534,7 +543,8 @@ async def update_campaign_smart_send_settings(campaign_id: uuid.UUID, settings: 
                 settings['days'],
                 settings['start_time'],
                 settings['end_time'],
-                campaign_id
+                campaign_id,
+                updated_by  # Audit trail: who updated smart send settings
             )
             if row:
                 logger.info(f"Updated Smart Send settings for campaign {campaign_id}")

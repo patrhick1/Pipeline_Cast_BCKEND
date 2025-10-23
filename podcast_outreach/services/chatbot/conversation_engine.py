@@ -257,12 +257,16 @@ class ConversationEngine:
             )
             
             # Update campaign with all data
+            # Extract person_id from conversation for audit trail
+            updated_by_person_id = conv.get('person_id')
+
             await campaign_queries.update_campaign_questionnaire_data(
                 str(conv['campaign_id']),
                 questionnaire_data,
                 transcript,
                 questionnaire_keywords,
-                ideal_description
+                ideal_description,
+                updated_by=updated_by_person_id
             )
             
             # Mark conversation as completed

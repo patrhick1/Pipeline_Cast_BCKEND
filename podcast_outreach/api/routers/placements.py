@@ -298,6 +298,8 @@ async def get_my_placements(
 async def list_placements_api(
     campaign_id: Optional[uuid.UUID] = Query(None, description="Filter by campaign ID"),
     person_id: Optional[int] = Query(None, description="Filter by client's person ID (for client view)"),
+    status: Optional[str] = Query(None, description="Filter by placement status"),
+    search: Optional[str] = Query(None, description="Search by podcast name, client name, or campaign name"),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
     user: dict = Depends(get_current_user)
@@ -317,7 +319,7 @@ async def list_placements_api(
         client_person_id = user.get("person_id")
         if not client_person_id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Client ID not found in session.")
-        
+
         # If a campaign_id is also provided by client, ensure it belongs to them
         if campaign_id:
             campaign = await campaign_queries.get_campaign_by_id(campaign_id)
@@ -325,22 +327,22 @@ async def list_placements_api(
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to this campaign's placements.")
             # Fetch for specific campaign of the client
             placements_from_db, total_count = await placement_queries.get_placements_paginated(
-                campaign_id=campaign_id, page=page, size=size
+                campaign_id=campaign_id, status=status, search=search, page=page, size=size
             )
         else:
             # Fetch all placements for all campaigns of this client
             placements_from_db, total_count = await placement_queries.get_placements_for_person_paginated(
-                person_id=client_person_id, page=page, size=size
+                person_id=client_person_id, status=status, search=search, page=page, size=size
             )
     elif user.get("role") in ["admin", "staff"]:
         # Admin/Staff can filter by campaign_id or person_id, or get all
         if person_id: # Admin wants to see placements for a specific client
              placements_from_db, total_count = await placement_queries.get_placements_for_person_paginated(
-                person_id=person_id, campaign_id_filter=campaign_id, page=page, size=size
+                person_id=person_id, campaign_id=campaign_id, status=status, search=search, page=page, size=size
             )
         else: # Admin wants to see for a specific campaign or all campaigns
             placements_from_db, total_count = await placement_queries.get_placements_paginated(
-                campaign_id=campaign_id, page=page, size=size # if campaign_id is None, gets all
+                campaign_id=campaign_id, status=status, search=search, page=page, size=size
             )
     else:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
@@ -418,8 +420,11 @@ async def update_placement_api(placement_id: int, placement_update_data: Placeme
         # Check if status is being updated to create history
         status_changed = "current_status" in update_data and update_data["current_status"] != current_placement.get("current_status")
 
+        # Extract person_id from authenticated user for audit trail
+        user_person_id = user.get('person_id')
+
         # Update all fields (including status if provided)
-        updated_db_placement = await placement_queries.update_placement_in_db(placement_id, update_data)
+        updated_db_placement = await placement_queries.update_placement_in_db(placement_id, update_data, updated_by=user_person_id)
 
         # If status changed, create status history
         if status_changed:

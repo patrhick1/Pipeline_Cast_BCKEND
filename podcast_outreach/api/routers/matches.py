@@ -543,8 +543,11 @@ async def reject_match_suggestion_api(
             "reviewed_by": user.get("user_id"),
             "reviewed_at": "NOW()"
         }
-        
-        updated_suggestion = await match_queries.update_match_suggestion_in_db(match_id, update_data)
+
+        # Extract person_id from authenticated user for audit trail
+        user_person_id = user.get('person_id')
+
+        updated_suggestion = await match_queries.update_match_suggestion_in_db(match_id, update_data, rejected_by=user_person_id)
         if not updated_suggestion:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update match suggestion.")
         
@@ -600,7 +603,10 @@ async def delete_match_suggestion_api(match_id: int, user: dict = Depends(get_ad
 async def approve_match_suggestion_api(match_id: int, user: dict = Depends(get_current_user)):
     """Approve a match suggestion and create a pitch review task. Staff or Admin access required."""
     try:
-        approved_match = await match_queries.approve_match_and_create_pitch_task(match_id)
+        # Extract person_id from authenticated user for audit trail
+        user_person_id = user.get('person_id')
+
+        approved_match = await match_queries.approve_match_and_create_pitch_task(match_id, approved_by=user_person_id)
         if not approved_match:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Match suggestion with ID {match_id} not found.")
         return MatchSuggestionInDB(**approved_match)

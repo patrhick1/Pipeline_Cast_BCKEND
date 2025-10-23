@@ -429,12 +429,14 @@ async def nylas_webhook_events(
                                     }]
                                 }
                                 
-                                placement = await placement_queries.create_placement_in_db(placement_data)
+                                # Webhook-created placements use created_by = -1 (system)
+                                placement = await placement_queries.create_placement_in_db(placement_data, created_by=-1)
                                 if placement:
-                                    # Update pitch with placement reference
+                                    # Update pitch with placement reference (system update)
                                     await pitch_queries.update_pitch_in_db(
                                         pitch_in_thread['pitch_id'],
-                                        {"placement_id": placement['placement_id']}
+                                        {"placement_id": placement['placement_id']},
+                                        updated_by=-1
                                     )
                                     logger.info(f"Auto-created placement {placement['placement_id']} for reply in thread {thread_id}")
 

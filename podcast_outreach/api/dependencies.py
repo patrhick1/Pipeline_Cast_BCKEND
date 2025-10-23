@@ -161,6 +161,18 @@ def get_admin_user(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=403, detail="Admin privileges required")
     return user
 
+def get_admin_only_user(request: Request) -> Dict[str, Any]:
+    """
+    Dependency function to ensure the current user has ONLY 'admin' role.
+    Unlike get_admin_user, this explicitly excludes staff users.
+    Used for sensitive operations like AI cost analytics that should only be visible to admins.
+    """
+    user = get_current_user(request)
+    if user.get("role") != "admin":
+        logger.warning(f"User '{user.get('username')}' with role '{user.get('role')}' attempted admin-only access (staff excluded).")
+        raise HTTPException(status_code=403, detail="Admin-only privileges required. This area is not accessible to staff.")
+    return user
+
 def get_staff_user(request: Request) -> Dict[str, Any]:
     """
     Dependency function to ensure the current user has 'staff' or 'admin' role.

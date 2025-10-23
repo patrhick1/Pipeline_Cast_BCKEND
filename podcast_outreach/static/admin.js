@@ -2458,3 +2458,10 @@ async function processRefund(personId) {
         hideLoading();
     }
 }
+
+// AI Cost Analytics
+function loadAICostAnalytics() {
+    // Redirect to dedicated AI cost analytics dashboard
+    // This is a full-page dashboard, not loaded into the admin content area
+    window.location.href = '/ai-usage/dashboard';
+}

@@ -8,7 +8,7 @@ from podcast_outreach.database.connection import get_db_pool
 
 logger = logging.getLogger(__name__)
 
-async def create_pitch_in_db(pitch_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+async def create_pitch_in_db(pitch_data: Dict[str, Any], created_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
     """
     Inserts a new pitch record into the database.
 
@@ -17,8 +17,10 @@ async def create_pitch_in_db(pitch_data: Dict[str, Any]) -> Optional[Dict[str, A
                     Expected keys: campaign_id (UUID), media_id (int), attempt_no (int),
                     match_score (float), matched_keywords (List[str]), outreach_type (str),
                     subject_line (str), body_snippet (str), pitch_gen_id (int),
-                    pitch_state (str), client_approval_status (str), created_by (str),
+                    pitch_state (str), client_approval_status (str),
                     instantly_lead_id (Optional[str]), recipient_email (Optional[str]).
+        created_by: person_id of the user who created this pitch (for audit trail).
+                    Use -1 for system, -2 for system_ai, or actual user person_id.
 
     Returns:
         The created pitch record as a dictionary, or None on failure.
@@ -55,7 +57,7 @@ async def create_pitch_in_db(pitch_data: Dict[str, Any]) -> Optional[Dict[str, A
                 pitch_data.get('placement_id'),
                 pitch_data.get('pitch_state', 'generated'),
                 pitch_data.get('client_approval_status', 'pending_review'),
-                pitch_data.get('created_by', 'system'),
+                created_by,  # Use parameter instead of hardcoded 'system'
                 pitch_data.get('instantly_lead_id'),
                 pitch_data.get('recipient_email'),  # New field
                 pitch_data.get('email_provider', 'nylas')  # Default to nylas since we only use Nylas
@@ -80,11 +82,22 @@ async def get_pitch_by_id(pitch_id: int) -> Optional[Dict[str, Any]]:
             logger.exception(f"Error fetching pitch {pitch_id}: {e}")
             raise
 
-async def update_pitch_in_db(pitch_id: int, update_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Updates a pitch record."""
+async def update_pitch_in_db(pitch_id: int, update_data: Dict[str, Any], updated_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """
+    Updates a pitch record.
+
+    Args:
+        pitch_id: The ID of the pitch to update
+        update_data: Dictionary of fields to update
+        updated_by: person_id of the user who updated this pitch (for audit trail)
+    """
     if not update_data:
         logger.warning(f"No update data provided for pitch {pitch_id}.")
         return await get_pitch_by_id(pitch_id)
+
+    # Add updated_by to update_data if provided
+    if updated_by is not None:
+        update_data = {**update_data, 'updated_by': updated_by}
 
     set_clauses = []
     values = []

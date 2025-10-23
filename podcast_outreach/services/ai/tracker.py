@@ -33,8 +33,8 @@ logger = get_logger(__name__)
 COST_RATES = {
     # OpenAI models
     'gpt-4o-2024-08-06': {
-        'input': 0.0025,  # Per 1K input tokens
-        'output': 0.010  # Per 1K output tokens
+        'input': 0.005,  # Per 1K input tokens ($5.00 per 1M)
+        'output': 0.015  # Per 1K output tokens ($15.00 per 1M)
     },
     'gpt-5-mini-2025-08-07': {
         'input': 0.00025,  # Per 1K input tokens ($0.25 per 1M)
@@ -402,6 +402,31 @@ class AIUsageTracker:
         }
         
         return report
+
+    async def get_campaign_cost_breakdown(self,
+                                           campaign_id: uuid.UUID,
+                                           start_date: Optional[str] = None,
+                                           end_date: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Get complete end-to-end AI cost breakdown for a campaign.
+        Wrapper around database query function for convenience.
+
+        Args:
+            campaign_id: UUID of the campaign to analyze
+            start_date: Optional start date (ISO format string) for filtering
+            end_date: Optional end date (ISO format string) for filtering
+
+        Returns:
+            Dictionary with complete cost breakdown by workflow stage
+        """
+        start_dt = datetime.fromisoformat(start_date).date() if start_date else None
+        end_dt = datetime.fromisoformat(end_date).date() if end_date else None
+
+        return await ai_usage_queries.get_campaign_cost_breakdown(
+            campaign_id=campaign_id,
+            start_date=start_dt,
+            end_date=end_dt
+        )
 
 # Create a global instance that can be imported throughout the application
 tracker = AIUsageTracker()# Placeholder for AI usage tracker 

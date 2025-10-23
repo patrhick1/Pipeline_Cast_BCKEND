@@ -16,10 +16,14 @@ class QuotaExceededError(Exception):
     """Raised when a client has exceeded their weekly match quota."""
     pass
 
-async def create_match_suggestion_in_db(suggestion: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+async def create_match_suggestion_in_db(suggestion: Dict[str, Any], created_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
     """
     Insert a match suggestion, but only if the client has not exceeded their weekly quota.
     Returns the created suggestion or raises QuotaExceededError if the limit is reached.
+
+    Args:
+        suggestion: Dictionary containing match suggestion data
+        created_by: person_id of the user who created this match (for audit trail)
     """
 
     # Parameters for the check and insert
@@ -35,9 +39,9 @@ async def create_match_suggestion_in_db(suggestion: Dict[str, Any]) -> Optional[
     INSERT INTO match_suggestions (
         campaign_id, media_id, match_score, matched_keywords, ai_reasoning, status,
         client_approved, approved_at, vetting_score, vetting_reasoning,
-        vetting_checklist, last_vetted_at, best_matching_episode_id
+        vetting_checklist, last_vetted_at, best_matching_episode_id, created_by
     )
-    SELECT $1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14
+    SELECT $1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15
     FROM pre_check
     WHERE pre_check.can_create = TRUE
     RETURNING *;
@@ -79,7 +83,8 @@ async def create_match_suggestion_in_db(suggestion: Dict[str, Any]) -> Optional[
                 suggestion.get("vetting_reasoning"),           # $11
                 vetting_checklist_json,                        # $12
                 suggestion.get("last_vetted_at"),              # $13
-                suggestion.get("best_matching_episode_id")     # $14
+                suggestion.get("best_matching_episode_id"),    # $14
+                created_by                                     # $15 - Audit trail
             )
 
             if row:
@@ -145,10 +150,28 @@ async def get_match_suggestions_for_campaign_from_db(campaign_id: uuid.UUID, ski
             logger.exception(f"Error fetching match suggestions for campaign {campaign_id}: {e}")
             raise
 
-async def update_match_suggestion_in_db(match_id: int, update_fields: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+async def update_match_suggestion_in_db(match_id: int, update_fields: Dict[str, Any], updated_by: Optional[int] = None, rejected_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """
+    Updates a match suggestion record.
+
+    Args:
+        match_id: The ID of the match suggestion to update
+        update_fields: Dictionary of fields to update
+        updated_by: person_id of the user who updated this match (for audit trail - general updates)
+        rejected_by: person_id of the user who rejected this match (for audit trail - when status='rejected')
+
+    Returns:
+        The updated match suggestion record as a dictionary, or None on failure
+    """
     if not update_fields:
         logger.warning(f"No update data for match suggestion {match_id}. Fetching current.")
         return await get_match_suggestion_by_id_from_db(match_id)
+
+    # Add audit trail fields if provided
+    if updated_by is not None:
+        update_fields = {**update_fields, 'updated_by': updated_by}
+    if rejected_by is not None:
+        update_fields = {**update_fields, 'rejected_by': rejected_by}
 
     set_clauses = []
     values = []
@@ -206,13 +229,23 @@ async def get_match_suggestion_by_campaign_and_media_ids(campaign_id: uuid.UUID,
             logger.exception(f"Error fetching match suggestion for campaign {campaign_id} and media {media_id}: {e}")
             raise
 
-async def approve_match_and_create_pitch_task(match_id: int) -> Optional[Dict[str, Any]]:
-    """Mark a match suggestion as approved and create a pitch review task."""
+async def approve_match_and_create_pitch_task(match_id: int, approved_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """
+    Mark a match suggestion as approved and create a pitch review task.
+
+    Args:
+        match_id: The ID of the match suggestion to approve
+        approved_by: person_id of the user who approved this match (for audit trail)
+
+    Returns:
+        The approved match suggestion record as a dictionary, or None on failure
+    """
     update_query = """
     UPDATE match_suggestions
     SET client_approved = TRUE,
         status = 'approved',
-        approved_at = NOW()
+        approved_at = NOW(),
+        approved_by = $2
     WHERE match_id = $1
     RETURNING *;
     """
@@ -220,7 +253,7 @@ async def approve_match_and_create_pitch_task(match_id: int) -> Optional[Dict[st
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         try:
-            row = await conn.fetchrow(update_query, match_id)
+            row = await conn.fetchrow(update_query, match_id, approved_by)
             if not row:
                 return None
             match = dict(row)

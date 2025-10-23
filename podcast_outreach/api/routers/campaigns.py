@@ -86,7 +86,10 @@ async def create_campaign_api(
                 detail=f"Cannot create campaigns for {person_role} users. Campaigns can only be created for client users."
             )
 
-        created_db_campaign = await campaign_queries.create_campaign_in_db(campaign_dict)
+        # Extract person_id from authenticated admin user for audit trail
+        admin_person_id = user.get('person_id')
+
+        created_db_campaign = await campaign_queries.create_campaign_in_db(campaign_dict, created_by=admin_person_id)
         if not created_db_campaign:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to create campaign in database.")
         
@@ -241,7 +244,10 @@ async def update_campaign_api(campaign_id: uuid.UUID, campaign_update: CampaignU
             if not person_exists:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Person with ID {update_data['person_id']} does not exist.")
 
-        updated_db_campaign = await campaign_queries.update_campaign(campaign_id, update_data)
+        # Extract person_id from authenticated admin user for audit trail
+        admin_person_id = user.get('person_id')
+
+        updated_db_campaign = await campaign_queries.update_campaign(campaign_id, update_data, updated_by=admin_person_id)
         if not updated_db_campaign:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Campaign with ID {campaign_id} not found or update failed.")
         return CampaignInDB(**updated_db_campaign)
@@ -285,7 +291,10 @@ async def update_my_campaign_api(
                 logger.warning(f"Client {user.get('person_id')} attempted to update restricted field '{field}' on campaign {campaign_id}")
     
     try:
-        updated_db_campaign = await campaign_queries.update_campaign(campaign_id, update_data)
+        # Extract person_id from authenticated user for audit trail
+        user_person_id = user.get('person_id')
+
+        updated_db_campaign = await campaign_queries.update_campaign(campaign_id, update_data, updated_by=user_person_id)
         if not updated_db_campaign:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Campaign update failed.")
         return CampaignInDB(**updated_db_campaign)
@@ -346,10 +355,14 @@ async def configure_smart_send_api(
             "smart_send_start_time": time(start_hour, start_minute),
             "smart_send_end_time": time(end_hour, end_minute)
         }
-        updated_campaign = await campaign_queries.update_campaign(campaign_id, update_data)
+
+        # Extract person_id from authenticated user for audit trail
+        user_person_id = user.get('person_id')
+
+        updated_campaign = await campaign_queries.update_campaign(campaign_id, update_data, updated_by=user_person_id)
         if not updated_campaign:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update Smart Send settings.")
-        
+
         return CampaignInDB(**updated_campaign)
     except Exception as e:
         logger.exception(f"Error configuring Smart Send for campaign {campaign_id}: {e}")
@@ -472,11 +485,14 @@ async def save_campaign_questionnaire_draft_api(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to save draft for this campaign")
 
     update_payload = {"questionnaire_responses": draft_data.questionnaire_data}
-    
+
+    # Extract person_id from authenticated user for audit trail
+    user_person_id = user.get('person_id')
+
     try:
-        updated_campaign = await campaign_queries.update_campaign(campaign_id, update_payload)
+        updated_campaign = await campaign_queries.update_campaign(campaign_id, update_payload, updated_by=user_person_id)
         if not updated_campaign:
-            # This case might indicate an issue with update_campaign or data itself, 
+            # This case might indicate an issue with update_campaign or data itself,
             # though get_campaign_by_id right before should have caught non-existence.
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to save questionnaire draft.")
         return CampaignInDB(**updated_campaign)
@@ -571,8 +587,11 @@ async def admin_update_auto_discovery(
         update_data['auto_discovery_status'] = 'disabled'
     
     try:
+        # Extract person_id from authenticated admin user for audit trail
+        admin_person_id = user.get('person_id')
+
         # Update the campaign
-        updated_campaign = await campaign_queries.update_campaign(campaign_id, update_data)
+        updated_campaign = await campaign_queries.update_campaign(campaign_id, update_data, updated_by=admin_person_id)
         if not updated_campaign:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

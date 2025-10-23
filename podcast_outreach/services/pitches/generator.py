@@ -860,7 +860,8 @@ class PitchGeneratorService:
                 "send_ready_bool": False,
                 "follow_up_delay_days": follow_up_delay_days
             }
-            created_pitch_gen = await pitch_gen_queries.create_pitch_generation_in_db(pitch_gen_data)
+            # AI-generated pitch, so generated_by = -2 (System AI)
+            created_pitch_gen = await pitch_gen_queries.create_pitch_generation_in_db(pitch_gen_data, generated_by=-2)
             if not created_pitch_gen:
                 result["message"] = "Failed to save pitch generation to database."
                 return result
@@ -881,10 +882,10 @@ class PitchGeneratorService:
                 "body_snippet": email_body[:250],
                 "pitch_gen_id": created_pitch_gen['pitch_gen_id'],
                 "pitch_state": "generated",
-                "client_approval_status": "pending_review",
-                "created_by": "system_ai"
+                "client_approval_status": "pending_review"
             }
-            created_pitch = await pitch_queries.create_pitch_in_db(pitch_data)
+            # AI-generated pitches use created_by = -2 (system_ai)
+            created_pitch = await pitch_queries.create_pitch_in_db(pitch_data, created_by=-2)
             if not created_pitch:
                 result["message"] = "Failed to save initial pitch record to database."
                 return result

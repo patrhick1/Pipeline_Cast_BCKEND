@@ -558,7 +558,8 @@ def create_match_suggestions(conn):
         -- Audit trail fields
         created_by INTEGER REFERENCES people(person_id),
         approved_by INTEGER REFERENCES people(person_id),
-        rejected_by INTEGER REFERENCES people(person_id)
+        rejected_by INTEGER REFERENCES people(person_id),
+        updated_by INTEGER REFERENCES people(person_id)
     );
     CREATE INDEX IF NOT EXISTS idx_match_suggestions_campaign_id ON match_suggestions (campaign_id);
     CREATE INDEX IF NOT EXISTS idx_match_suggestions_media_id ON match_suggestions (media_id);
@@ -574,9 +575,11 @@ def create_match_suggestions(conn):
     CREATE INDEX IF NOT EXISTS idx_match_suggestions_created_by ON match_suggestions (created_by);
     CREATE INDEX IF NOT EXISTS idx_match_suggestions_approved_by ON match_suggestions (approved_by);
     CREATE INDEX IF NOT EXISTS idx_match_suggestions_rejected_by ON match_suggestions (rejected_by);
+    CREATE INDEX IF NOT EXISTS idx_match_suggestions_updated_by ON match_suggestions (updated_by);
     COMMENT ON COLUMN match_suggestions.created_by IS 'Person ID who created this match suggestion (for audit trail)';
     COMMENT ON COLUMN match_suggestions.approved_by IS 'Person ID who approved this match suggestion (for audit trail)';
     COMMENT ON COLUMN match_suggestions.rejected_by IS 'Person ID who rejected this match suggestion (for audit trail)';
+    COMMENT ON COLUMN match_suggestions.updated_by IS 'Person ID who last updated this match suggestion (for audit trail)';
     """
     execute_sql(conn, sql_statement)
     print("Table MATCH_SUGGESTIONS created/ensured.")
@@ -883,8 +886,10 @@ def create_pitches_table(conn):
         placement_id INTEGER REFERENCES placements(placement_id) ON DELETE SET NULL, -- Renamed from booking_id
         pitch_state VARCHAR(100),
         client_approval_status VARCHAR(100),
-        created_by TEXT,
         created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        -- Audit trail fields
+        created_by INTEGER REFERENCES people(person_id),
+        updated_by INTEGER REFERENCES people(person_id),
         -- Nylas fields
         nylas_message_id VARCHAR(255),
         nylas_thread_id VARCHAR(255),
@@ -918,7 +923,12 @@ def create_pitches_table(conn):
     -- Scheduler indexes
     CREATE INDEX IF NOT EXISTS idx_pitches_sequence_status ON public.pitches (sequence_status);
     CREATE INDEX IF NOT EXISTS idx_pitches_scheduled_sends ON public.pitches (pitch_state, scheduled_send_at) WHERE pitch_state = 'scheduled';
+    -- Audit trail indexes
+    CREATE INDEX IF NOT EXISTS idx_pitches_created_by ON pitches (created_by);
+    CREATE INDEX IF NOT EXISTS idx_pitches_updated_by ON pitches (updated_by);
     COMMENT ON COLUMN public.pitches.sequence_status IS 'The status of the entire pitch sequence (thread). Values: active, replied, completed.';
+    COMMENT ON COLUMN public.pitches.created_by IS 'Person ID who created this pitch (for audit trail)';
+    COMMENT ON COLUMN public.pitches.updated_by IS 'Person ID who last updated this pitch (for audit trail)';
     """
     execute_sql(conn, sql_statement)
     print("Table PITCHES created/ensured.")

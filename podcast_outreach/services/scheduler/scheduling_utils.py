@@ -155,10 +155,10 @@ async def schedule_all_remaining_followups(
                 "sequence_status": "active",
                 "recipient_email": recipient_email,
                 "subject_line": pitch.get('subject_line', ''),
-                "body_snippet": (pitch.get('final_text') or pitch.get('draft_text', ''))[:250],
-                "created_by": "system"
+                "body_snippet": (pitch.get('final_text') or pitch.get('draft_text', ''))[:250]
             }
-            pitch_record = await pitch_queries.create_pitch_in_db(pitch_data)
+            # Scheduler-created pitches use created_by = -1 (system)
+            pitch_record = await pitch_queries.create_pitch_in_db(pitch_data, created_by=-1)
             if not pitch_record:
                 logger.warning(f"Failed to create pitch record for follow-up {pitch.get('pitch_gen_id')}")
                 continue
@@ -282,10 +282,10 @@ async def schedule_single_followup_pitch(pitch_gen_id: int) -> Dict[str, Any]:
             "sequence_status": "active",
             "recipient_email": recipient_email,
             "subject_line": pitch_gen.get('subject_line', ''),
-            "body_snippet": (pitch_gen.get('final_text') or pitch_gen.get('draft_text', ''))[:250],
-            "created_by": "system"
+            "body_snippet": (pitch_gen.get('final_text') or pitch_gen.get('draft_text', ''))[:250]
         }
-        pitch_record = await pitch_queries.create_pitch_in_db(pitch_data)
+        # Scheduler-created pitches use created_by = -1 (system)
+        pitch_record = await pitch_queries.create_pitch_in_db(pitch_data, created_by=-1)
         if not pitch_record:
             return {
                 "success": False,

@@ -190,10 +190,10 @@ class PitchSenderServiceV2:
                     "body_snippet": (pitch_gen.get('final_text') or pitch_gen.get('draft_text'))[:500],
                     "pitch_state": "draft",
                     "email_provider": "nylas",
-                    "created_by": "system",
                     "recipient_email": media_data.get('contact_email')  # Copy from media by default
                 }
-                pitch_record = await pitch_queries.create_pitch_in_db(pitch_data)
+                # System-created pitches use created_by = -1 (system)
+                pitch_record = await pitch_queries.create_pitch_in_db(pitch_data, created_by=-1)
 
             # Send via Nylas
             result = await self._send_via_nylas(

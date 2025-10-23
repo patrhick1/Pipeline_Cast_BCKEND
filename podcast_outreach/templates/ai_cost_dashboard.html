@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Cost Analytics - Admin Dashboard</title>
+    <link rel="stylesheet" href="/static/styles.css">
+    <link rel="stylesheet" href="/static/ai_analytics.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+</head>
+<body>
+    <div class="dashboard-container">
+        <header class="dashboard-header">
+            <div class="header-content">
+                <h1>🤖 AI Cost Analytics Dashboard</h1>
+                <div class="header-info">
+                    <span class="user-badge">{{ username }}</span>
+                    <span class="role-badge admin-only">ADMIN ONLY</span>
+                    <a href="/admin-dashboard" class="btn btn-secondary">← Back to Admin</a>
+                    <a href="/logout" class="btn btn-logout">Logout</a>
+                </div>
+            </div>
+        </header>
+
+        <!-- Key Metrics Cards -->
+        <section class="metrics-section">
+            <div class="metrics-grid">
+                <div class="metric-card cost-30d">
+                    <div class="metric-icon">📊</div>
+                    <div class="metric-content">
+                        <h3>Last 30 Days</h3>
+                        <p class="metric-value">${{ "%.2f"|format(cost_30d) }}</p>
+                        <span class="metric-label">AI Spend</span>
+                    </div>
+                </div>
+
+                <div class="metric-card cost-90d">
+                    <div class="metric-icon">📈</div>
+                    <div class="metric-content">
+                        <h3>Last 90 Days</h3>
+                        <p class="metric-value">${{ "%.2f"|format(cost_90d) }}</p>
+                        <span class="metric-label">AI Spend</span>
+                    </div>
+                </div>
+
+                <div class="metric-card cost-all-time">
+                    <div class="metric-icon">💰</div>
+                    <div class="metric-content">
+                        <h3>All Time</h3>
+                        <p class="metric-value">${{ "%.2f"|format(cost_all_time) }}</p>
+                        <span class="metric-label">Total AI Spend</span>
+                    </div>
+                </div>
+
+                <div class="metric-card campaigns-count">
+                    <div class="metric-icon">🎯</div>
+                    <div class="metric-content">
+                        <h3>Active Campaigns</h3>
+                        <p class="metric-value">{{ total_campaigns }}</p>
+                        <span class="metric-label">With AI Activity</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Campaign Cost Explorer -->
+        <section class="table-section">
+            <div class="section-header">
+                <h2>📋 Campaign Cost Explorer</h2>
+                <div class="table-controls">
+                    <input type="text" id="campaignSearch" placeholder="Search by Campaign ID..." class="search-input">
+                    <button onclick="exportToCSV()" class="btn btn-export">📥 Export CSV</button>
+                </div>
+            </div>
+
+            <div class="table-container">
+                <table class="cost-table" id="campaignTable">
+                    <thead>
+                        <tr>
+                            <th onclick="sortTable(0)">Campaign ID <span class="sort-icon">⇅</span></th>
+                            <th onclick="sortTable(1)">Total Cost <span class="sort-icon">⇅</span></th>
+                            <th onclick="sortTable(2)">AI Calls <span class="sort-icon">⇅</span></th>
+                            <th onclick="sortTable(3)">Tokens Used <span class="sort-icon">⇅</span></th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for campaign in campaigns %}
+                        <tr>
+                            <td class="campaign-id-cell">
+                                <code>{{ campaign.campaign_id[:8] }}...</code>
+                            </td>
+                            <td class="cost-cell">${{ "%.2f"|format(campaign.total_cost) }}</td>
+                            <td>{{ "{:,}".format(campaign.total_calls) }}</td>
+                            <td>{{ "{:,}".format(campaign.total_tokens) }}</td>
+                            <td>
+                                <button onclick="viewCampaignDetails('{{ campaign.campaign_id }}')" class="btn btn-small btn-primary">
+                                    📊 View Details
+                                </button>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Media Cost Lookup -->
+        <section class="lookup-section">
+            <div class="section-header">
+                <h2>🎙️ Podcast/Media Cost Lookup</h2>
+                <p class="section-subtitle">Search for AI costs by podcast/media ID</p>
+            </div>
+
+            <div class="lookup-form">
+                <div class="form-group">
+                    <label for="mediaIdInput">Media ID:</label>
+                    <input type="number" id="mediaIdInput" placeholder="Enter media ID (e.g., 12345)" class="form-input">
+                </div>
+                <div class="form-group">
+                    <label for="mediaCampaignFilter">Filter by Campaign (optional):</label>
+                    <input type="text" id="mediaCampaignFilter" placeholder="Campaign UUID" class="form-input">
+                </div>
+                <button onclick="lookupMediaCost()" class="btn btn-primary">🔍 Search</button>
+            </div>
+
+            <div id="mediaResults" class="results-container" style="display: none;">
+                <!-- Results will be inserted here by JavaScript -->
+            </div>
+        </section>
+
+        <!-- Quick Actions -->
+        <section class="actions-section">
+            <div class="section-header">
+                <h2>⚡ Quick Actions</h2>
+            </div>
+
+            <div class="actions-grid">
+                <button onclick="window.location.href='/ai-usage?format=json'" class="action-card">
+                    <div class="action-icon">📄</div>
+                    <h3>View Raw Data</h3>
+                    <p>Access JSON API directly</p>
+                </button>
+
+                <button onclick="window.location.href='/ai-usage?format=csv'" class="action-card">
+                    <div class="action-icon">📊</div>
+                    <h3>Download CSV</h3>
+                    <p>Export full usage logs</p>
+                </button>
+
+                <button onclick="window.location.href='/ai-usage/storage-status'" class="action-card">
+                    <div class="action-icon">💾</div>
+                    <h3>Storage Status</h3>
+                    <p>View system status</p>
+                </button>
+
+                <button onclick="refreshData()" class="action-card">
+                    <div class="action-icon">🔄</div>
+                    <h3>Refresh Data</h3>
+                    <p>Reload dashboard</p>
+                </button>
+            </div>
+        </section>
+
+        <!-- Footer -->
+        <footer class="dashboard-footer">
+            <p>Last Updated: {{ timestamp }}</p>
+            <p>⚠️ <strong>Admin-Only Area</strong> - This dashboard contains sensitive cost data</p>
+        </footer>
+    </div>
+
+    <!-- Modal for Campaign Details -->
+    <div id="detailsModal" class="modal" style="display: none;">
+        <div class="modal-content">
+            <span class="close" onclick="closeModal()">&times;</span>
+            <div id="modalContent">
+                <!-- Content loaded dynamically -->
+            </div>
+        </div>
+    </div>
+
+    <!-- Loading Overlay -->
+    <div id="loadingOverlay" class="loading-overlay" style="display: none;">
+        <div class="spinner"></div>
+        <p>Loading data...</p>
+    </div>
+
+    <script src="/static/ai_analytics.js"></script>
+</body>
+</html>

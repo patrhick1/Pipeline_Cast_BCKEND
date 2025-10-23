@@ -14,13 +14,17 @@ class PlacementService:
     Service for managing placements.
     """
 
-    async def create_placement(self, placement_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    async def create_placement(self, placement_data: Dict[str, Any], created_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """
         Creates a new placement and a corresponding status history record.
+
+        Args:
+            placement_data: Dictionary containing placement data
+            created_by: person_id of the user who created this placement (for audit trail)
         """
         try:
             # Create the placement
-            created_placement = await placement_queries.create_placement_in_db(placement_data)
+            created_placement = await placement_queries.create_placement_in_db(placement_data, created_by=created_by)
             if not created_placement:
                 return None
 
@@ -37,9 +41,15 @@ class PlacementService:
             logger.exception(f"Error creating placement: {e}")
             return None
 
-    async def update_placement_status(self, placement_id: int, new_status: str, changed_by: Optional[str] = "system") -> Optional[Dict[str, Any]]:
+    async def update_placement_status(self, placement_id: int, new_status: str, changed_by: Optional[str] = "system", updated_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """
         Updates the status of a placement and creates a status history record.
+
+        Args:
+            placement_id: The placement ID to update
+            new_status: The new status value
+            changed_by: Username/identifier (legacy parameter)
+            updated_by: person_id of the user who updated this placement (for audit trail)
         """
         try:
             # Get the current placement to find the old status
@@ -54,7 +64,7 @@ class PlacementService:
                 "current_status": new_status,
                 "status_ts": datetime.now(timezone.utc)
             }
-            updated_placement = await placement_queries.update_placement_in_db(placement_id, update_data)
+            updated_placement = await placement_queries.update_placement_in_db(placement_id, update_data, updated_by=updated_by)
 
             # Create the status history record
             await self.create_status_history(

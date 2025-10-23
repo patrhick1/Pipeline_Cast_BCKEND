@@ -27,6 +27,9 @@
                 <li><a href="#" onclick="loadClientManagement()" class="nav-link">Client Management</a></li>
                 <li><a href="#" onclick="loadPerformancePackages()" class="nav-link">Performance Packages</a></li>
                 <li><a href="#" onclick="loadMediaKitTools()" class="nav-link">Media Kit Tools</a></li>
+                {% if role == "admin" %}
+                <li><a href="#" onclick="loadAICostAnalytics()" class="nav-link">AI Cost Analytics</a></li>
+                {% endif %}
             </ul>
         </nav>
 
@@ -45,6 +48,9 @@
                             <li><button onclick="loadClientManagement()" class="action-btn">Create Client Account</button></li>
                             <li><button onclick="loadMediaKitTools()" class="action-btn">Generate Media Kit</button></li>
                             <li><button onclick="triggerBulkEnrichment()" class="action-btn">Trigger Bulk Enrichment</button></li>
+                            {% if role == "admin" %}
+                            <li><button onclick="loadAICostAnalytics()" class="action-btn">💰 AI Cost Analytics</button></li>
+                            {% endif %}
                         </ul>
                     </div>
                 </div>

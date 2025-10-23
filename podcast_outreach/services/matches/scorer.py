@@ -276,8 +276,7 @@ class DetermineFitProcessor:
                     execution_time=execution_time,
                     endpoint="langchain.llm.ainvoke",
                     related_media_id=related_media_id, # Use media_id for tracking
-                    related_campaign_id=related_campaign_id, # Add campaign_id for tracking
-                    related_match_suggestion_id=match_suggestion_id # Add match_suggestion_id for tracking
+                    related_campaign_id=related_campaign_id # Add campaign_id for tracking
                 )
             
             return assessment_result, token_info, execution_time
