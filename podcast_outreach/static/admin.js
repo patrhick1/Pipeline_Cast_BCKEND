@@ -80,8 +80,28 @@ let serverSearchTerm = '';
 let serverFilters = {
     filter_priority: '',
     sort_by: 'priority',
-    sort_order: 'asc'
+    sort_order: 'asc',
+    campaign_id: ''  // Campaign filter for media management
 };
+
+// Cache for campaigns list
+let campaignsCache = null;
+
+// Helper function to load campaigns for dropdown
+async function loadCampaignsForFilter() {
+    if (campaignsCache) {
+        return campaignsCache;
+    }
+
+    try {
+        const campaigns = await apiCall('/campaigns?limit=500');
+        campaignsCache = campaigns;
+        return campaigns;
+    } catch (error) {
+        console.error('Error loading campaigns:', error);
+        return [];
+    }
+}
 
 // Load Media Management
 async function loadMediaManagement(page = 1, search = '', filters = null) {
@@ -111,6 +131,10 @@ async function loadMediaManagement(page = 1, search = '', filters = null) {
         if (activeFilters.sort_order) {
             url += `&sort_order=${activeFilters.sort_order}`;
         }
+        // Add campaign filter - CRITICAL for fixing host name bottleneck
+        if (activeFilters.campaign_id) {
+            url += `&campaign_id=${activeFilters.campaign_id}`;
+        }
 
         const data = await apiCall(url);
         currentData = data;
@@ -118,7 +142,13 @@ async function loadMediaManagement(page = 1, search = '', filters = null) {
 
         // Estimate total count
         totalMediaCount = search ? (data.length < serverItemsPerPage ? skip + data.length : 1000) : 50000;
-        
+
+        // Load campaigns for filter dropdown
+        const campaigns = await loadCampaignsForFilter();
+        const campaignOptions = campaigns.map(c =>
+            `<option value="${c.campaign_id}">${escapeHtml(c.campaign_name || 'Unnamed Campaign')}</option>`
+        ).join('');
+
         const content = `
             <div class="data-table-container">
                 <div class="table-header">
@@ -129,6 +159,10 @@ async function loadMediaManagement(page = 1, search = '', filters = null) {
                             <button onclick="performServerSearch()" class="btn btn-sm">Search</button>
                             <button onclick="clearServerSearch()" class="btn btn-sm">Clear</button>
                         </div>
+                        <select class="filter-select" id="campaignFilter" onchange="applyServerFilters()" title="Filter by campaign - shows only media associated with selected campaign">
+                            <option value="">All Campaigns</option>
+                            ${campaignOptions}
+                        </select>
                         <select class="filter-select" id="priorityFilter" onchange="applyServerFilters()">
                             <option value="">All Priorities</option>
                             <option value="problem">⚠️ Problem Media</option>
@@ -157,6 +191,7 @@ async function loadMediaManagement(page = 1, search = '', filters = null) {
                                 <th class="sortable" onclick="sortTable('host_names_confidence')">Confidence</th>
                                 <th class="sortable" onclick="sortTable('contact_email')">Email</th>
                                 <th class="sortable" onclick="sortTable('website')">Website</th>
+                                <th>Social Media</th>
                                 <th class="sortable" onclick="sortTable('quality_score')">Quality Score</th>
                                 <th class="sortable" onclick="sortTable('api_source')">Source</th>
                                 <th>Actions</th>
@@ -172,6 +207,22 @@ async function loadMediaManagement(page = 1, search = '', filters = null) {
         `;
 
         document.getElementById('mainContent').innerHTML = content;
+
+        // Restore filter selections after DOM is rendered
+        const campaignFilter = document.getElementById('campaignFilter');
+        const priorityFilter = document.getElementById('priorityFilter');
+        const sortByFilter = document.getElementById('sortByFilter');
+
+        if (campaignFilter && activeFilters.campaign_id) {
+            campaignFilter.value = activeFilters.campaign_id;
+        }
+        if (priorityFilter && activeFilters.filter_priority) {
+            priorityFilter.value = activeFilters.filter_priority;
+        }
+        if (sortByFilter && activeFilters.sort_by) {
+            sortByFilter.value = activeFilters.sort_by;
+        }
+
         // Using server-side pagination for media
     } catch (error) {
         console.error('Error loading media:', error);
@@ -345,6 +396,7 @@ function renderMediaRows(data) {
             <td>${formatConfidence(item.host_names_confidence)}</td>
             <td class="editable" onclick="quickEdit(${item.media_id}, 'contact_email', '${escapeHtml(item.contact_email || '')}')">${escapeHtml(item.contact_email || '')}</td>
             <td class="editable" onclick="quickEdit(${item.media_id}, 'website', '${escapeHtml(item.website || '')}')">${escapeHtml(item.website || '')}</td>
+            <td>${formatSocialMedia(item)}</td>
             <td>${item.quality_score ? item.quality_score.toFixed(2) : 'N/A'}</td>
             <td>${item.api_source || 'N/A'}</td>
             <td>
@@ -353,6 +405,46 @@ function renderMediaRows(data) {
             </td>
         </tr>
     `).join('');
+}
+
+// Helper function to format social media info
+function formatSocialMedia(media) {
+    const socialPlatforms = [];
+
+    if (media.podcast_twitter_url) {
+        const followers = media.twitter_followers ? `${formatNumber(media.twitter_followers)}` : '';
+        socialPlatforms.push(`<a href="${escapeHtml(media.podcast_twitter_url)}" target="_blank" title="Twitter${followers ? ': ' + followers + ' followers' : ''}" style="margin-right: 5px;">🐦${followers ? ` ${followers}` : ''}</a>`);
+    }
+    if (media.podcast_linkedin_url) {
+        const connections = media.linkedin_connections ? `${formatNumber(media.linkedin_connections)}` : '';
+        socialPlatforms.push(`<a href="${escapeHtml(media.podcast_linkedin_url)}" target="_blank" title="LinkedIn${connections ? ': ' + connections + ' connections' : ''}" style="margin-right: 5px;">💼${connections ? ` ${connections}` : ''}</a>`);
+    }
+    if (media.podcast_instagram_url) {
+        const followers = media.instagram_followers ? `${formatNumber(media.instagram_followers)}` : '';
+        socialPlatforms.push(`<a href="${escapeHtml(media.podcast_instagram_url)}" target="_blank" title="Instagram${followers ? ': ' + followers + ' followers' : ''}" style="margin-right: 5px;">📷${followers ? ` ${followers}` : ''}</a>`);
+    }
+    if (media.podcast_facebook_url) {
+        const likes = media.facebook_likes ? `${formatNumber(media.facebook_likes)}` : '';
+        socialPlatforms.push(`<a href="${escapeHtml(media.podcast_facebook_url)}" target="_blank" title="Facebook${likes ? ': ' + likes + ' likes' : ''}" style="margin-right: 5px;">👍${likes ? ` ${likes}` : ''}</a>`);
+    }
+    if (media.podcast_youtube_url) {
+        const subs = media.youtube_subscribers ? `${formatNumber(media.youtube_subscribers)}` : '';
+        socialPlatforms.push(`<a href="${escapeHtml(media.podcast_youtube_url)}" target="_blank" title="YouTube${subs ? ': ' + subs + ' subscribers' : ''}" style="margin-right: 5px;">📺${subs ? ` ${subs}` : ''}</a>`);
+    }
+    if (media.podcast_tiktok_url) {
+        const followers = media.tiktok_followers ? `${formatNumber(media.tiktok_followers)}` : '';
+        socialPlatforms.push(`<a href="${escapeHtml(media.podcast_tiktok_url)}" target="_blank" title="TikTok${followers ? ': ' + followers + ' followers' : ''}" style="margin-right: 5px;">🎵${followers ? ` ${followers}` : ''}</a>`);
+    }
+
+    return socialPlatforms.length > 0 ? socialPlatforms.join('') : '<span style="color: #999;">No social</span>';
+}
+
+// Helper function to format large numbers (e.g., 1000 -> 1K)
+function formatNumber(num) {
+    if (!num) return '';
+    if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`;
+    if (num >= 1000) return `${(num / 1000).toFixed(1)}K`;
+    return num.toString();
 }
 
 function renderPeopleRows(data) {
@@ -710,8 +802,62 @@ async function editMedia(mediaId) {
             <label>Spotify ID</label>
             <input type="text" id="edit_podcast_spotify_id" value="${escapeHtml(media.podcast_spotify_id || '')}">
         </div>
+        <hr style="margin: 20px 0; border-top: 2px solid #e0e0e0;">
+        <h3 style="margin-bottom: 15px;">Social Media</h3>
+        <div class="form-group">
+            <label>Twitter URL</label>
+            <input type="url" id="edit_podcast_twitter_url" value="${escapeHtml(media.podcast_twitter_url || '')}" placeholder="https://twitter.com/podcast">
+        </div>
+        <div class="form-group">
+            <label>Twitter Followers</label>
+            <input type="number" id="edit_twitter_followers" value="${media.twitter_followers || ''}" placeholder="0">
+        </div>
+        <div class="form-group">
+            <label>LinkedIn URL</label>
+            <input type="url" id="edit_podcast_linkedin_url" value="${escapeHtml(media.podcast_linkedin_url || '')}" placeholder="https://linkedin.com/company/podcast">
+        </div>
+        <div class="form-group">
+            <label>LinkedIn Connections</label>
+            <input type="number" id="edit_linkedin_connections" value="${media.linkedin_connections || ''}" placeholder="0">
+        </div>
+        <div class="form-group">
+            <label>Instagram URL</label>
+            <input type="url" id="edit_podcast_instagram_url" value="${escapeHtml(media.podcast_instagram_url || '')}" placeholder="https://instagram.com/podcast">
+        </div>
+        <div class="form-group">
+            <label>Instagram Followers</label>
+            <input type="number" id="edit_instagram_followers" value="${media.instagram_followers || ''}" placeholder="0">
+        </div>
+        <div class="form-group">
+            <label>Facebook URL</label>
+            <input type="url" id="edit_podcast_facebook_url" value="${escapeHtml(media.podcast_facebook_url || '')}" placeholder="https://facebook.com/podcast">
+        </div>
+        <div class="form-group">
+            <label>Facebook Likes</label>
+            <input type="number" id="edit_facebook_likes" value="${media.facebook_likes || ''}" placeholder="0">
+        </div>
+        <div class="form-group">
+            <label>YouTube URL</label>
+            <input type="url" id="edit_podcast_youtube_url" value="${escapeHtml(media.podcast_youtube_url || '')}" placeholder="https://youtube.com/channel/...">
+        </div>
+        <div class="form-group">
+            <label>YouTube Subscribers</label>
+            <input type="number" id="edit_youtube_subscribers" value="${media.youtube_subscribers || ''}" placeholder="0">
+        </div>
+        <div class="form-group">
+            <label>TikTok URL</label>
+            <input type="url" id="edit_podcast_tiktok_url" value="${escapeHtml(media.podcast_tiktok_url || '')}" placeholder="https://tiktok.com/@podcast">
+        </div>
+        <div class="form-group">
+            <label>TikTok Followers</label>
+            <input type="number" id="edit_tiktok_followers" value="${media.tiktok_followers || ''}" placeholder="0">
+        </div>
+        <div class="form-group">
+            <label>Other Social URL</label>
+            <input type="url" id="edit_podcast_other_social_url" value="${escapeHtml(media.podcast_other_social_url || '')}" placeholder="https://...">
+        </div>
     `;
-    
+
     showModal('Edit Media', fields, async () => {
         const updateData = {
             name: document.getElementById('edit_name').value || null,
@@ -724,7 +870,21 @@ async function editMedia(mediaId) {
             category: document.getElementById('edit_category').value || null,
             language: document.getElementById('edit_language').value || null,
             itunes_id: document.getElementById('edit_itunes_id').value || null,
-            podcast_spotify_id: document.getElementById('edit_podcast_spotify_id').value || null
+            podcast_spotify_id: document.getElementById('edit_podcast_spotify_id').value || null,
+            // Social media fields
+            podcast_twitter_url: document.getElementById('edit_podcast_twitter_url').value || null,
+            twitter_followers: parseInt(document.getElementById('edit_twitter_followers').value) || null,
+            podcast_linkedin_url: document.getElementById('edit_podcast_linkedin_url').value || null,
+            linkedin_connections: parseInt(document.getElementById('edit_linkedin_connections').value) || null,
+            podcast_instagram_url: document.getElementById('edit_podcast_instagram_url').value || null,
+            instagram_followers: parseInt(document.getElementById('edit_instagram_followers').value) || null,
+            podcast_facebook_url: document.getElementById('edit_podcast_facebook_url').value || null,
+            facebook_likes: parseInt(document.getElementById('edit_facebook_likes').value) || null,
+            podcast_youtube_url: document.getElementById('edit_podcast_youtube_url').value || null,
+            youtube_subscribers: parseInt(document.getElementById('edit_youtube_subscribers').value) || null,
+            podcast_tiktok_url: document.getElementById('edit_podcast_tiktok_url').value || null,
+            tiktok_followers: parseInt(document.getElementById('edit_tiktok_followers').value) || null,
+            podcast_other_social_url: document.getElementById('edit_podcast_other_social_url').value || null
         };
         
         await updateMedia(mediaId, updateData);
@@ -1181,15 +1341,21 @@ async function clearServerSearch() {
     if (searchInput) {
         searchInput.value = '';
     }
-    await loadMediaManagement(1, '');
+    // Also reset all filters
+    serverFilters.campaign_id = '';
+    serverFilters.filter_priority = '';
+    serverFilters.sort_by = 'priority';
+    await loadMediaManagement(1, '', serverFilters);
 }
 
 // Apply server-side filters
 async function applyServerFilters() {
+    const campaignFilter = document.getElementById('campaignFilter');
     const priorityFilter = document.getElementById('priorityFilter');
     const sortByFilter = document.getElementById('sortByFilter');
 
     // Update global filter state
+    serverFilters.campaign_id = campaignFilter ? campaignFilter.value : '';
     serverFilters.filter_priority = priorityFilter ? priorityFilter.value : '';
     serverFilters.sort_by = sortByFilter ? sortByFilter.value : 'priority';
 

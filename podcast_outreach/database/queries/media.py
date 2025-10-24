@@ -84,7 +84,8 @@ async def get_all_media_from_db_prioritized(
     min_quality_score: Optional[float] = None,
     has_contact_email: Optional[bool] = None,
     min_confidence: Optional[float] = None,
-    max_enrichment_attempts: Optional[int] = None
+    max_enrichment_attempts: Optional[int] = None,
+    campaign_id: Optional[uuid.UUID] = None
 ) -> List[Dict[str, Any]]:
     """
     Get media with intelligent prioritization for admin review.
@@ -104,6 +105,7 @@ async def get_all_media_from_db_prioritized(
         has_contact_email: Filter by contact email presence
         min_confidence: Minimum host_names_confidence filter
         max_enrichment_attempts: Maximum enrichment attempts filter
+        campaign_id: Filter by campaign (shows only media associated with this campaign)
 
     Returns:
         List of media dictionaries with priority_tier field added
@@ -115,40 +117,47 @@ async def get_all_media_from_db_prioritized(
     params = []
     param_count = 1
 
+    # Campaign filter - CRITICAL for fixing host name bottleneck
+    # When filtering by campaign, only show media associated with that campaign
+    if campaign_id is not None:
+        where_clauses.append(f"m.media_id IN (SELECT media_id FROM campaign_media_discoveries WHERE campaign_id = ${param_count})")
+        params.append(campaign_id)
+        param_count += 1
+
     # Priority filter
     if filter_priority == "problem":
         where_clauses.append(
-            f"(host_enrichment_attempts >= 2 AND (host_names_confidence < 0.8 OR host_names_confidence IS NULL))"
+            f"(m.host_enrichment_attempts >= 2 AND (m.host_names_confidence < 0.8 OR m.host_names_confidence IS NULL))"
         )
     elif filter_priority == "low_confidence":
         where_clauses.append(
-            f"(host_enrichment_attempts < 2 AND (host_names_confidence < 0.8 OR host_names_confidence IS NULL))"
+            f"(m.host_enrichment_attempts < 2 AND (m.host_names_confidence < 0.8 OR m.host_names_confidence IS NULL))"
         )
     elif filter_priority == "good":
-        where_clauses.append(f"(host_names_confidence >= 0.8)")
+        where_clauses.append(f"(m.host_names_confidence >= 0.8)")
 
     # Quality score filter
     if min_quality_score is not None:
-        where_clauses.append(f"quality_score >= ${param_count}")
+        where_clauses.append(f"m.quality_score >= ${param_count}")
         params.append(min_quality_score)
         param_count += 1
 
     # Contact email filter
     if has_contact_email is not None:
         if has_contact_email:
-            where_clauses.append("contact_email IS NOT NULL AND contact_email != ''")
+            where_clauses.append("m.contact_email IS NOT NULL AND m.contact_email != ''")
         else:
-            where_clauses.append("(contact_email IS NULL OR contact_email = '')")
+            where_clauses.append("(m.contact_email IS NULL OR m.contact_email = '')")
 
     # Confidence filter
     if min_confidence is not None:
-        where_clauses.append(f"host_names_confidence >= ${param_count}")
+        where_clauses.append(f"m.host_names_confidence >= ${param_count}")
         params.append(min_confidence)
         param_count += 1
 
     # Enrichment attempts filter
     if max_enrichment_attempts is not None:
-        where_clauses.append(f"COALESCE(host_enrichment_attempts, 0) <= ${param_count}")
+        where_clauses.append(f"COALESCE(m.host_enrichment_attempts, 0) <= ${param_count}")
         params.append(max_enrichment_attempts)
         param_count += 1
 
@@ -164,46 +173,46 @@ async def get_all_media_from_db_prioritized(
         order_by_sql = """
         ORDER BY
             CASE
-                WHEN host_enrichment_attempts >= 2
-                     AND (host_names_confidence < 0.8 OR host_names_confidence IS NULL)
+                WHEN m.host_enrichment_attempts >= 2
+                     AND (m.host_names_confidence < 0.8 OR m.host_names_confidence IS NULL)
                 THEN 1  -- Problem media (TOP PRIORITY)
 
-                WHEN COALESCE(host_enrichment_attempts, 0) < 2
-                     AND (host_names_confidence < 0.8 OR host_names_confidence IS NULL)
+                WHEN COALESCE(m.host_enrichment_attempts, 0) < 2
+                     AND (m.host_names_confidence < 0.8 OR m.host_names_confidence IS NULL)
                 THEN 2  -- Low confidence (enrichable)
 
                 ELSE 3  -- Good media
             END ASC,
-            quality_score DESC NULLS LAST,
-            created_at DESC
+            m.quality_score DESC NULLS LAST,
+            m.created_at DESC
         """
     else:
         # Custom sorting
         sort_field_map = {
-            "quality_score": "quality_score",
-            "created_at": "created_at",
-            "host_names_confidence": "host_names_confidence",
-            "total_reach": "total_reach"
+            "quality_score": "m.quality_score",
+            "created_at": "m.created_at",
+            "host_names_confidence": "m.host_names_confidence",
+            "total_reach": "m.total_reach"
         }
-        sort_field = sort_field_map.get(sort_by, "created_at")
+        sort_field = sort_field_map.get(sort_by, "m.created_at")
         sort_dir = "DESC" if sort_order.lower() == "desc" else "ASC"
         order_by_sql = f"ORDER BY {sort_field} {sort_dir} NULLS LAST"
 
     # Build final query with priority_tier calculation
     query = f"""
-    SELECT *,
+    SELECT m.*,
         CASE
-            WHEN host_enrichment_attempts >= 2
-                 AND (host_names_confidence < 0.8 OR host_names_confidence IS NULL)
+            WHEN m.host_enrichment_attempts >= 2
+                 AND (m.host_names_confidence < 0.8 OR m.host_names_confidence IS NULL)
             THEN 1  -- Problem media
 
-            WHEN COALESCE(host_enrichment_attempts, 0) < 2
-                 AND (host_names_confidence < 0.8 OR host_names_confidence IS NULL)
+            WHEN COALESCE(m.host_enrichment_attempts, 0) < 2
+                 AND (m.host_names_confidence < 0.8 OR m.host_names_confidence IS NULL)
             THEN 2  -- Low confidence
 
             ELSE 3  -- Good media
         END as priority_tier
-    FROM media
+    FROM media m
     {where_sql}
     {order_by_sql}
     OFFSET ${param_count} LIMIT ${param_count + 1}
