@@ -435,8 +435,8 @@ async def update_placement_api(placement_id: int, placement_update_data: Placeme
                 person_id=user.get("person_id")
             )
 
-            # PERFORMANCE PACKAGE HOOK: Check if placement reached 'recorded' status
-            if update_data["current_status"] == 'recorded':
+            # PERFORMANCE PACKAGE HOOK: Check if placement reached 'scheduled' status
+            if update_data["current_status"] == 'scheduled':
                 try:
                     from podcast_outreach.database.queries.performance_packages import (
                         check_and_increment_package_placement

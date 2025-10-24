@@ -224,10 +224,10 @@ async def check_and_increment_package_placement(
     old_status: Optional[str] = None
 ) -> None:
     """
-    Check if placement reached 'recorded' status and increment package counter.
+    Check if placement reached 'scheduled' status and increment package counter.
 
-    SIMPLIFIED: Only counts 'recorded' status, no rollback logic.
-    When placement reaches 'recorded', increments counter and checks if guarantee is met.
+    SIMPLIFIED: Only counts 'scheduled' status, no rollback logic.
+    When placement reaches 'scheduled', increments counter and checks if guarantee is met.
 
     Args:
         conn: Database connection
@@ -236,8 +236,8 @@ async def check_and_increment_package_placement(
         old_status: Previous placement status (not used currently)
     """
     try:
-        # Only count 'recorded' status
-        if new_status != 'recorded':
+        # Only count 'scheduled' status
+        if new_status != 'scheduled':
             return
 
         # Get campaign and client info
@@ -285,8 +285,8 @@ async def check_and_increment_package_placement(
         if slack_service:
             await slack_service.send_message(
                 f"📊 Performance Package Progress: {client_profile['email']}\n"
-                f"Placements: {result['new_count']}/{result['guaranteed']} recorded\n"
-                f"Latest: Recorded placement #{result['new_count']}"
+                f"Placements: {result['new_count']}/{result['guaranteed']} scheduled\n"
+                f"Latest: Scheduled placement #{result['new_count']}"
             )
 
         # Check if guarantee met - auto-complete package
@@ -367,7 +367,7 @@ async def complete_performance_package(
             await slack_service.send_message(
                 f"✅ Performance Package Completed - Auto-Downgrade\n\n"
                 f"**Client:** {client_profile.get('email', 'Unknown')}\n"
-                f"**Placements Delivered:** {package_details.get('placements_delivered')}/{package_details.get('placements_guaranteed')} recorded\n"
+                f"**Placements Delivered:** {package_details.get('placements_delivered')}/{package_details.get('placements_guaranteed')} scheduled\n"
                 f"**Completion Date:** {package_details.get('completed_at')}\n"
                 f"**New Plan:** free (downgraded from paid_premium)\n"
                 f"**Action:** Client must purchase new package or subscription to continue"

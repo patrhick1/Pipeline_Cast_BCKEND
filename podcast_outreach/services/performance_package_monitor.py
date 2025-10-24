@@ -162,7 +162,7 @@ async def check_at_risk_packages(conn: asyncpg.Connection) -> List[Dict[str, Any
                     await slack_service.send_alert(
                         f"⚠️ Performance Package At Risk\n\n"
                         f"**Client:** {pkg['email']}\n"
-                        f"**Progress:** {pkg['delivered']}/{pkg['guaranteed']} recorded placements\n"
+                        f"**Progress:** {pkg['delivered']}/{pkg['guaranteed']} scheduled placements\n"
                         f"**Days Remaining:** {days_remaining}\n"
                         f"**Status:** Behind schedule\n"
                         f"**Needs:** {pkg['guaranteed'] - pkg['delivered']} more placements in {days_remaining} days\n\n"
@@ -225,7 +225,7 @@ async def check_urgent_packages(conn: asyncpg.Connection) -> List[Dict[str, Any]
                 await slack_service.send_alert(
                     f"🚨 URGENT: Performance Package Deadline Approaching\n\n"
                     f"**Client:** {pkg['email']}\n"
-                    f"**Progress:** {pkg['delivered']}/{pkg['guaranteed']} recorded placements\n"
+                    f"**Progress:** {pkg['delivered']}/{pkg['guaranteed']} scheduled placements\n"
                     f"**Days Remaining:** {days_remaining}\n"
                     f"**Shortfall:** {shortfall} placements\n"
                     f"**Likely Outcome:** Partial refund eligible\n\n"
@@ -337,7 +337,7 @@ async def auto_expire_past_deadline(conn: asyncpg.Connection) -> List[Dict[str, 
                 await slack_service.send_alert(
                     f"⏰ Performance Package Expired\n\n"
                     f"**Client:** {pkg['email']}\n"
-                    f"**Final Progress:** {delivered}/{guaranteed} recorded placements\n"
+                    f"**Final Progress:** {delivered}/{guaranteed} scheduled placements\n"
                     f"**Deadline:** {pkg['deadline'].strftime('%Y-%m-%d')}\n"
                     f"**Refund Eligibility:** {refund_eligibility.upper()}\n"
                     f"**Refund Amount:** {refund_display}\n"
@@ -359,14 +359,15 @@ async def auto_expire_past_deadline(conn: asyncpg.Connection) -> List[Dict[str, 
 
 async def send_daily_summary(conn: asyncpg.Connection) -> None:
     """
-    Send daily summary of all active performance packages.
+    Send summary for clients with 3+ scheduled placements.
 
-    Helps admin see overview of all packages at a glance.
+    Only sends when clients have reached 3 or more scheduled placements.
     """
     try:
         query = """
             SELECT
                 p.email,
+                p.person_id,
                 (cp.package_details->>'placements_delivered')::int as delivered,
                 (cp.package_details->>'placements_guaranteed')::int as guaranteed,
                 (cp.package_details->>'deadline')::timestamptz as deadline,
@@ -381,12 +382,28 @@ async def send_daily_summary(conn: asyncpg.Connection) -> None:
 
         packages = await conn.fetch(query)
 
+        # Filter packages: only include clients with 3+ scheduled placements
+        eligible_packages = []
+        for pkg in packages:
+            scheduled_count = await conn.fetchval("""
+                SELECT COUNT(*)
+                FROM placements pl
+                JOIN campaigns c ON pl.campaign_id = c.campaign_id
+                WHERE c.person_id = $1
+                AND pl.current_status = 'scheduled'
+            """, pkg['person_id'])
+
+            if scheduled_count >= 3:
+                eligible_packages.append({**dict(pkg), 'scheduled_count': scheduled_count})
+
+        packages = eligible_packages
+
         if not packages:
-            logger.info("No active performance packages - skipping daily summary")
+            logger.info("No clients with 3+ scheduled placements - skipping summary")
             return
 
         # Build summary message
-        summary_lines = ["📊 Daily Performance Package Summary\n"]
+        summary_lines = ["📊 Performance Package - 3+ Scheduled Placements\n"]
 
         for pkg in packages:
             days_remaining = (pkg['deadline'] - datetime.now(timezone.utc)).days
@@ -400,11 +417,11 @@ async def send_daily_summary(conn: asyncpg.Connection) -> None:
             on_track = "✅" if progress_pct >= time_progress_pct else "⚠️"
 
             summary_lines.append(
-                f"{on_track} **{pkg['email']}**: {pkg['delivered']}/{pkg['guaranteed']} "
-                f"({progress_pct}%) | {days_remaining}d left"
+                f"{on_track} **{pkg['email']}**: {pkg['delivered']}/{pkg['guaranteed']} delivered | "
+                f"{pkg['scheduled_count']} scheduled | {days_remaining}d left"
             )
 
-        summary_lines.append(f"\n**Total Active Packages:** {len(packages)}")
+        summary_lines.append(f"\n**Clients with 3+ Scheduled:** {len(packages)}")
 
         message = "\n".join(summary_lines)
 
