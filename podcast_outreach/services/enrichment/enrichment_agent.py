@@ -294,8 +294,15 @@ Return ONLY one word:
                 search_query = f"{target_name} for {query_for_target}"
 
             logger.debug(f"Tavily search for '{target_name}' for {podcast_api_id}. Query: '{search_query}'")
-            
-            tavily_response = await async_tavily_search(search_query, max_results=2, search_depth="advanced", include_answer=True)
+
+            tavily_response = await async_tavily_search(
+                search_query,
+                max_results=2,
+                search_depth="advanced",
+                include_answer=True,
+                workflow="podcast_info_discovery",
+                related_media_id=initial_data.get('media_id')
+            )
             await asyncio.sleep(0.25)
 
             search_output_for_gemini = f"Search Query for {target_name}: {search_query}\n"

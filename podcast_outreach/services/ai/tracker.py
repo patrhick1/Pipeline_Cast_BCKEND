@@ -79,6 +79,21 @@ COST_RATES = {
         'input': 0.0011,  # Per 1K input tokens
         'output': 0.0044  # Per 1K output tokens
     },
+    # Tavily Search API (credit-based pricing)
+    # Cost structure: Basic = 1 credit, Advanced = 2 credits per search
+    # Project plan: $30/month for 4,000 credits = $0.0075 per credit
+    # NOTE: Rate is $0.0075 per credit, multiplied by 1000 because calculate_cost() divides by 1000
+    # Credits are passed as tokens_in (1 for basic, 2 for advanced)
+    'tavily-advanced': {
+        'input': 7.5,  # $0.0075 per credit → 7.5 (×1000 for calculate_cost division)
+        'output': 0,   # Tavily has no output tokens
+        'credits_per_search': 2  # This is just documentation; actual credits passed via tokens_in
+    },
+    'tavily-basic': {
+        'input': 7.5,  # $0.0075 per credit → 7.5 (×1000 for calculate_cost division)
+        'output': 0,
+        'credits_per_search': 1  # This is just documentation; actual credits passed via tokens_in
+    },
     # Default fallback
     'default': {
         'input': 0.001,
@@ -286,7 +301,51 @@ class AIUsageTracker:
         except Exception as e:
             logger.error(f"Error logging AI usage to CSV: {e}", exc_info=True)
             # Don't raise - allow the calling process to continue even if logging fails
-    
+
+    async def log_tavily_usage(self,
+                               workflow: str,
+                               query: str,
+                               credits: int,
+                               search_depth: str,
+                               max_results: int = None,
+                               execution_time: float = 0.0,
+                               related_media_id: Optional[int] = None,
+                               related_campaign_id: Optional[uuid.UUID] = None,
+                               related_pitch_gen_id: Optional[int] = None,
+                               error: Optional[str] = None):
+        """
+        Log Tavily API usage.
+
+        Args:
+            workflow: The workflow/feature using Tavily (e.g., "podcast_info_discovery")
+            query: The search query sent to Tavily
+            credits: Number of credits consumed (1 for basic, 2 for advanced)
+            search_depth: "basic" or "advanced"
+            max_results: Number of results requested
+            execution_time: Time taken for the search in seconds
+            related_media_id: Optional media_id this search relates to
+            related_campaign_id: Optional campaign_id this search relates to
+            related_pitch_gen_id: Optional pitch_gen_id this search relates to
+            error: Optional error message if the search failed
+        """
+        # Map credits to model name
+        model = f"tavily-{search_depth}"  # e.g., "tavily-advanced" or "tavily-basic"
+
+        # Use existing log_usage method with Tavily-specific mapping
+        # Map credits to tokens_in (since Tavily uses credits, not tokens)
+        # This allows us to reuse the existing infrastructure
+        await self.log_usage(
+            workflow=workflow,
+            model=model,
+            tokens_in=credits,      # Store credits as "tokens_in"
+            tokens_out=0,           # Tavily doesn't have output tokens
+            execution_time=execution_time,
+            endpoint="tavily_search",
+            related_pitch_gen_id=related_pitch_gen_id,
+            related_campaign_id=related_campaign_id,
+            related_media_id=related_media_id
+        )
+
     async def generate_report(self, 
                               start_date: Optional[str] = None, 
                               end_date: Optional[str] = None,
