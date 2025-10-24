@@ -338,6 +338,20 @@ async def upsert_media_in_db(media_data: Dict[str, Any], pool: Optional[asyncpg.
                 # Clear the URL field
                 cleaned_data[field] = None
     
+    # Calculate total_reach from available audience metrics
+    # NOTE: Database trigger will also calculate this, but we include it here
+    # for completeness and to ensure consistency even if trigger is temporarily disabled
+    social_fields = ['twitter_followers', 'linkedin_connections', 'instagram_followers',
+                    'tiktok_followers', 'facebook_likes', 'youtube_subscribers', 'audience_size']
+    total_reach = 0
+    for field in social_fields:
+        value = cleaned_data.get(field)
+        if value and isinstance(value, (int, float)) and value > 0:
+            total_reach += int(value)
+
+    # Add total_reach to cleaned_data
+    cleaned_data['total_reach'] = total_reach
+
     # Define the full list of columns that can be inserted or updated.
     # This order MUST match the order of values provided in the query.
     cols = [
@@ -348,8 +362,8 @@ async def upsert_media_in_db(media_data: Dict[str, Any], pool: Optional[asyncpg.
         'podcast_twitter_url', 'podcast_linkedin_url', 'podcast_instagram_url',
         'podcast_facebook_url', 'podcast_youtube_url', 'podcast_tiktok_url',
         'podcast_other_social_url', 'host_names', 'last_enriched_timestamp',
+        'total_reach',  # Include calculated total_reach
         'imported_by'  # Audit trail - only set on INSERT
-        # Add any other columns from your schema that you want to manage through this upsert
     ]
 
     # Prepare values tuple, using .get(col, None) to prevent KeyErrors
@@ -674,40 +688,21 @@ async def update_media_enrichment_data(media_id: int, update_fields: Dict[str, A
     idx = 1
     for key, val in cleaned_fields.items():
         if key in ["media_id", "created_at", "updated_at", "last_enriched_timestamp"]: continue
-        
+
         # For JSONB fields, asyncpg needs JSON strings, not Python objects
         if key in jsonb_fields and val is not None:
             if isinstance(val, (list, dict)):
                 import json
                 val = json.dumps(val)
             # If it's already a string (pre-serialized JSON), leave it as is
-        
+
         set_clauses.append(f"{key} = ${idx}")
         values.append(val)
         idx += 1
-    
-    # Check if any social media or audience fields are being updated
-    social_fields = ['twitter_followers', 'linkedin_connections', 'instagram_followers', 
-                    'tiktok_followers', 'facebook_likes', 'youtube_subscribers', 'audience_size']
-    updating_social = any(field in cleaned_fields for field in social_fields)
-    
-    # If social/audience metrics are being updated, calculate total_reach
-    if updating_social:
-        # Get current values from database for fields not being updated
-        current_media = await get_media_by_id_from_db(media_id)
-        if current_media:
-            total_reach = 0
-            for field in social_fields:
-                # Use the new value if it's being updated, otherwise use existing value
-                value = cleaned_fields.get(field, current_media.get(field))
-                if value and isinstance(value, (int, float)):
-                    total_reach += int(value)
-            
-            # Add total_reach to the update
-            set_clauses.append(f"total_reach = ${idx}")
-            values.append(total_reach)
-            idx += 1
-            logger.info(f"Calculated total_reach for media {media_id}: {total_reach}")
+
+    # NOTE: total_reach calculation is now handled automatically by database trigger
+    # (see migration: add_total_reach_trigger.py)
+    # The trigger recalculates total_reach on every UPDATE, so we don't need to do it here
     
     # Always update last_enriched_timestamp
     set_clauses.append(f"last_enriched_timestamp = NOW()")
