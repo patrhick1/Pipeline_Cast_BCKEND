@@ -212,7 +212,7 @@ class StandaloneDiscoveryService:
                     'api_id': api_id,
                     'source_api': 'PodscanFM',
                     'name': item.get('title'),
-                    'description': item.get('description'),
+                    'description': item.get('podcast_description'),  # Fixed: Podscan uses 'podcast_description' not 'description'
                     'rss_url': item.get('feed_url'),
                     'website': item.get('website'),
                     'image_url': item.get('artwork_url'),
