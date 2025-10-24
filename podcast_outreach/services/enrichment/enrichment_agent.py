@@ -7,6 +7,7 @@ import asyncio
 from typing import Dict, Any, Optional, List, Set
 import re
 import json
+from pydantic import BaseModel
 
 # Service imports
 from podcast_outreach.services.ai.gemini_client import GeminiService
@@ -24,10 +25,70 @@ from podcast_outreach.database.queries import media as media_queries
 
 # Tavily search
 from podcast_outreach.services.ai.tavily_client import async_tavily_search
+
+# OpenAI Responses API for web search
+from openai import OpenAI
+
+# AI usage tracker
+from podcast_outreach.services.ai.tracker import AIUsageTracker
+
 from dotenv import load_dotenv
 
 logger = logging.getLogger(__name__)
-load_dotenv()  # Ensure .env is loaded for TAVILY_API_KEY if used directly
+load_dotenv()  # Ensure .env is loaded for API keys
+
+# Initialize OpenAI client for web search
+_openai_client = OpenAI(api_key=os.getenv("OPENAI_API"))
+
+
+# Pydantic schema for structured OpenAI outputs
+class PodcastSocialURLs(BaseModel):
+    """Structured schema for podcast social media URLs."""
+    model_config = {"extra": "forbid"}  # Required for OpenAI: additionalProperties = false
+
+    podcast_twitter_url: Optional[str] = None
+    podcast_linkedin_url: Optional[str] = None
+    podcast_instagram_url: Optional[str] = None
+    podcast_facebook_url: Optional[str] = None
+    podcast_youtube_url: Optional[str] = None
+    podcast_tiktok_url: Optional[str] = None
+
+
+def _responses_json_schema_from_pydantic(model_cls) -> dict:
+    """
+    Convert a Pydantic v2 JSON schema to an OpenAI Responses-compatible schema:
+    - include every key in 'required'
+    - allow nulls for all properties (string OR null)
+    - forbid additionalProperties
+    """
+    schema = model_cls.model_json_schema()
+    props = schema.get("properties", {}) or {}
+
+    # Force required to include all keys
+    schema["required"] = list(props.keys())
+
+    # Allow null for each property
+    for k, v in props.items():
+        # If already has anyOf specifying null, leave it
+        if "anyOf" in v:
+            continue
+        t = v.get("type")
+        if isinstance(t, list):
+            # ensure 'null' is present
+            if "null" not in t:
+                v["type"] = list(dict.fromkeys(t + ["null"]))
+        elif isinstance(t, str):
+            # string -> anyOf [string, null]
+            v.pop("type", None)
+            v["anyOf"] = [{"type": "string"}, {"type": "null"}]
+        else:
+            # Fallback: make it anyOf string|null
+            v["anyOf"] = [{"type": "string"}, {"type": "null"}]
+
+    schema["type"] = "object"
+    schema["additionalProperties"] = False
+    return schema
+
 
 class EnrichmentAgent:
     """Agent responsible for enriching a single podcast profile using various services."""
@@ -231,9 +292,108 @@ Return ONLY one word:
         description_urls = self._extract_social_urls_from_description(podcast_description)
 
         if description_urls:
-            logger.info(f"Found {len(description_urls)} social URLs in podcast description - will skip Tavily for those platforms")
+            logger.info(f"Found {len(description_urls)} social URLs in podcast description - will skip OpenAI/Tavily for those platforms")
             logger.info(f"Description URLs: {list(description_urls.keys())}")
 
+        # STEP 2: Use OpenAI web search to find ALL podcast social URLs in ONE call (HYBRID APPROACH)
+        openai_social_urls = {}
+
+        # Check if ANY social URLs already exist - if so, SKIP OpenAI to save costs
+        existing_social_urls = [
+            initial_data.get('podcast_twitter_url'),
+            initial_data.get('podcast_linkedin_url'),
+            initial_data.get('podcast_instagram_url'),
+            initial_data.get('podcast_facebook_url'),
+            initial_data.get('podcast_youtube_url'),
+            initial_data.get('podcast_tiktok_url')
+        ]
+        existing_count = sum(1 for url in existing_social_urls if url)
+
+        if existing_count > 0:
+            logger.info(f"Skipping OpenAI web search - {existing_count}/6 social URLs already exist for '{podcast_name}' (cost savings: ~$0.047)")
+            # Populate openai_social_urls with existing URLs so they get added to found_info_texts
+            url_fields = [
+                'podcast_twitter_url', 'podcast_linkedin_url', 'podcast_instagram_url',
+                'podcast_facebook_url', 'podcast_youtube_url', 'podcast_tiktok_url'
+            ]
+            for field in url_fields:
+                if initial_data.get(field):
+                    openai_social_urls[field] = initial_data[field]
+        else:
+            # Only run OpenAI if NO social URLs exist
+            try:
+                logger.info(f"Using OpenAI web search to discover social media URLs for '{podcast_name}' (0/6 URLs exist)")
+                social_prompt = f"""Find the official social media URLs for the podcast "{podcast_name}".
+
+Search for and provide the following URLs if they exist:
+- Twitter/X account (podcast_twitter_url)
+- LinkedIn page (podcast_linkedin_url)
+- Instagram account (podcast_instagram_url)
+- Facebook page (podcast_facebook_url)
+- YouTube channel (podcast_youtube_url)
+- TikTok account (podcast_tiktok_url)
+
+Only include URLs you are confident are official accounts for this specific podcast. Use null for platforms where you cannot find an official account."""
+
+                import time
+                start_time = time.time()
+
+                # Get Responses API compatible schema (includes 'required' array and nullable fields)
+                schema = _responses_json_schema_from_pydantic(PodcastSocialURLs)
+
+                response = _openai_client.responses.create(
+                    model="gpt-5-mini-2025-08-07",
+                    input=[
+                        {"role": "system", "content": "You are a research assistant that finds social media URLs for podcasts."},
+                        {"role": "user", "content": social_prompt}
+                    ],
+                    tools=[{"type": "web_search"}],
+                    tool_choice={"type": "web_search"},  # Force web search to be used
+                    text={
+                        "format": {
+                            "type": "json_schema",
+                            "name": "podcast_social_urls",
+                            "schema": schema
+                        }
+                    }
+                )
+
+                execution_time = time.time() - start_time
+
+                # Track OpenAI usage
+                tracker = AIUsageTracker()
+                if hasattr(response, 'usage'):
+                    await tracker.log_usage(
+                        workflow="podcast_social_discovery",
+                        model="gpt-5-mini-2025-08-07",
+                        tokens_in=response.usage.input_tokens,
+                        tokens_out=response.usage.output_tokens,
+                        execution_time=execution_time,
+                        endpoint="responses_web_search",
+                        related_media_id=initial_data.get('media_id')
+                    )
+
+                # Parse structured output response (guaranteed to match schema)
+                output_text = response.output_text
+                social_data = json.loads(output_text)
+
+                # Convert to PodcastSocialURLs model for validation
+                validated_urls = PodcastSocialURLs(**social_data)
+
+                # Filter out null values and convert to dict
+                openai_social_urls = {
+                    k: v for k, v in validated_urls.model_dump().items()
+                    if v is not None
+                }
+
+                logger.info(f"OpenAI web search found {len(openai_social_urls)} social URLs for '{podcast_name}'")
+                logger.info(f"OpenAI URLs: {list(openai_social_urls.keys())}")
+
+            except Exception as e:
+                logger.error(f"OpenAI web search failed for '{podcast_name}': {str(e)}")
+                # Continue with Tavily fallback if OpenAI fails
+
+        # STEP 3: Updated discovery targets - REMOVED host social URLs, focus on host names only
         discovery_targets = [
             ("Host Names", 'host_names', 'host_names', False),
             ("Podcast Twitter URL", 'podcast_twitter_url', 'podcast_twitter_url', False),
@@ -241,9 +401,8 @@ Return ONLY one word:
             ("Podcast Instagram URL", 'podcast_instagram_url', 'podcast_instagram_url', False),
             ("Podcast Facebook URL", 'podcast_facebook_url', 'podcast_facebook_url', False),
             ("Podcast YouTube URL", 'podcast_youtube_url', 'podcast_youtube_url', False),
-            ("Podcast TikTok URL", 'podcast_tiktok_url', 'podcast_tiktok_url', False),
-            ("Primary Host LinkedIn URL", 'host_linkedin_url', 'host_linkedin_url', True),
-            ("Primary Host Twitter URL", 'host_twitter_url', 'host_twitter_url', True)
+            ("Podcast TikTok URL", 'podcast_tiktok_url', 'podcast_tiktok_url', False)
+            # REMOVED: Primary Host LinkedIn URL and Primary Host Twitter URL (low value, often inaccurate)
         ]
 
         found_info_texts = [f"Original Podcast Name: {podcast_name}"]
@@ -269,6 +428,12 @@ Return ONLY one word:
             if gemini_key in description_urls:
                 logger.info(f"Skipping Tavily search for '{target_name}'; found in podcast description.")
                 found_info_texts.append(f"{target_name} (from description): {description_urls[gemini_key]}")
+                continue
+
+            # *** SKIP IF FOUND BY OPENAI WEB SEARCH (HYBRID APPROACH) ***
+            if gemini_key in openai_social_urls:
+                logger.info(f"Skipping Tavily search for '{target_name}'; found by OpenAI web search.")
+                found_info_texts.append(f"{target_name} (from OpenAI): {openai_social_urls[gemini_key]}")
                 continue
             
             query_subject_name = current_host_names_str if needs_host_context and current_host_names_str else podcast_name
