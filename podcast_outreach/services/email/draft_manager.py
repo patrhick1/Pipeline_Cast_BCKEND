@@ -50,6 +50,11 @@ class DraftManager:
             Dict with draft details including draft_id
         """
         try:
+            # Validate that at least one recipient is provided
+            if not to_emails or len(to_emails) == 0:
+                raise ValueError(
+                    "Cannot create draft: at least one recipient email address is required in to_emails"
+                )
             # Create draft in Nylas first (for sync)
             nylas_client = NylasAPIClient(grant_id=grant_id)
 
@@ -205,17 +210,19 @@ class DraftManager:
                 params = []
                 param_count = 1
 
-                if to_emails is not None:
+                # Only update recipients if a non-empty list is provided
+                # This prevents accidentally clearing recipients when only updating other fields
+                if to_emails is not None and to_emails:
                     updates.append(f"recipient_emails = ${param_count}")
                     params.append(to_emails)
                     param_count += 1
 
-                if cc_emails is not None:
+                if cc_emails is not None and cc_emails:
                     updates.append(f"cc_emails = ${param_count}")
                     params.append(cc_emails)
                     param_count += 1
 
-                if bcc_emails is not None:
+                if bcc_emails is not None and bcc_emails:
                     updates.append(f"bcc_emails = ${param_count}")
                     params.append(bcc_emails)
                     param_count += 1
@@ -420,6 +427,13 @@ class DraftManager:
 
                 if not draft:
                     raise ValueError(f"Draft {draft_id} not found or already sent")
+
+                # Validate that draft has recipients
+                if not draft["recipient_emails"] or len(draft["recipient_emails"]) == 0:
+                    raise ValueError(
+                        f"Cannot send draft {draft_id}: no recipients specified. "
+                        "Please add at least one recipient email address before sending."
+                    )
 
                 # Get sender details if not already set (for old drafts)
                 sender_email = draft["sender_email"]
