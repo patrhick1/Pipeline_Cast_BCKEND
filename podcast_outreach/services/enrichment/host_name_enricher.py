@@ -102,7 +102,6 @@ class HostNameEnricher:
             OR m.host_names_confidence IS NULL
             OR m.host_names_confidence < 0.8
         )
-        -- Limit to 2 enrichment attempts to prevent infinite loops
         AND COALESCE(m.host_enrichment_attempts, 0) < 2
         -- Has at least one episode (required for vetting)
         AND EXISTS (

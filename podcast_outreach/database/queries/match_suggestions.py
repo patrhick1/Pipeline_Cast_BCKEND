@@ -39,9 +39,10 @@ async def create_match_suggestion_in_db(suggestion: Dict[str, Any], created_by: 
     INSERT INTO match_suggestions (
         campaign_id, media_id, match_score, matched_keywords, ai_reasoning, status,
         client_approved, approved_at, vetting_score, vetting_reasoning,
-        vetting_checklist, last_vetted_at, best_matching_episode_id, created_by
+        vetting_checklist, last_vetted_at, best_matching_episode_id, created_by,
+        verified_recipient_emails
     )
-    SELECT $1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15
+    SELECT $1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15, $16
     FROM pre_check
     WHERE pre_check.can_create = TRUE
     RETURNING *;
@@ -84,7 +85,8 @@ async def create_match_suggestion_in_db(suggestion: Dict[str, Any], created_by: 
                 vetting_checklist_json,                        # $12
                 suggestion.get("last_vetted_at"),              # $13
                 suggestion.get("best_matching_episode_id"),    # $14
-                created_by                                     # $15 - Audit trail
+                created_by,                                    # $15 - Audit trail
+                suggestion.get("verified_recipient_emails")    # $16 - NEW: Checkpoint #2
             )
 
             if row:

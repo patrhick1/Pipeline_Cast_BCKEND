@@ -355,6 +355,35 @@ async def get_episode_by_id(episode_id: int, pool: Optional[Any] = None) -> Opti
         logger.error(f"Error fetching episode {episode_id}: {e}")
         return None
  
+async def get_episodes_needing_analysis(media_id: int, limit: int = 10) -> List[Dict[str, Any]]:
+    """
+    Get episodes that have transcripts but haven't been analyzed yet.
+    These episodes need ai_episode_summary generation.
+
+    Returns episodes WHERE:
+    - Has transcript (from Podscan or transcription pipeline)
+    - Does NOT have ai_episode_summary yet
+    - Has NOT been analyzed (ai_analysis_done is FALSE or NULL)
+    """
+    query = """
+    SELECT episode_id, title, publish_date, transcript, episode_summary
+    FROM episodes
+    WHERE media_id = $1
+    AND transcript IS NOT NULL
+    AND (ai_episode_summary IS NULL OR ai_episode_summary = '')
+    AND (ai_analysis_done IS NULL OR ai_analysis_done = FALSE)
+    ORDER BY publish_date DESC
+    LIMIT $2;
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            rows = await conn.fetch(query, media_id, limit)
+            return [dict(row) for row in rows]
+        except Exception as e:
+            logger.error(f"Error fetching episodes needing analysis for media {media_id}: {e}")
+            return []
+
 async def get_episodes_for_media_with_content(media_id: int, limit: int = None) -> List[Dict[str, Any]]:
     """
     Fetches episodes for a given media_id that have either an AI summary or a transcript,

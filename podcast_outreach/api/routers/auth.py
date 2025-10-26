@@ -12,6 +12,10 @@ import bcrypt
 
 logger = logging.getLogger(__name__)
 
+# Feature flag for registration control
+# Set to False to temporarily disable new user registrations during incidents
+ALLOW_SIGNUPS = False  # TODO: Set to True after security fixes are deployed and tested
+
 # Import dependencies for authentication
 from podcast_outreach.api.dependencies import authenticate_user_details, prepare_session_data, get_current_user
 from pydantic import BaseModel, EmailStr, Field
@@ -26,6 +30,10 @@ from ...database.queries import onboarding_queries
 from ...config import FRONTEND_ORIGIN, FREE_PLAN_WEEKLY_DISCOVERY_LIMIT
 from ...utils.pii_masking import mask_email, mask_user_id
 from ...utils.notification_defaults import get_default_notification_settings
+from ...utils.email_normalizer import normalize_email, is_disposable_email, validate_email_format
+from ...utils.captcha_validator import verify_turnstile, is_captcha_required
+from ..rate_limiter import limiter
+import re
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -33,6 +41,7 @@ class UserRegistration(BaseModel):
     full_name: str = Field(..., min_length=2)
     email: EmailStr
     password: str = Field(..., min_length=8)
+    captcha_token: Optional[str] = Field(None, description="Cloudflare Turnstile CAPTCHA token")
 
     # Optional fields - ONLY needed when converting a prospect (from lead magnet signup)
     prospect_person_id: Optional[int] = Field(None, description="ONLY for lead magnet conversions: ID of existing prospect person to convert to client.")
@@ -42,21 +51,88 @@ class ResendVerificationRequest(BaseModel):
     email: EmailStr
 
 @router.post("/register", status_code=status.HTTP_201_CREATED, summary="Register New User or Convert Prospect")
-async def register_user(registration_data: UserRegistration):
+@limiter.limit("3/minute")  # Strict rate limit for registration to prevent bot attacks
+async def register_user(request: Request, registration_data: UserRegistration):
     """
     Register a new user or convert an existing prospect to a client.
-    
+
     Three scenarios:
     1. Auto-convert prospect (if existing user with role 'prospect' found)
     2. Manual prospect conversion (if prospect_person_id provided)
     3. New user registration (if no existing user found)
     """
-    
+
+    # Check if signups are enabled
+    if not ALLOW_SIGNUPS:
+        logger.warning(f"Registration attempt blocked - signups are temporarily disabled")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="New registrations are temporarily disabled. Please try again later."
+        )
+
+    # Validate CAPTCHA if configured
+    if is_captcha_required():
+        if not registration_data.captcha_token:
+            logger.warning("Registration attempt without CAPTCHA token")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="CAPTCHA verification is required. Please complete the CAPTCHA."
+            )
+
+        # Get client IP for CAPTCHA validation
+        client_ip = request.client.host if request.client else None
+        await verify_turnstile(registration_data.captcha_token, remote_ip=client_ip)
+        logger.info(f"CAPTCHA verified for registration from IP: {client_ip}")
+
+    # Validate display name (block spam patterns)
+    if re.search(r'https?://', registration_data.full_name, re.IGNORECASE):
+        logger.warning(f"Registration blocked - display name contains URL: {registration_data.full_name[:50]}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Display name cannot contain URLs."
+        )
+
+    if re.search(r'bit\.ly|tinyurl|shorturl', registration_data.full_name, re.IGNORECASE):
+        logger.warning(f"Registration blocked - display name contains URL shortener: {registration_data.full_name[:50]}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Display name cannot contain URL shorteners."
+        )
+
+    # Block excessive emoji spam (more than 3 emojis in name)
+    emoji_pattern = re.compile("["
+        u"\U0001F600-\U0001F64F"  # emoticons
+        u"\U0001F300-\U0001F5FF"  # symbols & pictographs
+        u"\U0001F680-\U0001F6FF"  # transport & map symbols
+        u"\U0001F1E0-\U0001F1FF"  # flags
+        u"\U00002702-\U000027B0"
+        u"\U000024C2-\U0001F251"
+        "]+", flags=re.UNICODE)
+
+    emojis_in_name = emoji_pattern.findall(registration_data.full_name)
+    if len(emojis_in_name) > 3:
+        logger.warning(f"Registration blocked - excessive emojis in display name: {len(emojis_in_name)}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Display name contains too many special characters."
+        )
+
+    # Normalize and validate email
+    normalized_email = normalize_email(registration_data.email)
+
+    # Check for disposable email addresses
+    if is_disposable_email(normalized_email):
+        logger.warning(f"Registration attempt with disposable email blocked: {mask_email(normalized_email)}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Disposable email addresses are not allowed. Please use a permanent email address."
+        )
+
     # Hash the password first
     hashed_password = hash_password(registration_data.password)
-    
-    # Check if user already exists
-    existing_user = await people_queries.get_person_by_email_from_db(registration_data.email)
+
+    # Check if user already exists (using normalized email)
+    existing_user = await people_queries.get_person_by_email_from_db(normalized_email)
     
     if existing_user:
         # If user exists with non-prospect role - conflict
@@ -66,13 +142,14 @@ async def register_user(registration_data: UserRegistration):
 
         # If user exists and is a prospect - convert them to client
         elif existing_user.get('role') == 'prospect':
-            logger.info(f"Auto-converting existing prospect {mask_user_id(existing_user['person_id'])} to client for email: {mask_email(registration_data.email)}")
+            logger.info(f"Auto-converting existing prospect {mask_user_id(existing_user['person_id'])} to client for email: {mask_email(normalized_email)}")
             
             person_update_data = {
                 "full_name": registration_data.full_name,
                 "dashboard_password_hash": hashed_password,
                 "role": "client",
-                "dashboard_username": registration_data.email
+                "dashboard_username": normalized_email,
+                "email": normalized_email  # Ensure email is also normalized
             }
             updated_person = await people_queries.update_person_in_db(existing_user['person_id'], person_update_data)
             if not updated_person:
@@ -114,7 +191,8 @@ async def register_user(registration_data: UserRegistration):
             "full_name": registration_data.full_name,
             "dashboard_password_hash": hashed_password,
             "role": "client",
-            "dashboard_username": registration_data.email
+            "dashboard_username": normalized_email,
+            "email": normalized_email
         }
         updated_person = await people_queries.update_person_in_db(registration_data.prospect_person_id, person_update_data)
         if not updated_person:
@@ -138,64 +216,93 @@ async def register_user(registration_data: UserRegistration):
 
     else:
         # --- Standard New User Registration ---
-        logger.info(f"Creating new user account for email: {mask_email(registration_data.email)}")
+        logger.info(f"Creating new user account for email: {mask_email(normalized_email)}")
 
+        # CRITICAL: Generate verification token FIRST before creating account
+        # This ensures we don't create accounts if email system is down
+        verification_token = secrets.token_urlsafe(32)
+
+        try:
+            # Try to send verification email BEFORE creating the account
+            email_sent = await email_service.send_verification_email(
+                to_email=normalized_email,
+                token=verification_token,
+                full_name=registration_data.full_name
+            )
+
+            if not email_sent:
+                logger.error(f"Failed to send verification email to {mask_email(normalized_email)} - ABORTING registration")
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Could not send verification email. Please try again later or contact support if the problem persists."
+                )
+
+            logger.info(f"Verification email sent successfully to {mask_email(normalized_email)}")
+
+        except HTTPException:
+            raise  # Re-raise HTTP exceptions
+        except Exception as e:
+            logger.error(f"Email service error for {mask_email(normalized_email)}: {e} - ABORTING registration")
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Email service unavailable. Please try again later."
+            )
+
+        # Only create account if email was sent successfully
         new_person_data = {
             "full_name": registration_data.full_name,
-            "email": registration_data.email,
-            "dashboard_username": registration_data.email,
+            "email": normalized_email,
+            "dashboard_username": normalized_email,
             "dashboard_password_hash": hashed_password,
             "role": "client",
             "notification_settings": get_default_notification_settings("client"),
         }
-        
-        created_person = await people_queries.create_person_in_db(new_person_data)
-        if not created_person:
-            logger.error(f"Failed to create new client person record for email: {registration_data.email}")
+
+        try:
+            created_person = await people_queries.create_person_in_db(new_person_data)
+            if not created_person:
+                logger.error(f"Failed to create new client person record for email: {normalized_email}")
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Could not create user account."
+                )
+
+            # Store the verification token in database
+            await email_verification_queries.create_verification_token(
+                person_id=created_person['person_id'],
+                client_ip=None,  # TODO: Get from request if needed
+                expiry_hours=24,
+                token=verification_token  # Use the pre-generated token
+            )
+
+            # Create a default campaign for new client
+            default_campaign_data = {
+                "campaign_id": uuid.uuid4(),
+                "person_id": created_person['person_id'],
+                "campaign_name": f"{created_person['full_name']}'s First Campaign",
+                "campaign_type": "targetted media campaign"
+            }
+            created_campaign = await campaign_queries.create_campaign_in_db(default_campaign_data)
+            logger.info(f"Default campaign created for new client {created_person['email']}.")
+
+            # Create client profile for new user
+            await _ensure_client_profile_exists(created_person['person_id'], created_person['full_name'])
+
+            logger.info(f"New client registered: {mask_email(created_person['email'])} (ID: {mask_user_id(created_person['person_id'])})")
+            return {
+                "message": "Registration successful! Please check your email to verify your account.",
+                "user_id": created_person["person_id"],
+                "email_sent": True
+            }
+
+        except HTTPException:
+            raise  # Re-raise HTTP exceptions
+        except Exception as e:
+            logger.error(f"Error creating account for {mask_email(normalized_email)}: {e}")
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Could not create user account."
+                detail="An error occurred during registration. Please try again."
             )
-        
-        # Create a default campaign for new client
-        default_campaign_data = {
-            "campaign_id": uuid.uuid4(),
-            "person_id": created_person['person_id'],
-            "campaign_name": f"{created_person['full_name']}'s First Campaign",
-            "campaign_type": "targetted media campaign"
-        }
-        created_campaign = await campaign_queries.create_campaign_in_db(default_campaign_data)
-        logger.info(f"Default campaign created for new client {created_person['email']}.")
-        
-        # Create client profile for new user
-        await _ensure_client_profile_exists(created_person['person_id'], created_person['full_name'])
-        
-        # Send email verification for non-OAuth signups
-        verification_token = await email_verification_queries.create_verification_token(
-            person_id=created_person['person_id'],
-            client_ip=None,  # TODO: Get from request if needed
-            expiry_hours=24
-        )
-        
-        if verification_token:
-            # Send verification email
-            email_sent = await email_service.send_verification_email(
-                to_email=created_person['email'],
-                token=verification_token,
-                full_name=created_person['full_name']
-            )
-            
-            if email_sent:
-                logger.info(f"Verification email sent to {mask_email(created_person['email'])}")
-            else:
-                logger.warning(f"Failed to send verification email to {mask_email(created_person['email'])}")
-        
-        logger.info(f"New client registered: {mask_email(created_person['email'])} (ID: {mask_user_id(created_person['person_id'])})")
-        return {
-            "message": "Registration successful! Please check your email to verify your account.",
-            "user_id": created_person["person_id"],
-            "email_sent": bool(verification_token and email_sent)
-        }
 
 async def _ensure_client_profile_exists(person_id: int, full_name: str):
     """
@@ -223,6 +330,7 @@ async def _ensure_client_profile_exists(person_id: int, full_name: str):
         # Don't raise exception - client profile creation is not critical for registration
 
 @router.post("/token", summary="Login - Get Session Token")
+@limiter.limit("5/minute")  # Rate limit login attempts to prevent brute force
 async def login_for_access_token(
     request: Request,
     response: Response,
@@ -232,15 +340,29 @@ async def login_for_access_token(
     email = form_data.username
     password = form_data.password
 
-    user_details = await authenticate_user_details(email, password) 
-    
+    user_details = await authenticate_user_details(email, password)
+
     if not user_details:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    
+
+    # Check if account is banned
+    if user_details.get("error") == "account_banned":
+        ban_reason = user_details.get("ban_reason", "Your account has been suspended")
+        logger.warning(f"Banned user login attempt: {mask_email(email)}")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied. {ban_reason}. If you believe this is an error, please contact support.",
+            headers={
+                "X-Ban-Reason": ban_reason,
+                "X-Banned-At": user_details.get("banned_at", ""),
+                "X-Person-Id": str(user_details.get("person_id"))
+            }
+        )
+
     # Check if email verification is required
     if user_details.get("error") == "email_not_verified":
         raise HTTPException(
@@ -271,6 +393,7 @@ async def login_for_access_token(
     return response_data
 
 @router.post("/request-password-reset", status_code=status.HTTP_202_ACCEPTED, summary="Request Password Reset (Forgot Password)")
+@limiter.limit("3/15minutes")  # Prevent password reset abuse
 async def request_password_reset(request: Request, email: EmailStr = Form(...)):
     """Request password reset for user who forgot their password"""
     try:
@@ -612,7 +735,22 @@ async def read_users_me(request: Request, current_user: Dict[str, Any] = Depends
     person = await people_queries.get_person_by_id_from_db(person_id)
     if not person:
         raise HTTPException(status_code=404, detail="User profile not found.")
-    
+
+    # Check if account is banned (even with active session)
+    if person.get("is_banned"):
+        ban_reason = person.get("ban_reason", "Your account has been suspended")
+        logger.warning(f"Banned user accessing /me endpoint: {mask_email(person.get('email'))}")
+        # Clear their session
+        request.session.clear()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied. {ban_reason}. If you believe this is an error, please contact support.",
+            headers={
+                "X-Ban-Reason": ban_reason,
+                "X-Session-Cleared": "true"
+            }
+        )
+
     # Get email verification status
     verification_status = await email_verification_queries.get_verification_status(person_id)
     

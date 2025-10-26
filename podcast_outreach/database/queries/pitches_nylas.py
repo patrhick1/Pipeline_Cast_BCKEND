@@ -28,17 +28,29 @@ async def get_pitch_by_nylas_message_id(nylas_message_id: str) -> Optional[Dict[
 
 
 async def get_pitch_by_nylas_thread_id(nylas_thread_id: str) -> Optional[Dict[str, Any]]:
-    """Get most recent pitch in a Nylas thread."""
+    """
+    Get most recent pitch in a Nylas thread.
+    Checks BOTH primary nylas_thread_id AND additional_threads JSONB array.
+    This ensures replies to any recipient email are detected.
+    """
     pool = await get_db_pool()
+
+    # Search both primary thread_id and additional_threads array
+    # JSONB @> operator checks if array contains element with matching thread_id
     query = """
-        SELECT * FROM pitches 
+        SELECT * FROM pitches
         WHERE nylas_thread_id = $1
+           OR additional_threads @> $2::jsonb
         ORDER BY send_ts DESC
         LIMIT 1
     """
-    
+
+    # Format for JSONB containment check
+    import json
+    search_json = json.dumps([{"thread_id": nylas_thread_id}])
+
     async with pool.acquire() as connection:
-        row = await connection.fetchrow(query, nylas_thread_id)
+        row = await connection.fetchrow(query, nylas_thread_id, search_json)
         return dict(row) if row else None
 
 

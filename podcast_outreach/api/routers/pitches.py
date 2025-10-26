@@ -1371,28 +1371,43 @@ async def update_pitch_generation_content_api(
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Pitch generation {pitch_gen_id} not found or update failed.")
 
         # Update pitch record fields if needed (subject line and/or recipient email)
+        # IMPORTANT: Update ALL pitches in the sequence (initial + follow-ups)
         if update_data.new_subject_line is not None or update_data.recipient_email is not None:
-            # Find the associated pitch record to update
-            pitch_record = await pitch_queries.get_pitch_by_pitch_gen_id(pitch_gen_id)
-            if not pitch_record or not pitch_record.get("pitch_id"):
-                logger.warning(f"No associated pitch record found for pitch_gen_id {pitch_gen_id} to update pitch fields.")
-                # Decide if this is an error or if pitch_gen can exist without a pitch record yet.
-                # If pitch_gen always has a pitch, this is an error.
-                # For now, we'll proceed if pitch_gen was updated, but log a warning.
+            # Get the pitch_gen record to find the match_id
+            pitch_gen = await pitch_gen_queries.get_pitch_generation_by_id(pitch_gen_id)
+            if not pitch_gen:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Pitch generation {pitch_gen_id} not found.")
+
+            match_id = pitch_gen.get('match_id')
+            if not match_id:
+                logger.warning(f"No match_id found for pitch_gen_id {pitch_gen_id}, cannot update sequence.")
             else:
-                pitch_updates = {}
-                if update_data.new_subject_line is not None:
-                    pitch_updates["subject_line"] = update_data.new_subject_line
-                if update_data.recipient_email is not None:
-                    pitch_updates["recipient_email"] = update_data.recipient_email
-                
-                if pitch_updates:
-                    updated_pitch = await pitch_queries.update_pitch_in_db(
-                        pitch_record["pitch_id"],
-                        pitch_updates
-                    )
-                    if not updated_pitch:
-                        logger.warning(f"Failed to update pitch fields for pitch_id {pitch_record['pitch_id']}.")
+                # Get ALL pitch_generations for this match (initial + follow-ups)
+                all_pitch_gens = await pitch_gen_queries.get_pitch_generations_by_match(match_id)
+
+                if not all_pitch_gens:
+                    logger.warning(f"No pitch generations found for match_id {match_id}")
+                else:
+                    pitch_updates = {}
+                    if update_data.new_subject_line is not None:
+                        pitch_updates["subject_line"] = update_data.new_subject_line
+                    if update_data.recipient_email is not None:
+                        pitch_updates["recipient_email"] = update_data.recipient_email
+
+                    # Update ALL pitches in the sequence
+                    updated_count = 0
+                    for pg in all_pitch_gens:
+                        pitch_record = await pitch_queries.get_pitch_by_pitch_gen_id(pg['pitch_gen_id'])
+                        if pitch_record and pitch_record.get("pitch_id"):
+                            updated_pitch = await pitch_queries.update_pitch_in_db(
+                                pitch_record["pitch_id"],
+                                pitch_updates
+                            )
+                            if updated_pitch:
+                                updated_count += 1
+                                logger.info(f"Updated pitch {pitch_record['pitch_id']} (seq {pg.get('sequence_number')}) with {list(pitch_updates.keys())}")
+
+                    logger.info(f"Updated {updated_count} pitches in sequence for match_id {match_id}")
         
         # Return the updated pitch generation record as the primary object of this endpoint
         # If only subject or recipient_email was updated, fetch the pitch_gen again to return its current state

@@ -607,9 +607,67 @@ async def handle_message_bounce_detected(event_data: dict):
         }
         await pitch_queries.update_pitch_in_db(pitch_record['pitch_id'], update_data)
         logger.warning(f"Pitch {pitch_record['pitch_id']} bounced: {bounce_type} - {bounce_reason}")
-        
-        # You might want to update the media record to mark the email as invalid
-        # This prevents future pitches to this email
+
+        # ========================================================================
+        # CHECKPOINT #4: Update contact_status for future prevention
+        # Based on: podcast_contact_verifier.md v2.5 - Phase 6
+        # ========================================================================
+        # Update contact_status table to mark email as undeliverable
+        # This prevents future sends to this email at Checkpoints #2 and #3
+        recipient_email = pitch_record.get('recipient_email') or ''
+
+        if recipient_email:
+            # Parse out primary email if comma-separated
+            # Note: recipient_email is stored as simple TEXT (no RFC 5322 formatting)
+            # Format: "email@domain.com" or "email1@domain.com, email2@domain.com"
+            primary_email = recipient_email.split(',')[0].strip().lower()
+
+            from podcast_outreach.database.connection import get_db_pool
+            pool = await get_db_pool()
+
+            # Determine if hard or soft bounce
+            is_hard_bounce = bounce_type in ('hard_bounce', 'invalid_email', 'does_not_exist')
+
+            async with pool.acquire() as conn:
+                await conn.execute("""
+                    INSERT INTO contact_status (
+                        email,
+                        status,
+                        verification_status,
+                        is_deliverable,
+                        do_not_contact,
+                        last_bounce_reason,
+                        bounce_count,
+                        hard_bounce_count,
+                        soft_bounce_count,
+                        updated_at
+                    ) VALUES (
+                        $1, 'bounced', 'undeliverable', FALSE, $2, $3, 1, $4, $5, NOW()
+                    )
+                    ON CONFLICT (email) DO UPDATE
+                    SET
+                        status = 'bounced',
+                        verification_status = 'undeliverable',
+                        is_deliverable = FALSE,
+                        do_not_contact = CASE WHEN $2 THEN TRUE ELSE contact_status.do_not_contact END,
+                        last_bounce_reason = $3,
+                        bounce_count = contact_status.bounce_count + 1,
+                        hard_bounce_count = contact_status.hard_bounce_count + $4,
+                        soft_bounce_count = contact_status.soft_bounce_count + $5,
+                        updated_at = NOW()
+                """,
+                    primary_email,
+                    is_hard_bounce,  # do_not_contact if hard bounce
+                    bounce_reason,
+                    1 if is_hard_bounce else 0,  # hard_bounce_count
+                    0 if is_hard_bounce else 1   # soft_bounce_count
+                )
+
+                logger.info(
+                    f"Updated contact_status for {primary_email}: "
+                    f"marked as undeliverable ({bounce_type})"
+                )
+        # ========================================================================
 
 
 # DEPRECATED: External BookingAssistant helper functions - no longer used

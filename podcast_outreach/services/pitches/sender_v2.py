@@ -276,11 +276,120 @@ class PitchSenderServiceV2:
         if not email_list:
             result["message"] = f"No valid email addresses found for media {media_data.get('media_id')}"
             return result
-        
+
         # Log if we have multiple emails
         if len(email_list) > 1:
             logger.info(f"Found {len(email_list)} emails for media {media_data.get('media_id')}: {email_list}")
-        
+
+        # ========================================================================
+        # CHECKPOINT #3: Pre-Send Verification Gate (CACHE-ONLY)
+        # Based on: podcast_contact_verifier.md v2.5 - Phase 4
+        # ========================================================================
+        # Check ALL emails in contact_status table (cache-only, no inline verification)
+        # This is the final gate before sending to ensure emails are still deliverable
+        try:
+            # Check if email verification is enabled
+            from podcast_outreach.services.verification.email_verifier import VERIFICATION_ENABLED
+
+            if not VERIFICATION_ENABLED:
+                # Bypass verification - proceed with all emails
+                logger.info(
+                    f"Email verification DISABLED - bypassing pre-send checks for pitch {pitch_record.get('pitch_id')} "
+                    f"proceeding with {len(email_list)} email(s): {email_list}"
+                )
+            else:
+                # Perform verification checks
+                from podcast_outreach.database.connection import get_db_pool
+                pool = await get_db_pool()
+
+                verified_to_send = []
+                undeliverable_emails = []
+                pending_verification_emails = []
+
+                async with pool.acquire() as conn:
+                    for email in email_list:
+                        email_lower = email.lower()
+                        email_check = await conn.fetchrow("""
+                            SELECT
+                                is_deliverable,
+                                verification_status,
+                                do_not_contact,
+                                status,
+                                verification_checked_at
+                            FROM contact_status
+                            WHERE email = $1
+                        """, email_lower)
+
+                        if not email_check:
+                            # Email not in cache - verification pending
+                            logger.warning(
+                                f"Pre-send BLOCKED: {email_lower} has no verification record "
+                                f"(pitch_id: {pitch_record.get('pitch_id')})"
+                            )
+                            pending_verification_emails.append(email_lower)
+                            continue
+
+                        # Check if email is still deliverable
+                        if (email_check['is_deliverable'] and
+                            not email_check['do_not_contact'] and
+                            email_check['status'] not in ('bounced', 'cleaned')):
+                            # Email is still deliverable
+                            verified_to_send.append(email_lower)
+                        else:
+                            # Email became undeliverable since match creation
+                            undeliverable_emails.append(email_lower)
+                            logger.warning(
+                                f"Pre-send: {email_lower} is now undeliverable "
+                                f"(status: {email_check['verification_status']}), excluding from send"
+                            )
+
+                # Decision: Send if we have AT LEAST ONE verified email
+                if verified_to_send:
+                    # SUCCESS: At least one email is still deliverable
+                    logger.info(
+                        f"Pre-send check passed - sending to {len(verified_to_send)} verified email(s): {verified_to_send} "
+                        f"(pitch_id: {pitch_record.get('pitch_id')})"
+                    )
+                    # Update email_list to only include verified emails
+                    email_list = verified_to_send
+
+                elif pending_verification_emails:
+                    # PENDING: Email verification not complete yet
+                    logger.warning(
+                        f"Pre-send PENDING: {len(pending_verification_emails)} emails pending verification "
+                        f"(pitch_id: {pitch_record.get('pitch_id')})"
+                    )
+                    # Update pitch to pending_verification state
+                    await pitch_queries.update_pitch_in_db(pitch_record['pitch_id'], {
+                        "pitch_state": "pending_verification",
+                        "send_status": "pending",
+                        "bounce_reason": f"Email verification pending for: {', '.join(pending_verification_emails)}"
+                    })
+                    result["message"] = f"Email verification pending - will retry later"
+                    result["pending_verification"] = True
+                    return result
+
+                else:
+                    # BLOCK: All emails undeliverable
+                    logger.error(
+                        f"Pre-send BLOCKED: All {len(undeliverable_emails)} emails now undeliverable "
+                        f"(pitch_id: {pitch_record.get('pitch_id')})"
+                    )
+                    # Permanently block this pitch
+                    await pitch_queries.update_pitch_in_db(pitch_record['pitch_id'], {
+                        "pitch_state": "blocked_undeliverable",
+                        "send_status": "blocked",
+                        "bounce_reason": f"All emails undeliverable at pre-send check: {', '.join(undeliverable_emails)}"
+                    })
+                    result["message"] = f"All emails undeliverable"
+                    result["verification_blocked"] = True
+                    return result
+
+        except Exception as e:
+            # Don't block sending if verification check fails
+            logger.warning(f"Pre-send verification check failed: {e}. Proceeding with send.")
+        # ========================================================================
+
         # Prepare email content
         subject = pitch_record.get('subject_line')
         body = pitch_gen.get('final_text') or pitch_gen.get('draft_text')
@@ -311,83 +420,140 @@ class PitchSenderServiceV2:
             body = f"<html><body>{body}</body></html>"
         
         # Check if this is a follow-up that should reply to its parent
-        thread_id = None
-        reply_to_message_id = None
-        
+        # Build a mapping of email -> thread info for proper threading
+        parent_thread_map = {}  # email -> {thread_id, message_id}
+
         if pitch_gen.get('parent_pitch_gen_id'):
             # This is a follow-up - get the parent pitch info for threading
             parent_pitch_gen_id = pitch_gen['parent_pitch_gen_id']
             parent_pitch_record = await pitch_queries.get_pitch_by_pitch_gen_id(parent_pitch_gen_id)
-            
+
             if parent_pitch_record:
-                # Get the message ID and thread ID from parent
-                reply_to_message_id = parent_pitch_record.get('nylas_message_id')
-                thread_id = parent_pitch_record.get('nylas_thread_id')
-                
-                if reply_to_message_id:
-                    logger.info(f"Follow-up will reply to parent message {reply_to_message_id} in thread {thread_id}")
-                    # Adjust subject for reply format if not already done
-                    if not subject.startswith("Re:"):
-                        subject = f"Re: {subject}"
-                else:
-                    logger.warning(f"Parent pitch {parent_pitch_gen_id} has no message ID - sending as new thread")
-        
-        # Send ONE email with primary recipient and CC for additional emails
-        # This prevents creating multiple separate emails in the thread
-        primary_email = email_list[0]
-        cc_emails = email_list[1:] if len(email_list) > 1 else None
+                # Get the primary thread info (first recipient)
+                primary_thread_id = parent_pitch_record.get('nylas_thread_id')
+                primary_message_id = parent_pitch_record.get('nylas_message_id')
+                primary_recipient = parent_pitch_record.get('recipient_email', '')
 
-        try:
-            # Use v3 send method directly (no draft creation)
-            send_result = nylas_client.send_email(
-                to_emails=[primary_email],
-                cc_emails=cc_emails,  # CC additional recipients
-                subject=subject,
-                body=body,
-                thread_id=thread_id,  # Include thread_id if this is a follow-up
-                reply_to_message_id=reply_to_message_id,  # Make it a reply to parent
-                tracking=False,  # Disabled for better deliverability
-                track_opens=False,  # Open tracking disabled to improve deliverability
-                track_links=True  # Keep link tracking for engagement metrics
-            )
+                # Parse primary recipient (could be comma-separated list)
+                primary_emails = [e.strip().lower() for e in primary_recipient.split(',') if e.strip()]
+                if primary_emails and primary_thread_id:
+                    # Map first email to primary thread
+                    parent_thread_map[primary_emails[0]] = {
+                        'thread_id': primary_thread_id,
+                        'message_id': primary_message_id
+                    }
+                    logger.info(f"Follow-up: Mapped primary recipient {primary_emails[0]} to thread {primary_thread_id}")
 
-            message_id = send_result.get("id") or send_result.get("message_id")
+                # Get additional threads (other recipients)
+                additional_threads_str = parent_pitch_record.get('additional_threads')
+                if additional_threads_str:
+                    try:
+                        additional_threads = json.loads(additional_threads_str) if isinstance(additional_threads_str, str) else additional_threads_str
+                        for thread_info in additional_threads:
+                            email = thread_info.get('email', '').strip().lower()
+                            if email:
+                                parent_thread_map[email] = {
+                                    'thread_id': thread_info.get('thread_id'),
+                                    'message_id': thread_info.get('message_id')
+                                }
+                                logger.info(f"Follow-up: Mapped additional recipient {email} to thread {thread_info.get('thread_id')}")
+                    except (json.JSONDecodeError, TypeError) as e:
+                        logger.warning(f"Failed to parse additional_threads: {e}")
 
-            # Store the thread_id from response if this is an initial pitch
-            if not thread_id and send_result.get("thread_id"):
-                thread_id = send_result.get("thread_id")
-
-            # Track all recipients (TO + CC)
-            result["sent_to"] = [primary_email] + (cc_emails if cc_emails else [])
-
-            if cc_emails:
-                logger.info(f"Successfully sent to {primary_email} with CC: {', '.join(cc_emails)}. Message ID: {message_id}, Thread ID: {thread_id}")
+                # Adjust subject for reply format if we have thread info
+                if parent_thread_map and not subject.startswith("Re:"):
+                    subject = f"Re: {subject}"
             else:
-                logger.info(f"Successfully sent to {primary_email}. Message ID: {message_id}, Thread ID: {thread_id}")
+                logger.warning(f"Parent pitch record not found for pitch_gen_id {parent_pitch_gen_id}")
+        
+        # Send INDIVIDUAL emails to each recipient (better deliverability)
+        # Each email creates its own thread, stored in pitch record
+        sent_results = []
+        failed_results = []
 
-        except Exception as e:
-            logger.error(f"Failed to send email via Nylas v3: {e}")
-            result["failed"].append({"emails": email_list, "error": str(e)})
+        for email in email_list:
+            try:
+                # Get recipient-specific thread info for follow-ups
+                recipient_email_lower = email.lower()
+                recipient_thread_id = None
+                recipient_message_id = None
+
+                if parent_thread_map:
+                    # This is a follow-up - use recipient-specific thread
+                    thread_info = parent_thread_map.get(recipient_email_lower)
+                    if thread_info:
+                        recipient_thread_id = thread_info.get('thread_id')
+                        recipient_message_id = thread_info.get('message_id')
+                        logger.info(f"Follow-up: Using recipient-specific thread for {email}: thread={recipient_thread_id}, message={recipient_message_id}")
+                    else:
+                        logger.warning(f"Follow-up: No thread mapping found for {email}, sending as new thread")
+
+                # Use v3 send method directly (no draft creation)
+                send_result = nylas_client.send_email(
+                    to_emails=[email],  # Single recipient only
+                    cc_emails=None,     # No CC for cold outreach
+                    bcc_emails=None,    # No BCC
+                    subject=subject,
+                    body=body,
+                    thread_id=recipient_thread_id,  # Use recipient-specific thread_id
+                    reply_to_message_id=recipient_message_id,  # Use recipient-specific message_id
+                    tracking=False,  # Disabled for better deliverability
+                    track_opens=False,  # Open tracking disabled to improve deliverability
+                    track_links=True  # Keep link tracking for engagement metrics
+                )
+
+                sent_message_id = send_result.get("id") or send_result.get("message_id")
+                sent_thread_id = send_result.get("thread_id")
+
+                sent_results.append({
+                    "email": email,
+                    "message_id": sent_message_id,
+                    "thread_id": sent_thread_id
+                })
+
+                logger.info(f"Successfully sent to {email}. Message ID: {sent_message_id}, Thread ID: {sent_thread_id}")
+
+            except Exception as e:
+                logger.error(f"Failed to send email to {email}: {e}")
+                failed_results.append({"email": email, "error": str(e)})
+                result["failed"].append({"email": email, "error": str(e)})
+
+        # Store first successful send as primary
+        if sent_results:
+            primary_send = sent_results[0]
+            message_id = primary_send["message_id"]
+            thread_id = primary_send["thread_id"]
+            result["sent_to"] = [s["email"] for s in sent_results]
+        else:
             message_id = None
             thread_id = None
 
         if message_id and result["sent_to"]:
-            # Update pitch record with tracking info and all emails used
-            # Store all emails in format: "primary@email.com (CC: cc1@email.com, cc2@email.com)"
-            if cc_emails:
-                successful_emails = f"{primary_email} (CC: {', '.join(cc_emails)})"
-            else:
-                successful_emails = primary_email
+            # Format additional threads (all except first)
+            additional_threads = []
+            if len(sent_results) > 1:
+                additional_threads = [
+                    {
+                        "email": send["email"],
+                        "thread_id": send["thread_id"],
+                        "message_id": send["message_id"]
+                    }
+                    for send in sent_results[1:]  # Skip first (primary)
+                ]
+
+            # Store all emails as comma-separated list
+            successful_emails = ', '.join([s["email"] for s in sent_results])
 
             update_data = {
                 "send_ts": datetime.now(timezone.utc),
                 "pitch_state": "sent",
-                "nylas_message_id": message_id,  # Single message ID (one email with CC)
-                "nylas_thread_id": thread_id,  # Store thread_id from response or parent
+                "nylas_message_id": message_id,  # Primary message ID
+                "nylas_thread_id": thread_id,  # Primary thread ID
+                "additional_threads": json.dumps(additional_threads) if additional_threads else None,  # Convert to JSON string for JSONB field
                 "nylas_draft_id": None,
                 "tracking_label": tracking_label,
                 "send_status": "sent",
-                "recipient_email": successful_emails,  # Store in format: "primary (CC: others)"
+                "recipient_email": successful_emails,  # Comma-separated list of all sent emails
                 "email_provider": "nylas"  # CRITICAL: Mark that this was sent via Nylas
             }
             await pitch_queries.update_pitch_in_db(pitch_record['pitch_id'], update_data)
@@ -398,91 +564,97 @@ class PitchSenderServiceV2:
                 logger.info(f"Recorded send for admin account {admin_account_used['id']}")
 
             # --- SAVE TO EMAIL_MESSAGES TABLE ---
+            # Create one email_threads and email_messages record per sent email
             # This is crucial for inbox functionality and proper tracking
-            if message_id and thread_id:
+            if sent_results:
                 try:
                     from podcast_outreach.database.connection import get_db_async
                     import uuid
 
                     async with get_db_async() as db:
-                        # First ensure thread exists in email_threads table
-                        thread_record = await db.fetch_one(
-                            "SELECT thread_id FROM email_threads WHERE nylas_thread_id = $1",
-                            thread_id
-                        )
+                        # Process each sent email individually
+                        for send_info in sent_results:
+                            send_message_id = send_info["message_id"]
+                            send_thread_id = send_info["thread_id"]
+                            send_email = send_info["email"]
 
-                        if not thread_record:
-                            # Create new thread
-                            all_participants = result["sent_to"] + [sender_email]
-                            insert_result = await db.fetch_one(
-                                """
-                                INSERT INTO email_threads (
-                                    nylas_thread_id, subject, participant_emails,
-                                    message_count, last_message_at, thread_status,
-                                    pitch_id, campaign_id, created_at, updated_at
-                                ) VALUES ($1, $2, $3, 1, NOW(), 'active', $4, $5, NOW(), NOW())
-                                RETURNING thread_id
-                                """,
-                                thread_id,
-                                subject,
-                                all_participants,
-                                pitch_record.get('pitch_id'),
-                                campaign_data.get('campaign_id')
+                            # First ensure thread exists in email_threads table
+                            thread_record = await db.fetch_one(
+                                "SELECT thread_id FROM email_threads WHERE nylas_thread_id = $1",
+                                send_thread_id
                             )
-                            internal_thread_id = insert_result["thread_id"] if insert_result else None
-                            logger.info(f"Created new email_thread {internal_thread_id} for nylas_thread_id {thread_id}")
-                        else:
-                            internal_thread_id = thread_record["thread_id"]
-                            # Update existing thread
-                            await db.execute(
-                                """
-                                UPDATE email_threads
-                                SET message_count = message_count + 1,
-                                    last_message_at = NOW(),
-                                    updated_at = NOW()
-                                WHERE thread_id = $1
-                                """,
-                                internal_thread_id
-                            )
-                            logger.info(f"Updated existing email_thread {internal_thread_id}")
 
-                        if internal_thread_id:
-                            # Save the sent message to email_messages table
-                            # Store TO email separately from CC emails
-                            await db.execute(
-                                """
-                                INSERT INTO email_messages (
-                                    nylas_message_id, thread_id, sender_email, sender_name,
-                                    recipient_emails, cc_emails, bcc_emails, subject,
-                                    body_html, body_text, snippet, message_date, direction,
-                                    is_reply, grant_id, folder, unread, starred
-                                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(),
-                                         'outbound', $12, $13, 'sent', false, false)
-                                ON CONFLICT (nylas_message_id) DO NOTHING
-                                """,
-                                message_id,  # Single message ID
-                                internal_thread_id,
-                                sender_email,
-                                sender_name,
-                                [primary_email],  # recipient_emails as array (TO field)
-                                cc_emails if cc_emails else [],  # cc_emails array
-                                [],  # bcc_emails
-                                subject,
-                                body,  # body_html
-                                body,  # body_text (could be improved with HTML-to-text)
-                                body[:200] if body else '',  # snippet
-                                pitch_gen.get('pitch_type') != 'initial',  # is_reply
-                                grant_id  # The Nylas grant_id used
-                            )
-                            logger.info(f"Successfully saved sent message {message_id} to email_messages table")
-                        else:
-                            logger.error(f"Failed to get internal_thread_id for saving message to email_messages")
+                            if not thread_record:
+                                # Create new thread for this email
+                                participants = [send_email, sender_email]
+                                insert_result = await db.fetch_one(
+                                    """
+                                    INSERT INTO email_threads (
+                                        nylas_thread_id, subject, participant_emails,
+                                        message_count, last_message_at, thread_status,
+                                        pitch_id, campaign_id, media_id, created_at, updated_at
+                                    ) VALUES ($1, $2, $3, 1, NOW(), 'active', $4, $5, $6, NOW(), NOW())
+                                    RETURNING thread_id
+                                    """,
+                                    send_thread_id,
+                                    subject,
+                                    participants,
+                                    pitch_record.get('pitch_id'),
+                                    campaign_data.get('campaign_id'),
+                                    media_data.get('media_id')
+                                )
+                                internal_thread_id = insert_result["thread_id"] if insert_result else None
+                                logger.info(f"Created email_thread {internal_thread_id} for {send_email} (nylas: {send_thread_id})")
+                            else:
+                                internal_thread_id = thread_record["thread_id"]
+                                # Update existing thread
+                                await db.execute(
+                                    """
+                                    UPDATE email_threads
+                                    SET message_count = message_count + 1,
+                                        last_message_at = NOW(),
+                                        updated_at = NOW()
+                                    WHERE thread_id = $1
+                                    """,
+                                    internal_thread_id
+                                )
+                                logger.info(f"Updated email_thread {internal_thread_id}")
+
+                            if internal_thread_id:
+                                # Save this sent message to email_messages table
+                                await db.execute(
+                                    """
+                                    INSERT INTO email_messages (
+                                        nylas_message_id, thread_id, sender_email, sender_name,
+                                        recipient_emails, cc_emails, bcc_emails, subject,
+                                        body_html, body_text, snippet, message_date, direction,
+                                        is_reply, grant_id, folder, unread, starred
+                                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(),
+                                             'outbound', $12, $13, 'sent', false, false)
+                                    ON CONFLICT (nylas_message_id) DO NOTHING
+                                    """,
+                                    send_message_id,
+                                    internal_thread_id,
+                                    sender_email,
+                                    sender_name,
+                                    [send_email],  # Single recipient
+                                    [],  # No CC
+                                    [],  # No BCC
+                                    subject,
+                                    body,  # body_html
+                                    body,  # body_text
+                                    body[:200] if body else '',  # snippet
+                                    pitch_gen.get('pitch_type') != 'initial',  # is_reply
+                                    grant_id  # The Nylas grant_id used
+                                )
+                                logger.info(f"Saved message {send_message_id} to email_messages for {send_email}")
+                            else:
+                                logger.error(f"Failed to get internal_thread_id for {send_email}")
 
                 except Exception as e:
                     # Don't fail the whole send operation if saving to email_messages fails
-                    logger.error(f"Failed to save sent message to email_messages table: {e}")
-                    # But log it prominently so it can be fixed
-                    logger.error(f"Message {message_id} was sent but not saved to database!")
+                    logger.error(f"Failed to save sent messages to email_messages table: {e}")
+                    logger.error(f"Messages were sent but not saved to database!")
             # --- END: SAVE TO EMAIL_MESSAGES TABLE ---
 
             # --- Schedule ALL remaining follow-ups in the sequence ---

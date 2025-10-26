@@ -372,25 +372,53 @@ class EnrichmentOrchestrator:
                     logger.info(f"Host names discovered for media_id {media_id}: {host_result['host_names']}")
                 else:
                     logger.info(f"No host names discovered for media_id: {media_id}")
-            
-            # 3. Generate AI description if missing
+
+            # 3. Analyze episodes with transcripts (BEFORE AI description generation)
+            logger.info(f"Checking for episodes needing analysis for media_id: {media_id}")
+            from podcast_outreach.database.queries import episodes as episode_queries
+            from podcast_outreach.services.media.analyzer import MediaAnalyzerService
+
+            # Get episodes that have transcripts but no AI analysis
+            unanalyzed_episodes = await episode_queries.get_episodes_needing_analysis(media_id, limit=10)
+
+            if unanalyzed_episodes:
+                logger.info(f"Found {len(unanalyzed_episodes)} episodes needing analysis for media_id: {media_id}")
+                analyzer = MediaAnalyzerService()
+
+                for episode in unanalyzed_episodes:
+                    try:
+                        episode_id = episode['episode_id']
+                        logger.info(f"Analyzing episode {episode_id} for media {media_id}")
+
+                        analysis_result = await analyzer.analyze_episode(episode_id)
+
+                        if analysis_result.get("status") == "success":
+                            logger.info(f"Successfully analyzed episode {episode_id}")
+                        else:
+                            logger.warning(f"Episode analysis failed for {episode_id}: {analysis_result.get('message')}")
+                    except Exception as e:
+                        logger.error(f"Error analyzing episode {episode_id}: {e}", exc_info=True)
+                        # Continue with other episodes even if one fails
+            else:
+                logger.info(f"No unanalyzed episodes found for media_id: {media_id}")
+
+            # 4. Generate AI description if missing (now uses ai_episode_summary from step 3)
             media_data = await media_queries.get_media_by_id_from_db(media_id)
             if not media_data.get('ai_description'):
                 # Check if we have enough episode data for AI description
-                from podcast_outreach.database.queries import episodes as episode_queries
+                # After step 3, episodes should now have ai_episode_summary
                 episodes = await episode_queries.get_episodes_for_media_with_content(media_id, limit=3)
-                
+
                 if episodes:
-                    # Use episode summaries to generate AI description
-                    from podcast_outreach.services.media.analyzer import MediaAnalyzerService
+                    # Use episode summaries to generate podcast-level AI description
                     analyzer = MediaAnalyzerService()
                     podcast_analysis = await analyzer.analyze_podcast_from_episodes(media_id)
-                    
+
                     if podcast_analysis.get("status") == "success" and podcast_analysis.get("ai_description"):
                         await media_queries.update_media_ai_description(media_id, podcast_analysis["ai_description"])
                         logger.info(f"AI description generated for media_id: {media_id}")
-            
-            # 4. Update quality score and compile episode summaries
+
+            # 5. Update quality score and compile episode summaries
             # Refetch media data to get latest updates
             media_data = await media_queries.get_media_by_id_from_db(media_id)
             transcribed_count = await media_queries.count_transcribed_episodes_for_media(media_id)

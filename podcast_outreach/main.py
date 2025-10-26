@@ -180,6 +180,13 @@ async def lifespan(app: FastAPI):
 # Initialize FastAPI app with lifespan context manager
 app = FastAPI(lifespan=lifespan)
 
+# Initialize rate limiter
+from podcast_outreach.api.rate_limiter import limiter, rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
+
 # --- Middleware Configuration ---
 # The order of middleware is important. It's processed in reverse order of addition.
 

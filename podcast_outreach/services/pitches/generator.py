@@ -869,6 +869,19 @@ class PitchGeneratorService:
             result["pitch_text_preview"] = email_body[:500] + "..." if len(email_body) > 500 else email_body
             result["subject_line_preview"] = subject_line
  
+            # ========================================================================
+            # PITCH GENERATION: Use verified emails from match_suggestions
+            # Based on: podcast_contact_verifier.md v2.5 - Phase 5
+            # ========================================================================
+            # Use verified_recipient_emails from match (populated by Checkpoint #2)
+            # Fallback to media.contact_email for backwards compatibility (old matches)
+            verified_emails = match_suggestion.get('verified_recipient_emails')
+            recipient_email = (
+                verified_emails if verified_emails  # Use verified emails from match
+                else media_data.get('contact_email')  # Fallback for old matches
+            )
+            # ========================================================================
+
             pitch_data = {
                 "campaign_id": campaign_id,
                 "media_id": media_id,
@@ -877,7 +890,7 @@ class PitchGeneratorService:
                 "matched_keywords": match_suggestion.get('matched_keywords'),
                 "score_evaluated_at": datetime.utcnow(),
                 "outreach_type": "cold_email",
-                "recipient_email": media_data.get('contact_email'),  # Add recipient email from media
+                "recipient_email": recipient_email,  # Use verified emails (or fallback)
                 "subject_line": subject_line,
                 "body_snippet": email_body[:250],
                 "pitch_gen_id": created_pitch_gen['pitch_gen_id'],

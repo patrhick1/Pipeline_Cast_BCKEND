@@ -11,6 +11,7 @@ from podcast_outreach.database.queries import media as media_queries
 from podcast_outreach.database.queries import match_suggestions as match_queries
 from podcast_outreach.database.queries.match_suggestions import QuotaExceededError
 from podcast_outreach.database.queries import review_tasks as review_task_queries
+from podcast_outreach.database.connection import get_db_pool
 from podcast_outreach.services.enrichment.host_name_enricher import HostNameEnricher
 from .enhanced_vetting_agent import EnhancedVettingAgent
 from .episode_matcher import EpisodeMatcher
@@ -197,8 +198,8 @@ class EnhancedVettingOrchestrator:
         )
     
     async def _create_match_suggestion(
-        self, 
-        discovery: Dict[str, Any], 
+        self,
+        discovery: Dict[str, Any],
         vetting_results: Dict[str, Any]
     ) -> bool:
         """Create a match suggestion for a successfully vetted discovery."""
@@ -207,13 +208,140 @@ class EnhancedVettingOrchestrator:
             if discovery.get('match_created'):
                 logger.info(f"Match already created for discovery {discovery['id']}")
                 return False
-            
+
+            # ========================================================================
+            # CHECKPOINT #2: Email Verification Gate for Match Creation
+            # Based on: podcast_contact_verifier.md v2.5 - Phase 3
+            # ========================================================================
+            pool = await get_db_pool()
+            async with pool.acquire() as conn:
+                # Get contact email from media
+                media_row = await conn.fetchrow(
+                    "SELECT media_id, contact_email FROM media WHERE media_id = $1",
+                    discovery["media_id"]
+                )
+
+                if not media_row or not media_row['contact_email']:
+                    logger.warning(f"Match creation blocked - no contact email for media {discovery['media_id']}")
+                    return False
+
+                # Parse comma-separated emails
+                contact_email_raw = media_row['contact_email']
+                contact_email_list = [e.strip().lower() for e in contact_email_raw.split(',') if e.strip()]
+
+                if not contact_email_list:
+                    logger.warning(f"Match creation blocked - empty contact email for media {discovery['media_id']}")
+                    return False
+
+                # Check if email verification is enabled
+                from podcast_outreach.services.verification.email_verifier import VERIFICATION_ENABLED
+
+                if not VERIFICATION_ENABLED:
+                    # Bypass verification - use all emails from media.contact_email
+                    logger.info(
+                        f"Email verification DISABLED - bypassing checks for media {discovery['media_id']} "
+                        f"using all {len(contact_email_list)} email(s): {contact_email_list}"
+                    )
+                    verified_emails_string = contact_email_raw
+                else:
+                    # Check verification status for ALL emails
+                    verified_emails = []
+                    pending_emails = []
+                    undeliverable_emails = []
+
+                    for email in contact_email_list:
+                        email_status = await conn.fetchrow("""
+                            SELECT
+                                email,
+                                verification_status,
+                                is_deliverable,
+                                do_not_contact,
+                                status,
+                                verification_checked_at,
+                                is_disposable,
+                                is_role_address,
+                                accepts_all
+                            FROM contact_status
+                            WHERE email = $1
+                        """, email)
+
+                        if not email_status:
+                            # Email not in contact_status table at all - needs to be queued
+                            pending_emails.append(email)
+                        elif email_status['verification_status'] in ('queued', 'pending', 'processing'):
+                            # Email is queued/pending verification - wait for bulk verification
+                            pending_emails.append(email)
+                        elif (email_status['is_deliverable'] and
+                              not email_status['do_not_contact'] and
+                              email_status['status'] not in ('bounced', 'cleaned')):
+                            # Email is deliverable - add to verified list with quality metrics
+                            verified_emails.append({
+                                'email': email,
+                                'verification_status': email_status['verification_status'],
+                                'is_disposable': email_status.get('is_disposable', False),
+                                'is_role_address': email_status.get('is_role_address', False),
+                                'accepts_all': email_status.get('accepts_all', False)
+                            })
+                        else:
+                            # Email is undeliverable
+                            undeliverable_emails.append(email)
+
+                    # Decision logic: Require at least ONE deliverable email
+                    if verified_emails:
+                        # SUCCESS: We have at least one deliverable email
+                        # Sort emails by quality (best first) for TO/CC ordering
+                        def calculate_quality_score(email_info: Dict[str, Any]) -> int:
+                            """Calculate quality score for email (higher is better)"""
+                            score = 0
+                            if not email_info.get('is_disposable'):
+                                score += 10
+                            if not email_info.get('is_role_address'):
+                                score += 5
+                            if not email_info.get('accepts_all'):
+                                score += 3
+                            return score
+
+                        sorted_emails = sorted(verified_emails, key=calculate_quality_score, reverse=True)
+                        verified_email_addresses = [e['email'] for e in sorted_emails]
+
+                        logger.info(
+                            f"Match creation approved for media {discovery['media_id']} - "
+                            f"using {len(verified_emails)} verified email(s): {verified_email_addresses} "
+                            f"({len(undeliverable_emails)} undeliverable, {len(pending_emails)} pending)"
+                        )
+
+                        # Store ALL verified emails (comma-separated, best first)
+                        verified_emails_string = ', '.join(verified_email_addresses)
+
+                    elif pending_emails:
+                        # RETRY: Some emails still pending verification
+                        logger.info(
+                            f"Match creation skipped - {len(pending_emails)} emails pending verification "
+                            f"for media {discovery['media_id']}"
+                        )
+                        return False  # Will retry on next vetting pipeline run
+                    else:
+                        # BLOCK: All emails are undeliverable
+                        logger.warning(
+                            f"Match creation BLOCKED - all {len(undeliverable_emails)} emails undeliverable "
+                            f"for media {discovery['media_id']}"
+                        )
+                        await cmd_queries.update_vetting_results(
+                            discovery["id"],
+                            vetting_results["vetting_score"],
+                            f"All contact emails undeliverable: {', '.join(undeliverable_emails)}",
+                            vetting_results.get("criteria_met", {}),
+                            "blocked_undeliverable_email"
+                        )
+                        return False
+            # ========================================================================
+
             # Find best matching episode
             best_episode_id = await self.episode_matcher.find_best_matching_episode(
                 discovery['campaign_id'],
                 discovery['media_id']
             )
-            
+
             # Create match suggestion
             match_data = {
                 'campaign_id': discovery['campaign_id'],
@@ -225,7 +353,8 @@ class EnhancedVettingOrchestrator:
                 'vetting_score': vetting_results['vetting_score'],
                 'vetting_reasoning': vetting_results.get('vetting_reasoning', ''),
                 'last_vetted_at': datetime.now(timezone.utc),
-                'best_matching_episode_id': best_episode_id
+                'best_matching_episode_id': best_episode_id,
+                'verified_recipient_emails': verified_emails_string  # NEW: Checkpoint #2
             }
 
             try:

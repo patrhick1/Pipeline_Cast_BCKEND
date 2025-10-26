@@ -4,11 +4,16 @@ import logging
 from typing import Dict, Optional, List, Callable # Keep Callable if used elsewhere, not directly here
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import RedirectResponse
+from starlette.responses import RedirectResponse, JSONResponse
 
 from podcast_outreach.logging_config import get_logger
 
 logger = get_logger(__name__)
+
+# Blocked IPs (attackers)
+BLOCKED_IPS = [
+    "165.231.183.16",  # Bot attack 2025-10-26
+]
 
 # Paths that don't require authentication
 PUBLIC_PATHS = [
@@ -64,6 +69,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
         logger.debug(f"AuthMiddleware processing path: {path}")
+
+        # Check if IP is blocked
+        client_ip = request.client.host if request.client else None
+        if client_ip in BLOCKED_IPS:
+            logger.warning(f"Blocked request from banned IP: {client_ip} to path: {path}")
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Access denied"}
+            )
 
         if is_path_public(path):
             logger.debug(f"Path {path} is public, skipping auth.")

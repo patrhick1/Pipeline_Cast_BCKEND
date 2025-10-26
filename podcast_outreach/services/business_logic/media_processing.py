@@ -33,17 +33,13 @@ async def transcribe_episodes(db_service: DatabaseService) -> bool:
     """
     Pure business logic function for episode transcription.
     Assumes database resources are available via db_service.
-    Only runs in production environment (IS_PRODUCTION=True).
+
+    Note: The IS_PRODUCTION check was removed to allow transcription in all environments.
+    The task scheduler already has top-level production protection.
+    This allows manual triggering and testing in development.
     """
-    # Check if we're in production
-    is_production = os.getenv('IS_PRODUCTION', 'False').lower() == 'true'
-
-    if not is_production:
-        logger.info("Skipping episode transcription - not in production environment (IS_PRODUCTION=False)")
-        return True  # Return True to avoid error state, just skip the task
-
     try:
-        logger.info("Running episode transcription (production environment)")
+        logger.info("Running episode transcription")
         # Import here to avoid circular imports
         try:
             from podcast_outreach.scripts.transcribe_episodes import run_transcription_logic
@@ -91,6 +87,7 @@ async def generate_episode_embeddings(db_service: DatabaseService, batch_size: i
         # Excludes episodes pending transcription (transcribe=TRUE but no content yet)
         pool = await get_db_pool()
         async with pool.acquire() as conn:
+            # Use longer timeout for this query due to large backlog (203k+ episodes)
             episodes_needing_embeddings = await conn.fetch("""
                 SELECT
                     e.episode_id,
@@ -117,7 +114,7 @@ async def generate_episode_embeddings(db_service: DatabaseService, batch_size: i
                     )
                 ORDER BY e.publish_date DESC
                 LIMIT $1
-            """, batch_size)
+            """, batch_size, timeout=60.0)
 
         if not episodes_needing_embeddings:
             logger.info("No episodes need embedding generation at this time")

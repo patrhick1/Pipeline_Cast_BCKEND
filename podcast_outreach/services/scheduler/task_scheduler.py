@@ -108,14 +108,38 @@ class TaskScheduler:
             time_of_day="02:00"
         ))
         
-        # Full enrichment pipeline - daily at 03:00
+        # Full enrichment pipeline - every 6 hours (optimized from daily)
         self.register_task(ScheduledTask(
             name="enrichment_pipeline",
             task_function=self._run_enrichment_pipeline,
-            schedule_type=ScheduleType.DAILY,
-            time_of_day="03:00"
+            schedule_type=ScheduleType.INTERVAL,
+            interval_seconds=6 * 60 * 60  # Every 6 hours
         ))
-        
+
+        # ========================================================================
+        # Email Verification Tasks - Based on podcast_contact_verifier.md v2.5
+        # ========================================================================
+        # Bulk email verification - daily at 02:00 AM
+        # Processes queued emails in batches using Kickbox bulk API
+        self.register_task(ScheduledTask(
+            name="bulk_email_verification",
+            task_function=self._run_bulk_email_verification,
+            schedule_type=ScheduleType.DAILY,
+            time_of_day="02:00",
+            enabled=True
+        ))
+
+        # Retry pending verification pitches - daily at 03:30 AM
+        # Runs 1.5 hours after bulk verification to allow processing time
+        self.register_task(ScheduledTask(
+            name="retry_pending_verification_pitches",
+            task_function=self._run_retry_pending_verification,
+            schedule_type=ScheduleType.DAILY,
+            time_of_day="03:30",
+            enabled=True
+        ))
+        # ========================================================================
+
         # Qualitative match assessment - every 2 hours
         self.register_task(ScheduledTask(
             name="qualitative_assessment",
@@ -404,7 +428,32 @@ class TaskScheduler:
         task_id = f"scheduled_enrichment_{int(datetime.now().timestamp())}"
         self.task_manager.start_task(task_id, "scheduled_enrichment_pipeline")
         self.task_manager.run_enrichment_pipeline(task_id)
-    
+
+    # ========================================================================
+    # Email Verification Task Methods
+    # Based on: podcast_contact_verifier.md v2.5
+    # ========================================================================
+    async def _run_bulk_email_verification(self):
+        """Run bulk email verification for queued emails"""
+        from podcast_outreach.tasks.bulk_email_verification import process_bulk_verification_queue
+        try:
+            logger.info("Starting scheduled bulk email verification task")
+            result = await process_bulk_verification_queue()
+            logger.info(f"Bulk email verification completed: {result}")
+        except Exception as e:
+            logger.error(f"Bulk email verification task failed: {e}", exc_info=True)
+
+    async def _run_retry_pending_verification(self):
+        """Retry pitches that were pending email verification"""
+        from podcast_outreach.tasks.bulk_email_verification import retry_pending_verification_pitches
+        try:
+            logger.info("Starting retry pending verification task")
+            result = await retry_pending_verification_pitches()
+            logger.info(f"Retry pending verification completed: {result}")
+        except Exception as e:
+            logger.error(f"Retry pending verification task failed: {e}", exc_info=True)
+    # ========================================================================
+
     async def _run_qualitative_assessment(self):
         """Run qualitative match assessment"""
         task_id = f"scheduled_qualitative_{int(datetime.now().timestamp())}"

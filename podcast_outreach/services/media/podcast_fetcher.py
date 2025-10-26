@@ -536,7 +536,35 @@ class MediaFetcher:
         if not contact_email:
             logger.debug(f"merge_and_upsert_media: Skipping '{media_name_for_log}' - no contact email found in API or RSS")
             return None
-        
+
+        # ========================================================================
+        # CHECKPOINT #1: Queue emails for bulk verification
+        # Based on: podcast_contact_verifier.md v2.5 - Phase 2
+        # ========================================================================
+        # Queue ALL emails (if comma-separated) for bulk verification
+        # This is non-blocking - emails are verified in background by scheduled task
+        try:
+            from podcast_outreach.services.verification.email_verifier import EmailVerificationService
+            verifier = EmailVerificationService()
+
+            # Parse comma-separated emails (e.g., "host@show.com, producer@show.com")
+            contact_email_list = [e.strip() for e in contact_email.split(',') if e.strip()]
+
+            for email in contact_email_list:
+                email_lower = email.lower()
+                # Queue each email for background bulk verification - don't wait for result
+                await verifier.verify_email(
+                    email=email_lower,
+                    verification_mode='bulk'  # Always queue for bulk processing
+                )
+                logger.debug(f"merge_and_upsert_media: Queued email for verification: {email_lower}")
+
+            logger.debug(f"merge_and_upsert_media: Queued {len(contact_email_list)} email(s) for bulk verification for '{media_name_for_log}'")
+        except Exception as e:
+            # Don't block podcast processing if verification queueing fails
+            logger.warning(f"merge_and_upsert_media: Failed to queue emails for verification for '{media_name_for_log}': {e}")
+        # ========================================================================
+
         name_val = str(podcast_data.get('name', '')).strip()
         if not name_val:
             logger.warning(f"merge_and_upsert_media: Skipping upsert for item from '{source_api}' (keyword '{keyword}'), media name is empty. Data snapshot: api_id={podcast_data.get('api_id')}, rss={podcast_data.get('rss_url')}")

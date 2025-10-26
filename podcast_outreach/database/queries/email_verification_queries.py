@@ -11,19 +11,27 @@ from ..connection import get_db_pool
 logger = logging.getLogger(__name__)
 
 async def create_verification_token(
-    person_id: int, 
+    person_id: int,
     client_ip: Optional[str] = None,
-    expiry_hours: int = 24
+    expiry_hours: int = 24,
+    token: Optional[str] = None
 ) -> Optional[str]:
     """
     Create a new email verification token for a user.
     Returns the token string if successful, None otherwise.
+
+    Args:
+        person_id: The person ID to create token for
+        client_ip: Optional client IP address
+        expiry_hours: Hours until token expires (default 24)
+        token: Optional pre-generated token (if None, generates new one)
     """
     try:
         pool = await get_db_pool()
-        
-        # Generate secure token
-        token = secrets.token_urlsafe(32)
+
+        # Generate secure token if not provided
+        if token is None:
+            token = secrets.token_urlsafe(32)
         expires_at = datetime.now(timezone.utc) + timedelta(hours=expiry_hours)
         
         async with pool.acquire() as conn:

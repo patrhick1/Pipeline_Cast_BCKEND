@@ -46,6 +46,22 @@ async def authenticate_user_details(email: str, password: str) -> Optional[Dict[
         logger.debug(f"Authentication failed: Invalid password for user with email '{email}'.")
         return None
 
+    # Check if account is banned
+    if person_record.get("is_banned"):
+        ban_reason = person_record.get("ban_reason", "Account suspended")
+        banned_at = person_record.get("banned_at")
+        logger.warning(
+            f"Authentication blocked: Banned user '{email}' attempted login. "
+            f"Reason: {ban_reason}, Banned at: {banned_at}"
+        )
+        return {
+            "error": "account_banned",
+            "username": person_record["email"],
+            "person_id": person_record["person_id"],
+            "ban_reason": ban_reason,
+            "banned_at": banned_at.isoformat() if banned_at else None
+        }
+
     # Check email verification status for client users
     if person_record.get("role") == "client":
         email_verified = person_record.get("email_verified", False)
