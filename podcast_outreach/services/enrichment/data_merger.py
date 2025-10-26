@@ -54,6 +54,15 @@ class DataMergerService:
                         cleaned_data['primary_email'] = value
                     # Clear the URL field
                     cleaned_data[field] = None
+                else:
+                    # Normalize URL (auto-prepend https:// if missing protocol)
+                    normalized = self._normalize_url(value)
+                    if normalized:
+                        cleaned_data[field] = str(normalized)
+                    else:
+                        # If normalization returns None (invalid URL), clear the field
+                        logger.warning(f"Invalid URL '{value}' in field '{field}', clearing field")
+                        cleaned_data[field] = None
 
         return cleaned_data
 

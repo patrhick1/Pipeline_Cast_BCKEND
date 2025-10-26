@@ -39,8 +39,8 @@ async def init_db_pool():
 
             DB_POOL = await asyncpg.create_pool(
                 dsn=dsn,
-                min_size=3,         # Smaller pool for frontend requests
-                max_size=10,        # Reasonable limit for web requests
+                min_size=5,         # Increased from 3 to handle base load better
+                max_size=20,        # Increased from 10 to handle traffic spikes
                 command_timeout=60, # Shorter timeout for frontend operations
                 timeout=pool_acquire_timeout_seconds, # Quick timeout for responsive UI
                 max_queries=10000,  # Reasonable limit per connection

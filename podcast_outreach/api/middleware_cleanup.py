@@ -56,9 +56,10 @@ class ResourceCleanupMiddleware(BaseHTTPMiddleware):
                         pool_size = DB_POOL.get_size()
                         # asyncpg doesn't have get_acquired_count(), use different approach
                         logger.debug(f"DB Pool status: {pool_size} connections in pool")
-                        
-                        # Check if pool is over 80% capacity (simple heuristic)
-                        if pool_size >= 4:  # Close to our max of 5
+
+                        # Check if pool is over 75% capacity (simple heuristic)
+                        # Updated threshold: max_size=20, so warn at 15 (75%)
+                        if pool_size >= 15:
                             logger.warning(f"High DB connection usage: {pool_size} connections active")
                     except Exception as pool_error:
                         logger.debug(f"Could not check pool status: {pool_error}")
@@ -87,7 +88,7 @@ class ResourceCleanupMiddleware(BaseHTTPMiddleware):
                 if DB_POOL and not DB_POOL._closed:
                     try:
                         pool_size = DB_POOL.get_size()
-                        if pool_size > 3:  # More than expected
+                        if pool_size > 15:  # More than 75% of max_size (20)
                             logger.warning(f"Potential connection leak: {pool_size} connections active")
                     except Exception as pool_error:
                         logger.debug(f"Could not check pool in emergency cleanup: {pool_error}")
@@ -137,12 +138,12 @@ class ConnectionMonitorMiddleware(BaseHTTPMiddleware):
                         
                         # Only warn if we exceed max_size or see a significant increase
                         # Normal pool growth from min_size to max_size is expected
-                        if after_size > 10:  # max_size from connection.py
+                        if after_size > 20:  # max_size from connection.py (updated to 20)
                             logger.warning(
                                 f"Connection pool exceeded max size in {request.method} {request.url.path}: "
                                 f"pool size {before_size} -> {after_size}"
                             )
-                        elif after_size > before_size + 3:  # Significant sudden increase
+                        elif after_size > before_size + 5:  # Significant sudden increase
                             logger.warning(
                                 f"Unusual connection pool growth in {request.method} {request.url.path}: "
                                 f"pool size {before_size} -> {after_size}"
