@@ -321,12 +321,72 @@ class PitchSenderServiceV2:
                         """, email_lower)
 
                         if not email_check:
-                            # Email not in cache - verification pending
-                            logger.warning(
-                                f"Pre-send BLOCKED: {email_lower} has no verification record "
-                                f"(pitch_id: {pitch_record.get('pitch_id')})"
+                            # Email not in cache - could be:
+                            # 1. Legacy pitch created before email verification feature
+                            # 2. New pitch with verification still pending
+
+                            # Check if this is a LEGACY pitch (created before verification system)
+                            # by checking pitch creation date against verification feature rollout
+                            pitch_created_at = pitch_record.get('created_at')
+
+                            # Import rollout date and config from centralized config
+                            from podcast_outreach.services.verification.email_verifier import (
+                                VERIFICATION_FEATURE_ROLLOUT_DATE,
+                                VERIFY_LEGACY_PITCHES_INLINE,
+                                EmailVerificationService
                             )
-                            pending_verification_emails.append(email_lower)
+
+                            if pitch_created_at and pitch_created_at < VERIFICATION_FEATURE_ROLLOUT_DATE:
+                                # LEGACY PITCH: Decide whether to verify inline or bypass
+                                if VERIFY_LEGACY_PITCHES_INLINE:
+                                    # Just-in-time inline verification for legacy pitch
+                                    # This populates contact_status table for future use
+                                    logger.info(
+                                        f"Pre-send: {email_lower} is LEGACY (created {pitch_created_at.date()}), "
+                                        f"performing just-in-time verification (pitch_id: {pitch_record.get('pitch_id')})"
+                                    )
+
+                                    try:
+                                        verifier = EmailVerificationService()
+                                        is_valid, verification_info = await verifier.verify_email(
+                                            email_lower,
+                                            verification_mode='inline'  # Real-time verification
+                                        )
+
+                                        if is_valid:
+                                            verified_to_send.append(email_lower)
+                                            logger.info(
+                                                f"Pre-send: Legacy email {email_lower} verified inline ✓ "
+                                                f"(status: {verification_info.get('status')}) - added to contact_status"
+                                            )
+                                        else:
+                                            undeliverable_emails.append(email_lower)
+                                            logger.warning(
+                                                f"Pre-send: Legacy email {email_lower} failed verification ✗ "
+                                                f"(reason: {verification_info.get('reason')})"
+                                            )
+                                    except Exception as verify_error:
+                                        # If verification fails unexpectedly, log but allow send (fail-open for legacy)
+                                        logger.error(
+                                            f"Pre-send: Error verifying legacy email {email_lower}: {verify_error}. "
+                                            f"Allowing send (fail-open for legacy data)"
+                                        )
+                                        verified_to_send.append(email_lower)
+                                else:
+                                    # Legacy bypass mode (original behavior)
+                                    logger.info(
+                                        f"Pre-send: {email_lower} is LEGACY (created {pitch_created_at.date()}), "
+                                        f"bypassing verification (VERIFY_LEGACY_PITCHES_INLINE=false) "
+                                        f"(pitch_id: {pitch_record.get('pitch_id')})"
+                                    )
+                                    verified_to_send.append(email_lower)
+                            else:
+                                # NEW PITCH: Verification pending
+                                logger.warning(
+                                    f"Pre-send BLOCKED: {email_lower} has no verification record "
+                                    f"(pitch_id: {pitch_record.get('pitch_id')}, created: {pitch_created_at})"
+                                )
+                                pending_verification_emails.append(email_lower)
                             continue
 
                         # Check if email is still deliverable

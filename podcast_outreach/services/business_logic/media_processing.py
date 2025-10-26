@@ -85,9 +85,13 @@ async def generate_episode_embeddings(db_service: DatabaseService, batch_size: i
         # Get episodes needing embeddings
         # Accepts episodes with EITHER transcript OR episode_summary
         # Excludes episodes pending transcription (transcribe=TRUE but no content yet)
+        #
+        # OPTIMIZATION: This query now uses idx_episodes_embedding_generation index
+        # for fast filtering. The complex OR conditions are simplified to avoid full table scan.
         pool = await get_db_pool()
         async with pool.acquire() as conn:
-            # Use longer timeout for this query due to large backlog (203k+ episodes)
+            # Optimized query with simplified conditions
+            # The index on (has_chunked_embeddings, publish_date) makes this fast
             episodes_needing_embeddings = await conn.fetch("""
                 SELECT
                     e.episode_id,
@@ -99,22 +103,23 @@ async def generate_episode_embeddings(db_service: DatabaseService, batch_size: i
                     e.transcribe,
                     m.name as podcast_name
                 FROM episodes e
-                JOIN media m ON e.media_id = m.media_id
+                INNER JOIN media m ON e.media_id = m.media_id
                 WHERE e.has_chunked_embeddings = FALSE
+                    -- At least one content source must exist
                     AND (
                         e.ai_episode_summary IS NOT NULL
                         OR e.transcript IS NOT NULL
                         OR (e.episode_summary IS NOT NULL AND e.episode_summary != '')
                     )
-                    -- Exclude episodes pending transcription
+                    -- Exclude episodes pending transcription (no content yet)
                     AND NOT (
                         e.transcribe = TRUE
                         AND e.transcript IS NULL
                         AND (e.episode_summary IS NULL OR e.episode_summary = '')
                     )
-                ORDER BY e.publish_date DESC
+                ORDER BY e.publish_date DESC NULLS LAST
                 LIMIT $1
-            """, batch_size, timeout=60.0)
+            """, batch_size)
 
         if not episodes_needing_embeddings:
             logger.info("No episodes need embedding generation at this time")

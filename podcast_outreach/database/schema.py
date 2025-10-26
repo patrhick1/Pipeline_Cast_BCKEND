@@ -1732,6 +1732,55 @@ def create_prompt_templates_table(conn):
     print("Table PROMPT_TEMPLATES created/ensured.")
     apply_timestamp_update_trigger(conn, "prompt_templates")
 
+def create_banned_ips_table(conn):
+    """Create banned_ips table for IP ban management"""
+    sql_statement = """
+    CREATE TABLE IF NOT EXISTS banned_ips (
+        ip_address VARCHAR(45) PRIMARY KEY,  -- Supports both IPv4 and IPv6
+        reason TEXT,
+        banned_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+        banned_by INTEGER REFERENCES people(person_id) ON DELETE SET NULL,
+        expires_at TIMESTAMPTZ,  -- NULL = permanent ban
+        ban_type VARCHAR(20) DEFAULT 'permanent' CHECK (ban_type IN ('permanent', 'temporary')),
+        is_active BOOLEAN DEFAULT TRUE,
+        metadata JSONB DEFAULT '{}'::jsonb,  -- For additional context (user agent, attack type, etc.)
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    -- Index for fast active ban lookups (used by middleware on every request)
+    CREATE INDEX IF NOT EXISTS idx_banned_ips_active
+        ON banned_ips(is_active, expires_at)
+        WHERE is_active = TRUE;
+
+    -- Index for finding expired bans to clean up
+    CREATE INDEX IF NOT EXISTS idx_banned_ips_expired
+        ON banned_ips(expires_at)
+        WHERE expires_at IS NOT NULL AND is_active = TRUE;
+
+    -- Audit trail index
+    CREATE INDEX IF NOT EXISTS idx_banned_ips_banned_by
+        ON banned_ips(banned_by);
+
+    COMMENT ON TABLE banned_ips IS
+        'Manages IP bans for security and abuse prevention. Used by IPBanMiddleware.';
+    COMMENT ON COLUMN banned_ips.ip_address IS
+        'IP address to ban (IPv4 or IPv6). Future: Could support CIDR ranges.';
+    COMMENT ON COLUMN banned_ips.reason IS
+        'Admin-provided reason for ban (e.g., "Bot attack", "Registration spam", "API abuse")';
+    COMMENT ON COLUMN banned_ips.ban_type IS
+        'permanent: Never expires. temporary: Expires at expires_at timestamp.';
+    COMMENT ON COLUMN banned_ips.is_active IS
+        'Whether ban is currently active. Set to false to lift ban without deleting record.';
+    COMMENT ON COLUMN banned_ips.expires_at IS
+        'When temporary ban expires. NULL for permanent bans. Ban auto-lifts after this time.';
+    COMMENT ON COLUMN banned_ips.metadata IS
+        'JSON metadata: {"attack_type": "registration_spam", "request_count": 1000, "user_agent": "..."}';
+    """
+    execute_sql(conn, sql_statement)
+    print("Table BANNED_IPS created/ensured.")
+    apply_timestamp_update_trigger(conn, "banned_ips")
+
 def drop_all_tables(conn):
     """Drops all known tables in the database, in an order suitable for dependencies if CASCADE is not fully effective."""
     # Order for dropping: from tables that are referenced by others to tables that are not, 
@@ -1876,6 +1925,8 @@ def create_all_tables():
         # Create booking assistant tables
         create_email_thread_examples_table(conn) # For AI training examples
         create_prompt_templates_table(conn) # For prompt versioning
+        # Create security tables
+        create_banned_ips_table(conn) # For IP ban management
 
         print("All tables checked/created successfully.")
     except psycopg2.Error as e:

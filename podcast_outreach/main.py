@@ -66,6 +66,8 @@ from podcast_outreach.api.routers import admin, admin_inbox, admin_settings
 from podcast_outreach.api.routers import staff_operations
 # Add performance packages routers (admin and client endpoints)
 from podcast_outreach.api.routers import admin_performance_packages, performance_packages
+# Add admin banned IPs router for IP ban management
+from podcast_outreach.api.routers import admin_banned_ips
 
 setup_logging()
 logger = get_logger(__name__)
@@ -226,6 +228,7 @@ app.add_middleware(
 # 3. Custom Middlewares that don't depend on session - added BEFORE SessionMiddleware
 from podcast_outreach.api.middleware_cleanup import ResourceCleanupMiddleware, ConnectionMonitorMiddleware
 from podcast_outreach.api.session_middleware import SessionInactivityMiddleware
+from podcast_outreach.api.ip_ban_middleware import IPBanMiddleware
 
 # 4. SessionInactivityMiddleware - MUST be added BEFORE SessionMiddleware in the code
 # (but will execute AFTER SessionMiddleware due to middleware execution order)
@@ -235,6 +238,10 @@ app.add_middleware(SessionInactivityMiddleware)
 app.add_middleware(ResourceCleanupMiddleware, cleanup_frequency=50)
 app.add_middleware(ConnectionMonitorMiddleware)
 app.add_middleware(AuthMiddleware)
+
+# 6. IPBanMiddleware - CRITICAL: This runs FIRST (added last = executes first)
+# Must block banned IPs BEFORE rate limiter, session, auth, or ANY other processing
+app.add_middleware(IPBanMiddleware)
 
 # 6. SessionMiddleware - MUST be added LAST (executes FIRST for requests)
 # This ensures session is available for all middlewares above
@@ -314,6 +321,7 @@ app.include_router(admin_settings.router)  # Admin settings for global configura
 app.include_router(staff_operations.router)  # Staff operations (client accounts, media kits)
 app.include_router(admin_performance_packages.router)  # Admin performance package management
 app.include_router(performance_packages.router)  # Client performance package endpoints
+app.include_router(admin_banned_ips.router)  # Admin IP ban management
 
 
 @app.get("/login")

@@ -27,6 +27,20 @@ VERIFICATION_CACHE_TTL_DAYS = int(os.getenv("EMAIL_VERIFICATION_CACHE_TTL_DAYS",
 KICKBOX_SCORE_THRESHOLD = int(os.getenv("EMAIL_VERIFICATION_SCORE_THRESHOLD", "50"))
 BULK_BATCH_SIZE = int(os.getenv("EMAIL_VERIFICATION_BULK_BATCH_SIZE", "500"))
 VERIFICATION_ENABLED = os.getenv("EMAIL_VERIFICATION_ENABLED", "true").lower() == "true"
+# Enable just-in-time inline verification for legacy pitches (created before rollout date)
+VERIFY_LEGACY_PITCHES_INLINE = os.getenv("VERIFY_LEGACY_PITCHES_INLINE", "true").lower() == "true"
+
+# Backward Compatibility: Feature Rollout Date
+# Pitches created BEFORE this date will bypass verification checks (legacy data)
+# Pitches created AFTER this date will require verification
+# Format: YYYY-MM-DD (parsed to UTC midnight)
+_ROLLOUT_DATE_STR = os.getenv("EMAIL_VERIFICATION_ROLLOUT_DATE", "2025-10-26")
+try:
+    VERIFICATION_FEATURE_ROLLOUT_DATE = datetime.strptime(_ROLLOUT_DATE_STR, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+except ValueError:
+    # Fallback to a safe default if parsing fails
+    VERIFICATION_FEATURE_ROLLOUT_DATE = datetime(2025, 10, 26, tzinfo=timezone.utc)
+    logger.warning(f"Invalid EMAIL_VERIFICATION_ROLLOUT_DATE format: {_ROLLOUT_DATE_STR}, using default: 2025-10-26")
 
 
 class EmailVerificationService:

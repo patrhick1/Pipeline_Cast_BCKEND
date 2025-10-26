@@ -69,17 +69,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
 
-        # CRITICAL: Check if IP is blocked FIRST - before any other processing
-        # This prevents banned IPs from consuming resources even on public endpoints
-        client_ip = request.client.host if request.client else None
-        if client_ip in BLOCKED_IPS:
-            # Don't even log at WARNING level for known attackers - reduces log spam
-            # Return immediately without processing request
-            return JSONResponse(
-                status_code=403,
-                content={"detail": "Access denied"},
-                headers={"X-Blocked-Reason": "IP banned"}
-            )
+        # NOTE: IP banning is now handled by IPBanMiddleware (runs before this)
+        # BLOCKED_IPS list below is kept for reference but no longer used here
 
         logger.debug(f"AuthMiddleware processing path: {path}")
 
