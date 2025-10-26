@@ -16,6 +16,13 @@ logger = logging.getLogger(__name__)
 # Set to False to temporarily disable new user registrations during incidents
 ALLOW_SIGNUPS = False  # TODO: Set to True after security fixes are deployed and tested
 
+# Testing: Allow specific IPs to register even when ALLOW_SIGNUPS is False
+TESTING_WHITELIST_IPS = [
+    "127.0.0.1",      # localhost
+    "::1",            # localhost IPv6
+    "161.38.222.17",  # Your production IP - for testing (remove after testing complete)
+]
+
 # Import dependencies for authentication
 from podcast_outreach.api.dependencies import authenticate_user_details, prepare_session_data, get_current_user
 from pydantic import BaseModel, EmailStr, Field
@@ -62,13 +69,18 @@ async def register_user(request: Request, registration_data: UserRegistration):
     3. New user registration (if no existing user found)
     """
 
-    # Check if signups are enabled
+    # Check if signups are enabled (with testing whitelist)
+    client_ip = request.client.host if request.client else None
     if not ALLOW_SIGNUPS:
-        logger.warning(f"Registration attempt blocked - signups are temporarily disabled")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="New registrations are temporarily disabled. Please try again later."
-        )
+        # Allow whitelisted IPs for testing
+        if client_ip not in TESTING_WHITELIST_IPS:
+            logger.warning(f"Registration attempt blocked from {client_ip} - signups are temporarily disabled")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="New registrations are temporarily disabled. Please try again later."
+            )
+        else:
+            logger.info(f"Registration allowed for whitelisted testing IP: {client_ip}")
 
     # Validate CAPTCHA if configured
     if is_captcha_required():
