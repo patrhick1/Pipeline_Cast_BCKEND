@@ -59,7 +59,7 @@ class ResendVerificationRequest(BaseModel):
 
 @router.post("/register", status_code=status.HTTP_201_CREATED, summary="Register New User or Convert Prospect")
 @limiter.limit("3/minute")  # Strict rate limit for registration to prevent bot attacks
-async def register_user(request: Request, registration_data: UserRegistration):
+async def register_user(request: Request, response: Response, registration_data: UserRegistration):
     """
     Register a new user or convert an existing prospect to a client.
 
