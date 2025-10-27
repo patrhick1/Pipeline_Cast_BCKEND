@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Host Name Review Queue - Podcast Outreach</title>
+    <link rel="stylesheet" href="/static/styles.css">
+    <link rel="stylesheet" href="/static/admin.css">
+    <link rel="stylesheet" href="/static/host_review_queue.css?v={{ timestamp }}">
+</head>
+<body>
+    <div class="admin-container">
+        <header class="admin-header">
+            <h1>Host Name Review Queue</h1>
+            <div class="user-info">
+                <span>{{ username }}</span>
+                <a href="/admin/dashboard" class="btn btn-secondary">← Back to Dashboard</a>
+            </div>
+        </header>
+
+        <!-- Queue Dashboard View -->
+        <div id="queueDashboard" class="queue-view active">
+            <div class="stats-overview">
+                <h2>Queue Overview</h2>
+                <div class="stats-grid">
+                    <div class="stat-card">
+                        <div class="stat-value" id="totalPending">Loading...</div>
+                        <div class="stat-label">Total Pending</div>
+                    </div>
+                    <div class="stat-card stat-premium">
+                        <div class="stat-value" id="premiumCount">-</div>
+                        <div class="stat-label">💎 Premium</div>
+                    </div>
+                    <div class="stat-card stat-basic">
+                        <div class="stat-value" id="basicCount">-</div>
+                        <div class="stat-label">💵 Basic</div>
+                    </div>
+                    <div class="stat-card stat-free">
+                        <div class="stat-value" id="freeCount">-</div>
+                        <div class="stat-label">🆓 Free</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value" id="affectedCampaigns">-</div>
+                        <div class="stat-label">Campaigns</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="filters-section">
+                <label for="planTypeFilter">Filter by Plan:</label>
+                <select id="planTypeFilter" onchange="filterCampaignsByPlan()">
+                    <option value="">All Plans</option>
+                    <option value="paid_premium">💎 Premium Only</option>
+                    <option value="paid_basic">💵 Basic Only</option>
+                    <option value="free">🆓 Free Only</option>
+                </select>
+            </div>
+
+            <div class="campaigns-list">
+                <h2>Campaigns with Pending Reviews</h2>
+                <div id="campaignsList">
+                    <!-- Campaign cards will be inserted here -->
+                </div>
+            </div>
+        </div>
+
+        <!-- Record Review View -->
+        <div id="recordReview" class="queue-view" style="display: none;">
+            <div class="review-header">
+                <button class="btn btn-secondary" onclick="backToQueue()">← Back to Queue</button>
+                <div class="review-progress">
+                    <span id="currentRecordNum">1</span> of <span id="totalRecords">0</span> for
+                    <strong id="currentCampaignName">Campaign Name</strong>
+                </div>
+                <div class="review-actions-header">
+                    <button class="btn btn-info" onclick="skipCurrentRecord()">Skip ⏭️</button>
+                </div>
+            </div>
+
+            <div class="review-container">
+                <!-- Left Panel: Review Form -->
+                <div class="review-panel">
+                    <div class="podcast-header">
+                        <h2 id="podcastName">Podcast Name</h2>
+                        <div class="podcast-meta">
+                            <span class="confidence-badge" id="currentConfidenceBadge">
+                                Confidence: <span id="currentConfidence">0.00</span>
+                            </span>
+                            <span class="attempts-badge" id="attemptsBadge">
+                                Attempts: <span id="enrichmentAttempts">0</span>
+                            </span>
+                        </div>
+                    </div>
+
+                    <div class="ai-suggestion-section">
+                        <h3>AI-Suggested Host Names</h3>
+                        <div id="aiSuggestionContent">
+                            <!-- AI suggestions will be inserted here -->
+                        </div>
+
+                        <div class="action-buttons">
+                            <button class="btn btn-success btn-large" id="approveBtn" onclick="approveAISuggestion()">
+                                ✓ Approve AI Suggestion
+                            </button>
+                        </div>
+
+                        <div class="divider">
+                            <span>OR</span>
+                        </div>
+
+                        <h3>Manually Edit Host Names</h3>
+                        <div class="form-group">
+                            <label for="manualHostNames">Host Names (comma-separated):</label>
+                            <input
+                                type="text"
+                                id="manualHostNames"
+                                class="form-control"
+                                placeholder="e.g., John Smith, Jane Doe"
+                            >
+                            <small class="form-text">Enter host names separated by commas. Confidence will be set to 1.0</small>
+                        </div>
+
+                        <div class="action-buttons">
+                            <button class="btn btn-primary btn-large" onclick="saveManualHostNames()">
+                                💾 Save & Next
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Right Panel: Context -->
+                <div class="context-panel">
+                    <h3>Podcast Context</h3>
+
+                    <div class="context-section">
+                        <h4>Description</h4>
+                        <div class="context-content" id="podcastDescription">
+                            Loading...
+                        </div>
+                    </div>
+
+                    <div class="context-section">
+                        <h4>AI Summary</h4>
+                        <div class="context-content" id="aiDescription">
+                            Loading...
+                        </div>
+                    </div>
+
+                    <div class="context-section">
+                        <h4>Recent Episodes</h4>
+                        <div id="recentEpisodes">
+                            Loading...
+                        </div>
+                    </div>
+
+                    <div class="context-section">
+                        <h4>Links</h4>
+                        <div class="links-list">
+                            <a id="podcastWebsite" href="#" target="_blank" class="context-link">Website</a>
+                            <a id="podcastRss" href="#" target="_blank" class="context-link">RSS Feed</a>
+                        </div>
+                    </div>
+
+                    <div class="context-section">
+                        <h4>Metadata</h4>
+                        <div class="metadata-grid">
+                            <div class="metadata-item">
+                                <span class="metadata-label">Quality Score:</span>
+                                <span class="metadata-value" id="qualityScore">-</span>
+                            </div>
+                            <div class="metadata-item">
+                                <span class="metadata-label">Total Episodes:</span>
+                                <span class="metadata-value" id="totalEpisodes">-</span>
+                            </div>
+                            <div class="metadata-item">
+                                <span class="metadata-label">Contact Email:</span>
+                                <span class="metadata-value" id="contactEmail">-</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Loading overlay -->
+    <div id="loadingOverlay" class="loading-overlay" style="display: none;">
+        <div class="spinner"></div>
+    </div>
+
+    <!-- Toast notification -->
+    <div id="toast" class="toast"></div>
+
+    <!-- Pass user ID from backend -->
+    <script>
+        const CURRENT_USER_ID = {{ user_id }};
+    </script>
+    <script src="/static/host_review_queue.js?v={{ timestamp }}"></script>
+</body>
+</html>

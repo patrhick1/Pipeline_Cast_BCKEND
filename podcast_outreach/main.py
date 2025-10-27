@@ -61,7 +61,7 @@ from podcast_outreach.api.routers import oauth
 from podcast_outreach.api.routers import nylas_webhooks, inbox, drafts, metrics
 from podcast_outreach.api.routers import discovery as discovery_router, health
 # Add admin router
-from podcast_outreach.api.routers import admin, admin_inbox, admin_settings
+from podcast_outreach.api.routers import admin, admin_inbox, admin_settings, host_review_queue
 # Add staff operations router
 from podcast_outreach.api.routers import staff_operations
 # Add performance packages routers (admin and client endpoints)
@@ -104,7 +104,27 @@ async def lifespan(app: FastAPI):
     from podcast_outreach.services.events.notification_service import get_notification_service
     notification_service = get_notification_service()
     logger.info("Notification service initialized.")
-    
+
+    # Pre-warm IP ban middleware cache to prevent blocking first requests
+    try:
+        from podcast_outreach.api.ip_ban_middleware import IPBanMiddleware
+        # Get the middleware instance from app.user_middleware
+        ip_ban_middleware = None
+        for middleware in app.user_middleware:
+            if hasattr(middleware, 'cls') and middleware.cls == IPBanMiddleware:
+                # Middleware hasn't been instantiated yet at this point
+                # We'll trigger cache refresh on first middleware call instead
+                logger.info("IP ban middleware will warm up cache on first non-exempt request")
+                break
+        # Alternative: Pre-warm by calling the query directly
+        from podcast_outreach.database.queries import banned_ips_queries
+        active_bans = await banned_ips_queries.get_active_banned_ips()
+        logger.info(f"Pre-warmed IP ban cache: {len(active_bans)} active bans loaded")
+    except ImportError:
+        logger.info("IP ban table not yet migrated, skipping cache pre-warm")
+    except Exception as e:
+        logger.warning(f"Could not pre-warm IP ban cache: {e}")
+
     # Only initialize and start task scheduler in production
     if IS_PRODUCTION:
         logger.info("Production mode: Initializing task scheduler")
@@ -318,6 +338,7 @@ app.include_router(admin.router)
 app.include_router(admin.callback_router)  # OAuth callbacks don't need authentication
 app.include_router(admin_inbox.router)  # Admin inbox for managing shared account emails
 app.include_router(admin_settings.router)  # Admin settings for global configuration (smart send schedule, etc.)
+app.include_router(host_review_queue.router)  # Host name review queue for manual verification
 app.include_router(staff_operations.router)  # Staff operations (client accounts, media kits)
 app.include_router(admin_performance_packages.router)  # Admin performance package management
 app.include_router(performance_packages.router)  # Client performance package endpoints
@@ -403,6 +424,23 @@ def admin_dashboard(request: Request, user: dict = Depends(get_staff_user)):
             "timestamp": int(time.time()),  # Add timestamp for cache-busting
             "backend_url": BACKEND_URL,  # Add backend URL for media kit links
             "frontend_origin": FRONTEND_ORIGIN  # Add frontend origin for media kit links
+        }
+    )
+
+@app.get("/admin/host-review-queue")
+def host_review_queue_page(request: Request, user: dict = Depends(get_staff_user)):
+    """
+    Host Name Review Queue page - for staff to review and approve AI-suggested host names.
+    Staff or Admin access required.
+    """
+    import time
+    return templates.TemplateResponse(
+        "host_review_queue.html",
+        {
+            "request": request,
+            "username": user["username"],
+            "user_id": user["person_id"],
+            "timestamp": int(time.time())  # Cache-busting
         }
     )
 
