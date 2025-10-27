@@ -191,6 +191,26 @@
     <!-- Toast notification -->
     <div id="toast" class="toast"></div>
 
+    <!-- Activity Feed Sidebar -->
+    <aside class="activity-sidebar">
+        <div class="activity-header">
+            <h3>🔴 Live Activity</h3>
+            <span class="heartbeat-indicator"></span>
+            <small>Real-time updates</small>
+        </div>
+        <div class="activity-feed" id="activityFeed">
+            <div class="activity-item">
+                <span class="activity-time">Just now</span>
+                <span class="activity-message">Activity feed initialized</span>
+            </div>
+        </div>
+    </aside>
+
+    <!-- WebSocket Connection Status -->
+    <div id="connectionStatus" class="connection-status connecting">
+        Connecting...
+    </div>
+
     <!-- Pass user ID from backend -->
     <script>
         const CURRENT_USER_ID = {{ user_id }};

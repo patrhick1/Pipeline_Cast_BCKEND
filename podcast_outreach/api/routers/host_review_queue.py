@@ -180,9 +180,43 @@ async def approve_ai_suggestion(
     **Requires**: Staff or admin role
     """
     try:
+        user_id = current_user["person_id"]
+
+        # Check lock ownership before allowing update
+        has_lock = await host_review_queue.check_lock_ownership(media_id, user_id)
+        if not has_lock:
+            raise HTTPException(
+                status_code=409,
+                detail="You do not own the lock on this record. Please reload to get the latest version."
+            )
+
         result = await host_review_queue.approve_ai_host_suggestion(
             media_id=media_id,
             approved_by_user_id=request.approved_by_user_id
+        )
+
+        # Release the lock after successful update
+        await host_review_queue.release_review_lock(media_id, user_id)
+
+        # Broadcast completion event via WebSocket
+        from podcast_outreach.services.events.notification_service import get_notification_service, NotificationData
+        from datetime import datetime
+        import uuid as uuid_lib
+
+        notification_service = get_notification_service()
+        await notification_service.broadcast_to_all(
+            notification=NotificationData(
+                id=str(uuid_lib.uuid4()),
+                type="review_completed",
+                title="Review Completed",
+                message=f"{current_user['username']} approved host names for {result['podcast_name']}",
+                data={
+                    "media_id": media_id,
+                    "action": "approved",
+                    "completed_by": current_user['username']
+                },
+                timestamp=datetime.utcnow()
+            )
         )
 
         return {
@@ -190,6 +224,8 @@ async def approve_ai_suggestion(
             "message": f"AI host suggestion approved for {result['podcast_name']}",
             "data": result
         }
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -222,6 +258,16 @@ async def update_host_names(
     **Requires**: Staff or admin role
     """
     try:
+        user_id = current_user["person_id"]
+
+        # Check lock ownership before allowing update
+        has_lock = await host_review_queue.check_lock_ownership(media_id, user_id)
+        if not has_lock:
+            raise HTTPException(
+                status_code=409,
+                detail="You do not own the lock on this record. Please reload to get the latest version."
+            )
+
         # Parse comma-separated host names
         host_names_list = [
             name.strip()
@@ -236,6 +282,30 @@ async def update_host_names(
             media_id=media_id,
             host_names=host_names_list,
             updated_by_user_id=request.updated_by_user_id
+        )
+
+        # Release the lock after successful update
+        await host_review_queue.release_review_lock(media_id, user_id)
+
+        # Broadcast completion event via WebSocket
+        from podcast_outreach.services.events.notification_service import get_notification_service, NotificationData
+        from datetime import datetime
+        import uuid as uuid_lib
+
+        notification_service = get_notification_service()
+        await notification_service.broadcast_to_all(
+            notification=NotificationData(
+                id=str(uuid_lib.uuid4()),
+                type="review_completed",
+                title="Review Completed",
+                message=f"{current_user['username']} manually updated host names for {result['podcast_name']}",
+                data={
+                    "media_id": media_id,
+                    "action": "manual_update",
+                    "completed_by": current_user['username']
+                },
+                timestamp=datetime.utcnow()
+            )
         )
 
         return {
@@ -290,4 +360,213 @@ async def get_single_record_details(
         raise
     except Exception as e:
         logger.error(f"Error fetching record details for media {media_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ============================================================================
+# Lock Management Endpoints for Concurrent Review
+# ============================================================================
+
+class ClaimLockRequest(BaseModel):
+    """Request model for claiming a review lock."""
+    campaign_id: str = Field(..., description="Campaign UUID")
+
+
+@router.post("/claim/{media_id}")
+async def claim_review_lock(
+    media_id: int,
+    request: ClaimLockRequest,
+    current_user: Dict = Depends(get_staff_user)
+):
+    """
+    Claim a lock on a media record before reviewing.
+
+    This prevents other staff members from editing the same record simultaneously.
+    Locks auto-expire after 2 minutes without heartbeat.
+
+    **Path Parameters**:
+    - media_id: ID of the media record to lock
+
+    **Request Body**:
+    - campaign_id: Campaign UUID (for filtering locks)
+
+    **Requires**: Staff or admin role
+    """
+    try:
+        from uuid import UUID
+
+        campaign_uuid = UUID(request.campaign_id)
+        user_id = current_user["person_id"]
+        username = current_user["username"]
+
+        lock_info = await host_review_queue.acquire_review_lock(
+            media_id=media_id,
+            campaign_id=campaign_uuid,
+            user_id=user_id,
+            username=username
+        )
+
+        # Broadcast lock acquired event via WebSocket
+        from podcast_outreach.services.events.notification_service import get_notification_service, NotificationData
+        from datetime import datetime
+        import uuid as uuid_lib
+
+        notification_service = get_notification_service()
+        await notification_service.broadcast_to_campaign(
+            campaign_id=request.campaign_id,
+            notification=NotificationData(
+                id=str(uuid_lib.uuid4()),
+                type="review_lock_acquired",
+                title="Record Locked",
+                message=f"{username} started reviewing a record",
+                data={
+                    "media_id": media_id,
+                    "locked_by": username,
+                    "locked_by_user_id": user_id
+                },
+                timestamp=datetime.utcnow(),
+                campaign_id=request.campaign_id
+            )
+        )
+
+        return {
+            "success": True,
+            **lock_info
+        }
+
+    except ValueError as e:
+        # Record is locked by someone else
+        raise HTTPException(status_code=409, detail=str(e))
+    except Exception as e:
+        logger.error(f"Error claiming lock for media {media_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/heartbeat/{media_id}")
+async def refresh_lock_heartbeat(
+    media_id: int,
+    current_user: Dict = Depends(get_staff_user)
+):
+    """
+    Refresh the heartbeat on an existing lock.
+
+    Should be called every 30 seconds while a record is being reviewed.
+
+    **Path Parameters**:
+    - media_id: ID of the locked media record
+
+    **Requires**: Staff or admin role
+    """
+    try:
+        user_id = current_user["person_id"]
+
+        success = await host_review_queue.refresh_review_lock(media_id, user_id)
+
+        if not success:
+            raise HTTPException(
+                status_code=404,
+                detail="Lock not found or expired. Please reload the record."
+            )
+
+        return {
+            "success": True,
+            "media_id": media_id,
+            "heartbeat_refreshed": True
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error refreshing heartbeat for media {media_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/release/{media_id}")
+async def release_lock(
+    media_id: int,
+    current_user: Dict = Depends(get_staff_user)
+):
+    """
+    Release a lock on a media record.
+
+    Should be called when navigating away or closing the record.
+
+    **Path Parameters**:
+    - media_id: ID of the locked media record
+
+    **Requires**: Staff or admin role
+    """
+    try:
+        user_id = current_user["person_id"]
+        username = current_user["username"]
+
+        success = await host_review_queue.release_review_lock(media_id, user_id)
+
+        # Broadcast lock released event via WebSocket
+        if success:
+            from podcast_outreach.services.events.notification_service import get_notification_service, NotificationData
+            from datetime import datetime
+            import uuid as uuid_lib
+
+            # Get campaign_id from active locks (we need it for broadcasting)
+            # For now, we'll broadcast without campaign_id filter
+            notification_service = get_notification_service()
+            await notification_service.broadcast_to_all(
+                notification=NotificationData(
+                    id=str(uuid_lib.uuid4()),
+                    type="review_lock_released",
+                    title="Record Unlocked",
+                    message=f"{username} finished reviewing",
+                    data={
+                        "media_id": media_id,
+                        "released_by": username
+                    },
+                    timestamp=datetime.utcnow()
+                )
+            )
+
+        return {
+            "success": True,
+            "media_id": media_id,
+            "lock_released": success
+        }
+
+    except Exception as e:
+        logger.error(f"Error releasing lock for media {media_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/active-locks/{campaign_id}")
+async def get_active_locks(
+    campaign_id: str,
+    current_user: Dict = Depends(get_staff_user)
+):
+    """
+    Get all active locks for a campaign.
+
+    Shows which records are currently being reviewed by other staff members.
+
+    **Path Parameters**:
+    - campaign_id: Campaign UUID
+
+    **Requires**: Staff or admin role
+    """
+    try:
+        from uuid import UUID
+
+        campaign_uuid = UUID(campaign_id)
+
+        locks = await host_review_queue.get_campaign_active_locks(campaign_uuid)
+
+        return {
+            "success": True,
+            "campaign_id": campaign_id,
+            "active_locks": locks,
+            "total_locks": len(locks)
+        }
+
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid campaign_id format")
+    except Exception as e:
+        logger.error(f"Error fetching active locks for campaign {campaign_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))

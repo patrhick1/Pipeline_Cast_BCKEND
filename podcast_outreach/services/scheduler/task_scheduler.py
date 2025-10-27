@@ -252,15 +252,18 @@ class TaskScheduler:
             time_of_day="09:00"  # 9 AM UTC daily
         ))
 
+        # Host Review Lock Cleanup - removes stale locks from concurrent review system
+        self.register_task(ScheduledTask(
+            name="host_review_lock_cleanup",
+            task_function=self._run_host_review_lock_cleanup,
+            schedule_type=ScheduleType.INTERVAL,
+            interval_seconds=60  # Every minute
+        ))
+
         logger.info(f"Registered {len(self.scheduled_tasks)} default background tasks")
     
     async def start(self):
-        """Start the scheduler"""
-        # Safety check: Don't start in development mode
-        if not IS_PRODUCTION:
-            logger.warning("TaskScheduler.start() called in development mode - scheduler will not run")
-            return
-
+        """Start the scheduler (now runs in both dev and production)"""
         if self.running:
             logger.warning("TaskScheduler is already running")
             return
@@ -287,12 +290,7 @@ class TaskScheduler:
         logger.info("TaskScheduler stopped")
     
     async def _scheduler_loop(self):
-        """Main scheduler loop with concurrency controls"""
-        # Extra safety check
-        if not IS_PRODUCTION:
-            logger.error("_scheduler_loop should not run in development mode!")
-            return
-
+        """Main scheduler loop with concurrency controls (runs in both dev and production)"""
         while self.running:
             try:
                 current_time = datetime.now()
@@ -557,6 +555,18 @@ class TaskScheduler:
         task_id = f"scheduled_perf_pkg_monitor_{int(datetime.now().timestamp())}"
         self.task_manager.start_task(task_id, "scheduled_performance_package_monitor")
         self.task_manager.run_performance_package_monitor(task_id)
+
+    async def _run_host_review_lock_cleanup(self):
+        """Remove expired locks from host review queue (locks inactive for 2+ minutes)."""
+        try:
+            from podcast_outreach.database.queries import host_review_queue
+
+            expired_count = await host_review_queue.cleanup_expired_locks()
+
+            if expired_count > 0:
+                logger.info(f"Host review lock cleanup: removed {expired_count} expired locks")
+        except Exception as e:
+            logger.error(f"Error in host review lock cleanup: {e}", exc_info=True)
 
     def get_task_status(self) -> Dict[str, Any]:
         """Get status of all scheduled tasks"""

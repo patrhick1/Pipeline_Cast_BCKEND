@@ -125,18 +125,21 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Could not pre-warm IP ban cache: {e}")
 
-    # Only initialize and start task scheduler in production
-    if IS_PRODUCTION:
-        logger.info("Production mode: Initializing task scheduler")
-        scheduler = initialize_scheduler(task_manager)
+    # Initialize and start task scheduler (now runs in both dev and production)
+    logger.info(f"{'Production' if IS_PRODUCTION else 'Development'} mode: Initializing task scheduler")
+    scheduler = initialize_scheduler(task_manager)
 
-        # Implement 60-second startup delay to prevent memory spikes
+    if IS_PRODUCTION:
+        # Implement 60-second startup delay to prevent memory spikes in production
         logger.info("Implementing 60-second startup delay to prevent memory spikes")
         scheduler.running = False
         asyncio.create_task(_delayed_scheduler_start(scheduler))
         logger.info("Task scheduler initialized, will start after delay.")
     else:
-        logger.info("Development mode: Task scheduler DISABLED - no automated tasks will run")
+        # In development, start immediately for testing
+        logger.info("Development mode: Starting task scheduler immediately for testing")
+        asyncio.create_task(scheduler.start())
+        logger.info("Task scheduler started - background tasks (including lock cleanup) are now active")
 
     if ENABLE_LLM_TEST_DASHBOARD:
         logger.info("ENABLE_LLM_TEST_DASHBOARD is true. Attempting to load test runner routes.")

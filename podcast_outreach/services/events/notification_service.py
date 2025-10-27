@@ -386,6 +386,20 @@ class NotificationService:
         
         await self.websocket_manager.send_to_user(user_id, notification)
 
+    async def broadcast_to_campaign(self, campaign_id: str, notification: NotificationData):
+        """
+        Broadcast notification to all users subscribed to a campaign.
+        Alias for websocket_manager.send_to_campaign_subscribers() for backwards compatibility.
+        """
+        await self.websocket_manager.send_to_campaign_subscribers(campaign_id, notification)
+
+    async def broadcast_to_all(self, notification: NotificationData):
+        """
+        Broadcast notification to all connected users.
+        Alias for websocket_manager.broadcast_to_all() for backwards compatibility.
+        """
+        await self.websocket_manager.broadcast_to_all(notification)
+
 # Global notification service instance
 _notification_service: Optional[NotificationService] = None
 

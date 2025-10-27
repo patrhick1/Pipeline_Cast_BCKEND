@@ -91,7 +91,12 @@ async def get_prioritized_campaigns(
                 p.full_name as client_name,
                 p.email as client_email,
                 COUNT(cmd.id) as stuck_count,
-                COUNT(cmd.id) FILTER (WHERE cmd.vetting_status = 'completed') as completed_count,
+                (
+                    SELECT COUNT(*)
+                    FROM campaign_media_discoveries
+                    WHERE campaign_id = c.campaign_id
+                    AND vetting_status = 'completed'
+                ) as completed_count,
                 (
                     SELECT COUNT(*)
                     FROM campaign_media_discoveries
@@ -384,3 +389,209 @@ async def update_host_names_manual(
             "host_names": updated['host_names'],
             "confidence": float(updated['host_names_confidence'])
         }
+
+
+# ============================================================================
+# Lock Management Functions for Concurrent Review
+# ============================================================================
+
+async def acquire_review_lock(
+    media_id: int,
+    campaign_id: UUID,
+    user_id: int,
+    username: str
+) -> Dict[str, Any]:
+    """
+    Acquire a lock on a media record for review.
+
+    Args:
+        media_id: Media ID to lock
+        campaign_id: Campaign UUID (for filtering)
+        user_id: person_id of staff member
+        username: Username for display
+
+    Returns:
+        Lock info dict with success status
+
+    Raises:
+        ValueError: If record is already locked by someone else
+    """
+    pool = await get_db_pool()
+
+    async with pool.acquire() as conn:
+        # Check if already locked by someone else
+        existing = await conn.fetchrow("""
+            SELECT locked_by_user_id, locked_by_username, locked_at, last_heartbeat
+            FROM host_review_locks
+            WHERE media_id = $1
+            AND last_heartbeat > NOW() - INTERVAL '2 minutes'
+        """, media_id)
+
+        if existing and existing['locked_by_user_id'] != user_id:
+            # Locked by someone else
+            raise ValueError(
+                f"Record is currently being reviewed by {existing['locked_by_username']}"
+            )
+
+        # Acquire or refresh lock
+        await conn.execute("""
+            INSERT INTO host_review_locks (
+                media_id, campaign_id, locked_by_user_id, locked_by_username,
+                locked_at, last_heartbeat
+            )
+            VALUES ($1, $2, $3, $4, NOW(), NOW())
+            ON CONFLICT (media_id) DO UPDATE SET
+                last_heartbeat = NOW(),
+                locked_by_user_id = $3,
+                locked_by_username = $4
+        """, media_id, campaign_id, user_id, username)
+
+        logger.info(f"Lock acquired on media {media_id} by user {user_id} ({username})")
+
+        return {
+            "success": True,
+            "media_id": media_id,
+            "locked_by": username,
+            "locked_at": "now"
+        }
+
+
+async def refresh_review_lock(media_id: int, user_id: int) -> bool:
+    """
+    Refresh the heartbeat on an existing lock.
+
+    Args:
+        media_id: Media ID
+        user_id: person_id of staff member who owns the lock
+
+    Returns:
+        True if lock was refreshed, False if lock not found or owned by someone else
+    """
+    pool = await get_db_pool()
+
+    async with pool.acquire() as conn:
+        result = await conn.execute("""
+            UPDATE host_review_locks
+            SET last_heartbeat = NOW()
+            WHERE media_id = $1
+            AND locked_by_user_id = $2
+        """, media_id, user_id)
+
+        # Check if any rows were updated
+        rows_updated = int(result.split()[-1])
+        return rows_updated > 0
+
+
+async def release_review_lock(media_id: int, user_id: int) -> bool:
+    """
+    Release a lock on a media record.
+
+    Args:
+        media_id: Media ID
+        user_id: person_id of staff member who owns the lock
+
+    Returns:
+        True if lock was released, False if lock not found or owned by someone else
+    """
+    pool = await get_db_pool()
+
+    async with pool.acquire() as conn:
+        result = await conn.execute("""
+            DELETE FROM host_review_locks
+            WHERE media_id = $1
+            AND locked_by_user_id = $2
+        """, media_id, user_id)
+
+        rows_deleted = int(result.split()[-1])
+        if rows_deleted > 0:
+            logger.info(f"Lock released on media {media_id} by user {user_id}")
+
+        return rows_deleted > 0
+
+
+async def get_campaign_active_locks(campaign_id: UUID) -> List[Dict[str, Any]]:
+    """
+    Get all active locks for a campaign.
+
+    Args:
+        campaign_id: Campaign UUID
+
+    Returns:
+        List of active lock records
+    """
+    pool = await get_db_pool()
+
+    async with pool.acquire() as conn:
+        locks = await conn.fetch("""
+            SELECT
+                l.media_id,
+                l.locked_by_user_id,
+                l.locked_by_username,
+                l.locked_at,
+                l.last_heartbeat,
+                m.name as podcast_name
+            FROM host_review_locks l
+            JOIN media m ON l.media_id = m.media_id
+            WHERE l.campaign_id = $1
+            AND l.last_heartbeat > NOW() - INTERVAL '2 minutes'
+            ORDER BY l.locked_at DESC
+        """, campaign_id)
+
+        return [
+            {
+                "media_id": lock['media_id'],
+                "locked_by_user_id": lock['locked_by_user_id'],
+                "locked_by_username": lock['locked_by_username'],
+                "locked_at": lock['locked_at'].isoformat(),
+                "last_heartbeat": lock['last_heartbeat'].isoformat(),
+                "podcast_name": lock['podcast_name']
+            }
+            for lock in locks
+        ]
+
+
+async def cleanup_expired_locks() -> int:
+    """
+    Remove locks that haven't received a heartbeat in 2+ minutes.
+
+    Returns:
+        Number of expired locks removed
+    """
+    pool = await get_db_pool()
+
+    async with pool.acquire() as conn:
+        result = await conn.execute("""
+            DELETE FROM host_review_locks
+            WHERE last_heartbeat < NOW() - INTERVAL '2 minutes'
+        """)
+
+        rows_deleted = int(result.split()[-1])
+        if rows_deleted > 0:
+            logger.info(f"Cleaned up {rows_deleted} expired review locks")
+
+        return rows_deleted
+
+
+async def check_lock_ownership(media_id: int, user_id: int) -> bool:
+    """
+    Check if a user owns the lock on a media record.
+
+    Args:
+        media_id: Media ID
+        user_id: person_id of staff member
+
+    Returns:
+        True if user owns the lock, False otherwise
+    """
+    pool = await get_db_pool()
+
+    async with pool.acquire() as conn:
+        lock = await conn.fetchval("""
+            SELECT 1
+            FROM host_review_locks
+            WHERE media_id = $1
+            AND locked_by_user_id = $2
+            AND last_heartbeat > NOW() - INTERVAL '2 minutes'
+        """, media_id, user_id)
+
+        return lock is not None

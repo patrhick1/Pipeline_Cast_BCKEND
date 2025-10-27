@@ -12,10 +12,25 @@ let currentRecords = [];
 let currentRecordIndex = 0;
 let allCampaigns = [];
 
+// WebSocket and Lock Management
+let websocket = null;
+let currentLockMediaId = null;
+let heartbeatInterval = null;
+let activeLocks = new Map(); // media_id -> {username, podcast_name}
+
 // Initialize on page load
 document.addEventListener('DOMContentLoaded', async () => {
     await loadQueueStats();
     await loadCampaignsList();
+    initializeWebSocket();
+
+    // Release locks on page unload
+    window.addEventListener('beforeunload', () => {
+        if (currentLockMediaId) {
+            // Use sendBeacon for reliable cleanup
+            navigator.sendBeacon(`/admin/host-review-queue/release/${currentLockMediaId}`);
+        }
+    });
 });
 
 // ============================================================================
@@ -196,7 +211,7 @@ async function startCampaignReview(campaignId, campaignName) {
     }
 }
 
-function loadRecordForReview(index) {
+async function loadRecordForReview(index) {
     if (index < 0 || index >= currentRecords.length) {
         // Finished all records
         showToast(`✓ All ${currentRecords.length} records reviewed!`, 'success');
@@ -206,6 +221,22 @@ function loadRecordForReview(index) {
 
     currentRecordIndex = index;
     const record = currentRecords[index];
+
+    // Release previous lock if any
+    if (currentLockMediaId && currentLockMediaId !== record.media_id) {
+        await releaseLock(currentLockMediaId);
+    }
+
+    // Try to acquire lock on this record
+    try {
+        await acquireLock(record.media_id);
+    } catch (error) {
+        // Lock acquisition failed (record locked by someone else)
+        showToast(`Record locked by another user. Skipping to next...`, 'info');
+        // Auto-skip to next record
+        setTimeout(() => loadRecordForReview(index + 1), 1500);
+        return;
+    }
 
     // Update progress header
     document.getElementById('currentRecordNum').textContent = index + 1;
@@ -484,4 +515,271 @@ function escapeHtml(text) {
     const div = document.createElement('div');
     div.textContent = text;
     return div.innerHTML;
+}
+
+// ============================================================================
+// WebSocket and Real-Time Collaboration
+// ============================================================================
+
+function initializeWebSocket() {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/notifications/ws`;
+
+    websocket = new WebSocket(wsUrl);
+
+    websocket.onopen = () => {
+        console.log('WebSocket connected for real-time collaboration');
+        updateConnectionStatus('connected');
+        showToast('Real-time updates enabled', 'info');
+    };
+
+    websocket.onmessage = (event) => {
+        try {
+            const notification = JSON.parse(event.data);
+            handleWebSocketNotification(notification);
+        } catch (error) {
+            console.error('Error parsing WebSocket message:', error);
+        }
+    };
+
+    websocket.onerror = (error) => {
+        console.error('WebSocket error:', error);
+        updateConnectionStatus('disconnected');
+    };
+
+    websocket.onclose = () => {
+        console.log('WebSocket disconnected. Attempting to reconnect...');
+        updateConnectionStatus('connecting');
+        // Reconnect after 5 seconds
+        setTimeout(initializeWebSocket, 5000);
+    };
+}
+
+function handleWebSocketNotification(notification) {
+    console.log('WebSocket notification:', notification);
+
+    switch (notification.type) {
+        case 'review_lock_acquired':
+            handleLockAcquired(notification.data);
+            break;
+
+        case 'review_lock_released':
+            handleLockReleased(notification.data);
+            break;
+
+        case 'review_completed':
+            handleReviewCompleted(notification.data);
+            break;
+
+        case 'review_stats_updated':
+            loadQueueStats(); // Refresh stats in real-time
+            break;
+    }
+}
+
+function handleLockAcquired(data) {
+    const { media_id, locked_by, locked_by_user_id } = data;
+
+    // Store in active locks map
+    activeLocks.set(media_id, { username: locked_by });
+
+    // Update UI if viewing records list
+    const recordElement = document.querySelector(`[data-media-id="${media_id}"]`);
+    if (recordElement) {
+        recordElement.classList.add('locked-by-other');
+        recordElement.setAttribute('data-locked-by', locked_by);
+    }
+
+    // Show activity notification
+    if (locked_by_user_id !== CURRENT_USER_ID) {
+        showActivityNotification(`${locked_by} started reviewing a record`);
+    }
+}
+
+function handleLockReleased(data) {
+    const { media_id, released_by } = data;
+
+    // Remove from active locks
+    activeLocks.delete(media_id);
+
+    // Update UI
+    const recordElement = document.querySelector(`[data-media-id="${media_id}"]`);
+    if (recordElement) {
+        recordElement.classList.remove('locked-by-other');
+        recordElement.removeAttribute('data-locked-by');
+    }
+}
+
+function handleReviewCompleted(data) {
+    const { media_id, action, completed_by } = data;
+
+    // Remove from active locks
+    activeLocks.delete(media_id);
+
+    // Update UI - remove record from list
+    const recordElement = document.querySelector(`[data-media-id="${media_id}"]`);
+    if (recordElement) {
+        recordElement.remove();
+    }
+
+    // Show activity notification
+    const actionText = action === 'approved' ? 'approved' : 'manually updated';
+    showActivityNotification(`${completed_by} ${actionText} a record`);
+
+    // Refresh stats
+    loadQueueStats();
+}
+
+function showActivityNotification(message) {
+    // Add to activity feed if it exists
+    const activityFeed = document.getElementById('activityFeed');
+    if (activityFeed) {
+        const item = document.createElement('div');
+        item.className = 'activity-item';
+        item.innerHTML = `
+            <span class="activity-time">${new Date().toLocaleTimeString()}</span>
+            <span class="activity-message">${escapeHtml(message)}</span>
+        `;
+        activityFeed.prepend(item);
+
+        // Keep only last 10 items
+        while (activityFeed.children.length > 10) {
+            activityFeed.lastChild.remove();
+        }
+    }
+}
+
+// ============================================================================
+// Lock Management Functions
+// ============================================================================
+
+async function acquireLock(mediaId) {
+    try {
+        const response = await fetch(`/admin/host-review-queue/claim/${mediaId}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ campaign_id: currentCampaignId })
+        });
+
+        if (response.status === 409) {
+            const data = await response.json();
+            throw new Error(data.detail);
+        }
+
+        if (!response.ok) {
+            throw new Error('Failed to acquire lock');
+        }
+
+        const data = await response.json();
+        currentLockMediaId = mediaId;
+
+        // Start heartbeat
+        startHeartbeat(mediaId);
+
+        return data;
+
+    } catch (error) {
+        console.error('Error acquiring lock:', error);
+        showToast(error.message || 'Failed to lock record', 'error');
+        throw error;
+    }
+}
+
+async function releaseLock(mediaId) {
+    if (!mediaId) return;
+
+    try {
+        // Stop heartbeat
+        stopHeartbeat();
+
+        const response = await fetch(`/admin/host-review-queue/release/${mediaId}`, {
+            method: 'POST',
+            credentials: 'include'
+        });
+
+        if (response.ok) {
+            currentLockMediaId = null;
+        }
+
+    } catch (error) {
+        console.error('Error releasing lock:', error);
+    }
+}
+
+function startHeartbeat(mediaId) {
+    // Clear any existing heartbeat
+    stopHeartbeat();
+
+    // Send heartbeat every 30 seconds
+    heartbeatInterval = setInterval(async () => {
+        try {
+            const response = await fetch(`/admin/host-review-queue/heartbeat/${mediaId}`, {
+                method: 'POST',
+                credentials: 'include'
+            });
+
+            if (!response.ok) {
+                console.warn('Heartbeat failed - lock may have expired');
+                stopHeartbeat();
+                showToast('Lock expired. Please reload the record.', 'error');
+            }
+        } catch (error) {
+            console.error('Heartbeat error:', error);
+        }
+    }, 30000); // 30 seconds
+}
+
+function stopHeartbeat() {
+    if (heartbeatInterval) {
+        clearInterval(heartbeatInterval);
+        heartbeatInterval = null;
+    }
+}
+
+async function loadActiveLocks() {
+    if (!currentCampaignId) return;
+
+    try {
+        const response = await fetch(`/admin/host-review-queue/active-locks/${currentCampaignId}`, {
+            credentials: 'include'
+        });
+
+        if (response.ok) {
+            const data = await response.json();
+            data.active_locks.forEach(lock => {
+                activeLocks.set(lock.media_id, {
+                    username: lock.locked_by_username,
+                    podcast_name: lock.podcast_name
+                });
+            });
+        }
+    } catch (error) {
+        console.error('Error loading active locks:', error);
+    }
+}
+
+function updateConnectionStatus(status) {
+    const statusEl = document.getElementById('connectionStatus');
+    if (!statusEl) return;
+
+    statusEl.className = `connection-status ${status}`;
+
+    switch (status) {
+        case 'connected':
+            statusEl.textContent = '✓ Connected';
+            // Hide after 3 seconds
+            setTimeout(() => {
+                statusEl.style.opacity = '0';
+            }, 3000);
+            break;
+        case 'disconnected':
+            statusEl.textContent = '✗ Disconnected';
+            statusEl.style.opacity = '1';
+            break;
+        case 'connecting':
+            statusEl.textContent = '⟳ Reconnecting...';
+            statusEl.style.opacity = '1';
+            break;
+    }
 }
