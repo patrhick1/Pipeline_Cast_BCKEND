@@ -28,5 +28,5 @@ echo "Starting Uvicorn..."
 exec uvicorn podcast_outreach.main:app \
     --host 0.0.0.0 \
     --port ${PORT:-8000} \
-    --workers ${WORKERS:-1} \
+    --workers ${WORKERS:-2} \
     --log-level ${LOG_LEVEL:-info}

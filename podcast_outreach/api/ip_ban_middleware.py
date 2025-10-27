@@ -34,14 +34,19 @@ class IPBanMiddleware(BaseHTTPMiddleware):
     - Minimal logging to prevent spam
     - Fast path: returns 403 immediately without processing request
     - Caches database results to avoid query on every request
+    - Exempts static files from IP checks (performance optimization)
     """
+
+    # Paths that should bypass IP ban checks (static assets, health checks)
+    EXEMPT_PATHS = {'/static/', '/api-status', '/health'}
 
     def __init__(self, app):
         super().__init__(app)
         self._db_banned_ips_cache: Set[str] = set()
         self._cache_last_updated: Optional[datetime] = None
-        self._cache_ttl_seconds = 60  # Refresh database bans every 60 seconds
+        self._cache_ttl_seconds = 120  # Refresh database bans every 120 seconds (reduced frequency)
         self._db_check_enabled = False  # Will be enabled after first successful DB query
+        self._is_warming_up = True  # Skip DB checks during initial warmup
 
         logger.info(f"IPBanMiddleware initialized with {len(HARDCODED_BANNED_IPS)} hardcoded banned IPs")
 
@@ -50,6 +55,10 @@ class IPBanMiddleware(BaseHTTPMiddleware):
         Check if IP is banned and block if necessary.
         Runs before ALL other middleware and processing.
         """
+        # Fast path: Skip IP checks for static files and health endpoints
+        if self._is_exempt_path(request.url.path):
+            return await call_next(request)
+
         # Get client IP (handle proxies)
         client_ip = self._get_client_ip(request)
 
@@ -64,12 +73,28 @@ class IPBanMiddleware(BaseHTTPMiddleware):
             return self._create_ban_response(client_ip, "permanent")
 
         # Check database bans (with caching)
-        if await self._is_ip_banned_in_db(client_ip):
+        # Skip DB checks during initial warmup to prevent blocking first requests
+        if not self._is_warming_up and await self._is_ip_banned_in_db(client_ip):
             logger.debug(f"Blocked database banned IP: {client_ip}")
             return self._create_ban_response(client_ip, "database")
 
         # IP is not banned, proceed with request
         return await call_next(request)
+
+    def _is_exempt_path(self, path: str) -> bool:
+        """
+        Check if the request path should be exempted from IP ban checks.
+
+        Exempts:
+        - Static files (/static/*)
+        - Health checks (/health, /api-status)
+
+        This improves performance for high-frequency, low-risk requests.
+        """
+        for exempt_path in self.EXEMPT_PATHS:
+            if path.startswith(exempt_path):
+                return True
+        return False
 
     def _get_client_ip(self, request: Request) -> str:
         """
@@ -131,20 +156,25 @@ class IPBanMiddleware(BaseHTTPMiddleware):
             self._db_banned_ips_cache = set(ban['ip_address'] for ban in active_bans)
             self._cache_last_updated = datetime.now(timezone.utc)
             self._db_check_enabled = True
+            self._is_warming_up = False  # Warmup complete
 
             if active_bans:
                 logger.info(f"Refreshed IP ban cache: {len(active_bans)} active bans")
+            else:
+                logger.debug("IP ban cache refreshed: no active bans")
 
         except ImportError:
             # banned_ips_queries doesn't exist yet - table not migrated
             if not self._db_check_enabled:
                 logger.info("Database-backed IP bans not yet available (table not migrated)")
             self._db_check_enabled = False
+            self._is_warming_up = False  # Skip warmup if table doesn't exist
         except Exception as e:
             # Database error - log but don't crash
             # Fall back to hardcoded bans only
-            logger.error(f"Error refreshing IP ban cache: {e}")
+            logger.warning(f"Error refreshing IP ban cache (will retry): {e}")
             self._db_check_enabled = False
+            # Don't set _is_warming_up = False here, allow retry on next cache refresh
 
     def _create_ban_response(self, ip: str, ban_source: str) -> JSONResponse:
         """

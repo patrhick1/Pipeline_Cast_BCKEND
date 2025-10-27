@@ -11,6 +11,16 @@ from podcast_outreach.database.connection import get_db_pool
 
 logger = logging.getLogger(__name__)
 
+# Paths that don't need cleanup monitoring (static files, health checks)
+EXEMPT_PATHS = ['/static/', '/api-status', '/health', '/favicon.ico']
+
+def _is_exempt_path(path: str) -> bool:
+    """Check if a path should skip cleanup monitoring."""
+    for exempt_path in EXEMPT_PATHS:
+        if path.startswith(exempt_path):
+            return True
+    return False
+
 class ResourceCleanupMiddleware(BaseHTTPMiddleware):
     """
     Middleware to prevent resource leaks and socket exhaustion.
@@ -23,8 +33,12 @@ class ResourceCleanupMiddleware(BaseHTTPMiddleware):
         self.cleanup_frequency = cleanup_frequency
     
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
+        # Fast path: Skip cleanup monitoring for static files and health checks
+        if _is_exempt_path(request.url.path):
+            return await call_next(request)
+
         self.request_count += 1
-        
+
         try:
             # Process the request
             response = await call_next(request)
@@ -102,8 +116,12 @@ class ConnectionMonitorMiddleware(BaseHTTPMiddleware):
     """
     Simple middleware to monitor connection usage per request.
     """
-    
+
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
+        # Fast path: Skip monitoring for static files and health checks
+        if _is_exempt_path(request.url.path):
+            return await call_next(request)
+
         # Log connection status before request - safely
         before_size = 0
         try:

@@ -21,7 +21,7 @@ async def init_db_pool():
             host = os.getenv("PGHOST")
             port = os.getenv("PGPORT")
             dbname = os.getenv("PGDATABASE")
-            connect_timeout_seconds = 30
+            connect_timeout_seconds = 10  # Reduced from 30s to fail faster on cold starts
             pool_acquire_timeout_seconds = 10 # Shorter timeout for frontend requests
 
             database_url = os.getenv("DATABASE_URL")
@@ -39,8 +39,8 @@ async def init_db_pool():
 
             DB_POOL = await asyncpg.create_pool(
                 dsn=dsn,
-                min_size=5,         # Increased from 3 to handle base load better
-                max_size=20,        # Increased from 10 to handle traffic spikes
+                min_size=2,         # Reduced from 5 for faster startup
+                max_size=15,        # Reduced from 20 to optimize memory usage
                 command_timeout=60, # Shorter timeout for frontend operations
                 timeout=pool_acquire_timeout_seconds, # Quick timeout for responsive UI
                 max_queries=10000,  # Reasonable limit per connection
