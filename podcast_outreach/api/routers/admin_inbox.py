@@ -1082,7 +1082,7 @@ async def delete_admin_thread(
 
 @router.get("/accounts", summary="List Available Admin Sending Accounts")
 async def list_admin_accounts(
-    active_only: bool = Query(True, description="Only show active accounts"),
+    active_only: bool = Query(False, description="Only show active accounts"),
     current_user: dict = Depends(get_staff_user)
 ):
     """
