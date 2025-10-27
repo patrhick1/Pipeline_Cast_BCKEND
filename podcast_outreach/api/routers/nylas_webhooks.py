@@ -1,7 +1,8 @@
 # podcast_outreach/api/routers/nylas_webhooks.py
 
-from fastapi import APIRouter, Request, HTTPException, status, Header, Query
+from fastapi import APIRouter, Request, HTTPException, status, Header, Query, BackgroundTasks
 from fastapi.responses import JSONResponse, PlainTextResponse
+from starlette.requests import ClientDisconnect
 import logging
 import hmac
 import hashlib
@@ -196,11 +197,14 @@ async def nylas_webhook_events_challenge(challenge: Optional[str] = Query(None))
 @router.post("/events", status_code=status.HTTP_200_OK, summary="Nylas Webhook Events")
 async def nylas_webhook_events(
     request: Request,
+    background_tasks: BackgroundTasks,
     x_nylas_signature: Optional[str] = Header(None)
 ):
     """
     Handle Nylas v3 webhook events for email tracking.
-    
+
+    Responds immediately (<1 second) and processes in background to prevent timeouts.
+
     Supported v3 events:
     - message.created: New message created/received
     - message.updated: Message changed (labels/folder, flags, etc.)
@@ -212,10 +216,10 @@ async def nylas_webhook_events(
     - message.send_failed: Scheduled message failed to send
     """
     try:
-        # Get raw body for signature verification
+        # Read body IMMEDIATELY before Nylas disconnects
         body = await request.body()
-        
-        # Verify signature if configured
+
+        # Quick signature verification (fast operation)
         if NYLAS_WEBHOOK_SECRET and x_nylas_signature:
             if not verify_nylas_signature(body, x_nylas_signature):
                 logger.warning("Invalid Nylas webhook signature")
@@ -223,19 +227,60 @@ async def nylas_webhook_events(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Invalid webhook signature"
                 )
-        
-        # Parse JSON - Nylas v3 uses CloudEvents format (single event per webhook)
+
+        # Parse JSON quickly
         data = json.loads(body)
-        
+
+        # Extract event type for logging
+        event_type = data.get("type", "unknown")
+        event_data = data.get("data", {})
+        grant_id = event_data.get("grant_id")
+
+        # Log receipt immediately
+        logger.info(f"Nylas webhook received: {event_type} for grant: {grant_id}")
+
+        # Schedule background processing (non-blocking)
+        background_tasks.add_task(_process_nylas_webhook_async, data)
+
+        # Return 200 IMMEDIATELY (within <1 second) to prevent Nylas timeout
+        return JSONResponse(content={
+            "status": "received",
+            "event_type": event_type
+        })
+
+    except ClientDisconnect:
+        # Handle disconnect gracefully - Nylas closed connection before we could read body
+        logger.warning("Client disconnected before webhook body could be read")
+        return JSONResponse(content={"status": "disconnected"}, status_code=200)
+    except json.JSONDecodeError:
+        logger.error("Invalid JSON in Nylas webhook")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid JSON payload"
+        )
+    except Exception as e:
+        logger.exception(f"Error receiving Nylas webhook: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to receive webhook: {str(e)}"
+        )
+
+
+async def _process_nylas_webhook_async(data: dict):
+    """
+    Process Nylas webhook in background - can take as long as needed.
+    This prevents Nylas timeouts while still processing all events.
+    """
+    try:
         # Extract v3 CloudEvent fields
-        event_type = data.get("type")  # e.g., "message.opened", "thread.replied"
+        event_type = data.get("type")
         event_time = data.get("time")
         event_data = data.get("data", {})
         grant_id = event_data.get("grant_id")
         event_object = event_data.get("object", {})
-        
-        logger.info(f"Processing Nylas v3 webhook event: {event_type} for grant: {grant_id}")
-        
+
+        logger.info(f"Processing Nylas webhook in background: {event_type} for grant: {grant_id}")
+
         # Process event using the event processor for deduplication and persistence
         # Convert v3 format to internal format for processor
         internal_event = {
@@ -244,19 +289,14 @@ async def nylas_webhook_events(
             "grant_id": grant_id,
             "data": event_object
         }
-        
+
         result = await event_processor.process_webhook_event(internal_event)
 
         # LAYER 1 DEDUPLICATION: Exit early for duplicate events
-        # The event processor has already detected this event was processed before
         if result.get("duplicate"):
-            logger.info(f"[DEDUP-L1] Duplicate event detected by event processor: {event_type}, event_id={result.get('event_id')}")
-            return JSONResponse(content={
-                "status": "duplicate",
-                "message": "Event already processed",
-                "event_id": result.get("event_id")
-            })
-        
+            logger.info(f"[DEDUP-L1] Duplicate event detected: {event_type}, event_id={result.get('event_id')}")
+            return
+
         # Handle specific event types with v3 names
         if result.get("success"):
             # Map v3 events to handlers
@@ -462,25 +502,12 @@ async def nylas_webhook_events(
             elif event_type.endswith(".transformed") or event_type.endswith(".truncated"):
                 logger.info(f"Received {event_type} variant, processing base event")
                 # You may need to fetch full message if truncated
-        
-        return JSONResponse(content={
-            "status": "success",
-            "event_type": event_type,
-            "processed": result.get("success", False)
-        })
-        
-    except json.JSONDecodeError:
-        logger.error("Invalid JSON in Nylas webhook")
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid JSON payload"
-        )
+
+        logger.info(f"Webhook background processing completed: {event_type}")
+
     except Exception as e:
-        logger.exception(f"Error processing Nylas webhook: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to process webhook: {str(e)}"
-        )
+        # Log error but don't raise - background task failures shouldn't crash the app
+        logger.exception(f"Error processing Nylas webhook in background: {e}")
 
 
 async def handle_message_sent(event_data: dict):
