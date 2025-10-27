@@ -18,9 +18,9 @@ ALLOW_SIGNUPS = False  # TODO: Set to True after security fixes are deployed and
 
 # Testing: Allow specific IPs to register even when ALLOW_SIGNUPS is False
 TESTING_WHITELIST_IPS = [
-    "127.0.0.1",      # localhost
-    "::1",            # localhost IPv6
-    "161.38.222.17",  # Your production IP - for testing (remove after testing complete)
+    "127.0.0.1",    
+    "::1",           
+    "199.188.59.205",  
 ]
 
 # Import dependencies for authentication
