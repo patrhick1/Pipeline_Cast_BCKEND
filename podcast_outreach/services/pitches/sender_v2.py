@@ -381,12 +381,39 @@ class PitchSenderServiceV2:
                                     )
                                     verified_to_send.append(email_lower)
                             else:
-                                # NEW PITCH: Verification pending
-                                logger.warning(
-                                    f"Pre-send BLOCKED: {email_lower} has no verification record "
-                                    f"(pitch_id: {pitch_record.get('pitch_id')}, created: {pitch_created_at})"
+                                # NEW PITCH: Email not in cache - perform inline verification
+                                logger.info(
+                                    f"Pre-send: {email_lower} is NEW pitch (created {pitch_created_at}) "
+                                    f"but not in cache - performing INLINE verification "
+                                    f"(pitch_id: {pitch_record.get('pitch_id')})"
                                 )
-                                pending_verification_emails.append(email_lower)
+
+                                try:
+                                    verifier = EmailVerificationService()
+                                    is_valid, verification_info = await verifier.verify_email(
+                                        email_lower,
+                                        verification_mode='inline'  # Real-time verification
+                                    )
+
+                                    if is_valid:
+                                        verified_to_send.append(email_lower)
+                                        logger.info(
+                                            f"Pre-send: NEW pitch email {email_lower} verified inline ✓ "
+                                            f"(status: {verification_info.get('status')}) - added to contact_status"
+                                        )
+                                    else:
+                                        undeliverable_emails.append(email_lower)
+                                        logger.warning(
+                                            f"Pre-send: NEW pitch email {email_lower} failed inline verification ✗ "
+                                            f"(reason: {verification_info.get('reason')})"
+                                        )
+                                except Exception as verify_error:
+                                    # If inline verification fails unexpectedly, mark as pending (fail-safe)
+                                    logger.error(
+                                        f"Pre-send: Error during inline verification for {email_lower}: {verify_error}. "
+                                        f"Marking as pending verification (will retry later)"
+                                    )
+                                    pending_verification_emails.append(email_lower)
                             continue
 
                         # Check if email is still deliverable
@@ -446,8 +473,25 @@ class PitchSenderServiceV2:
                     return result
 
         except Exception as e:
-            # Don't block sending if verification check fails
-            logger.warning(f"Pre-send verification check failed: {e}. Proceeding with send.")
+            # CRITICAL: Fail-closed for safety - block sends if verification system fails
+            # This prevents unverified emails from being sent if verification check errors
+            logger.error(
+                f"Pre-send verification check FAILED with exception: {e}. "
+                f"BLOCKING send for pitch {pitch_record.get('pitch_id')} for safety. "
+                f"Exception type: {type(e).__name__}"
+            )
+
+            # Update pitch state to blocked
+            await pitch_queries.update_pitch_in_db(pitch_record['pitch_id'], {
+                "pitch_state": "send_failed",
+                "send_status": "blocked",
+                "bounce_reason": f"Verification system error: {type(e).__name__}: {str(e)[:200]}"
+            })
+
+            result["message"] = "Verification system error - send blocked for safety"
+            result["verification_error"] = True
+            result["error_details"] = str(e)
+            return result
         # ========================================================================
 
         # Prepare email content

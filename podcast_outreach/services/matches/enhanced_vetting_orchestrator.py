@@ -266,11 +266,87 @@ class EnhancedVettingOrchestrator:
                         """, email)
 
                         if not email_status:
-                            # Email not in contact_status table at all - needs to be queued
-                            pending_emails.append(email)
+                            # Email not in cache - perform INLINE verification
+                            logger.info(
+                                f"Match creation: {email} not in cache - performing INLINE verification "
+                                f"(media_id: {discovery['media_id']})"
+                            )
+
+                            try:
+                                from podcast_outreach.services.verification.email_verifier import EmailVerificationService
+                                verifier = EmailVerificationService()
+                                is_valid, verification_info = await verifier.verify_email(
+                                    email,
+                                    verification_mode='inline'  # Real-time verification
+                                )
+
+                                if is_valid:
+                                    # Email verified - treat as deliverable and add to verified list
+                                    verified_emails.append({
+                                        'email': email,
+                                        'verification_status': verification_info.get('status', 'deliverable'),
+                                        'is_disposable': verification_info.get('is_disposable', False),
+                                        'is_role_address': verification_info.get('is_role_address', False),
+                                        'accepts_all': verification_info.get('accepts_all', False)
+                                    })
+                                    logger.info(
+                                        f"Match creation: {email} verified inline ✓ "
+                                        f"(status: {verification_info.get('status')}) - added to contact_status"
+                                    )
+                                else:
+                                    # Email failed verification - mark as undeliverable
+                                    undeliverable_emails.append(email)
+                                    logger.warning(
+                                        f"Match creation: {email} failed inline verification ✗ "
+                                        f"(reason: {verification_info.get('reason')})"
+                                    )
+                            except Exception as verify_error:
+                                logger.error(
+                                    f"Match creation: Error during inline verification for {email}: {verify_error}. "
+                                    f"Marking as pending (will retry later)"
+                                )
+                                pending_emails.append(email)
                         elif email_status['verification_status'] in ('queued', 'pending', 'processing'):
-                            # Email is queued/pending verification - wait for bulk verification
-                            pending_emails.append(email)
+                            # Email is queued/pending - perform INLINE verification instead of waiting
+                            logger.info(
+                                f"Match creation: {email} has status '{email_status['verification_status']}' - "
+                                f"performing INLINE verification to avoid waiting"
+                            )
+
+                            try:
+                                from podcast_outreach.services.verification.email_verifier import EmailVerificationService
+                                verifier = EmailVerificationService()
+                                is_valid, verification_info = await verifier.verify_email(
+                                    email,
+                                    verification_mode='inline'  # Real-time verification
+                                )
+
+                                if is_valid:
+                                    # Email verified - treat as deliverable
+                                    verified_emails.append({
+                                        'email': email,
+                                        'verification_status': verification_info.get('status', 'deliverable'),
+                                        'is_disposable': verification_info.get('is_disposable', False),
+                                        'is_role_address': verification_info.get('is_role_address', False),
+                                        'accepts_all': verification_info.get('accepts_all', False)
+                                    })
+                                    logger.info(
+                                        f"Match creation: {email} verified inline ✓ "
+                                        f"(status: {verification_info.get('status')})"
+                                    )
+                                else:
+                                    # Email failed verification
+                                    undeliverable_emails.append(email)
+                                    logger.warning(
+                                        f"Match creation: {email} failed inline verification ✗ "
+                                        f"(reason: {verification_info.get('reason')})"
+                                    )
+                            except Exception as verify_error:
+                                logger.error(
+                                    f"Match creation: Error during inline verification for {email}: {verify_error}. "
+                                    f"Marking as pending (will retry later)"
+                                )
+                                pending_emails.append(email)
                         elif (email_status['is_deliverable'] and
                               not email_status['do_not_contact'] and
                               email_status['status'] not in ('bounced', 'cleaned')):
