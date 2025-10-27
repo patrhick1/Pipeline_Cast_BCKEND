@@ -472,11 +472,17 @@ def create_episodes_table(conn):
     CREATE INDEX IF NOT EXISTS idx_episodes_transcription_batch_id ON episodes (transcription_batch_id);
     CREATE INDEX IF NOT EXISTS idx_episodes_guest_enrichment_status ON episodes(guest_enrichment_status) WHERE guest_enrichment_status IN ('pending', 'in_progress');
     CREATE INDEX IF NOT EXISTS idx_episodes_guest_enrichment_attempts ON episodes(guest_enrichment_attempts) WHERE guest_enrichment_attempts < 2;
-    -- NEW: Index for finding episodes needing embeddings
+    -- NEW: Index for finding episodes needing embeddings (basic)
     CREATE INDEX IF NOT EXISTS idx_episodes_needs_embeddings
         ON episodes(has_chunked_embeddings)
         WHERE has_chunked_embeddings = FALSE
         AND (transcript IS NOT NULL OR ai_episode_summary IS NOT NULL);
+    -- OPTIMIZED: Composite index for fast embedding generation query (2025-10-26)
+    -- This index dramatically speeds up the query in media_processing.py that finds
+    -- episodes needing embeddings. Sorted by publish_date DESC for efficient LIMIT queries.
+    CREATE INDEX IF NOT EXISTS idx_episodes_embedding_generation
+        ON episodes(has_chunked_embeddings, publish_date DESC)
+        WHERE has_chunked_embeddings = FALSE;
 
     -- Add comments for new columns
     COMMENT ON COLUMN episodes.has_chunked_embeddings IS
@@ -558,6 +564,8 @@ def create_match_suggestions(conn):
         last_vetted_at TIMESTAMPTZ,
         -- *** NEW CLIENT TRACKING FIELD ***
         created_by_client BOOLEAN DEFAULT FALSE,  -- Track if match was created by client discovery
+        -- *** EMAIL VERIFICATION FIELD ***
+        verified_recipient_emails TEXT,  -- Comma-separated, quality-sorted verified emails from Checkpoint #2
         -- Audit trail fields
         created_by INTEGER REFERENCES people(person_id),
         approved_by INTEGER REFERENCES people(person_id),
@@ -579,10 +587,13 @@ def create_match_suggestions(conn):
     CREATE INDEX IF NOT EXISTS idx_match_suggestions_approved_by ON match_suggestions (approved_by);
     CREATE INDEX IF NOT EXISTS idx_match_suggestions_rejected_by ON match_suggestions (rejected_by);
     CREATE INDEX IF NOT EXISTS idx_match_suggestions_updated_by ON match_suggestions (updated_by);
+    -- Email verification index
+    CREATE INDEX IF NOT EXISTS idx_match_suggestions_verified_emails ON match_suggestions (verified_recipient_emails) WHERE verified_recipient_emails IS NOT NULL;
     COMMENT ON COLUMN match_suggestions.created_by IS 'Person ID who created this match suggestion (for audit trail)';
     COMMENT ON COLUMN match_suggestions.approved_by IS 'Person ID who approved this match suggestion (for audit trail)';
     COMMENT ON COLUMN match_suggestions.rejected_by IS 'Person ID who rejected this match suggestion (for audit trail)';
     COMMENT ON COLUMN match_suggestions.updated_by IS 'Person ID who last updated this match suggestion (for audit trail)';
+    COMMENT ON COLUMN match_suggestions.verified_recipient_emails IS 'Comma-separated list of verified deliverable emails, quality-sorted (best first). Populated by Checkpoint #2 during vetting. Legacy matches (created before EMAIL_VERIFICATION_ROLLOUT_DATE) may be NULL and fallback to media.contact_email. Format: "host1@podcast.com, host2@podcast.com"';
     """
     execute_sql(conn, sql_statement)
     print("Table MATCH_SUGGESTIONS created/ensured.")
@@ -914,7 +925,9 @@ def create_pitches_table(conn):
         sequence_status VARCHAR(50) DEFAULT 'active',
         -- Retry mechanism fields
         retry_count INTEGER DEFAULT 0,
-        last_retry_at TIMESTAMPTZ
+        last_retry_at TIMESTAMPTZ,
+        -- Multi-recipient thread tracking
+        additional_threads JSONB DEFAULT '[]'::jsonb
     );
     CREATE INDEX IF NOT EXISTS idx_pitches_campaign_id ON pitches (campaign_id);
     CREATE INDEX IF NOT EXISTS idx_pitches_media_id ON pitches (media_id);
@@ -931,9 +944,12 @@ def create_pitches_table(conn):
     -- Audit trail indexes
     CREATE INDEX IF NOT EXISTS idx_pitches_created_by ON pitches (created_by);
     CREATE INDEX IF NOT EXISTS idx_pitches_updated_by ON pitches (updated_by);
+    -- Multi-recipient thread tracking index
+    CREATE INDEX IF NOT EXISTS idx_pitches_additional_threads ON pitches USING gin (additional_threads);
     COMMENT ON COLUMN public.pitches.sequence_status IS 'The status of the entire pitch sequence (thread). Values: active, replied, completed.';
     COMMENT ON COLUMN public.pitches.created_by IS 'Person ID who created this pitch (for audit trail)';
     COMMENT ON COLUMN public.pitches.updated_by IS 'Person ID who last updated this pitch (for audit trail)';
+    COMMENT ON COLUMN public.pitches.additional_threads IS 'Array of {email, thread_id, message_id} for additional recipients when sending to multiple emails. Primary recipient stored in nylas_thread_id. Format: [{"email": "host2@podcast.com", "thread_id": "nylas_thread_123", "message_id": "msg_456"}]';
     """
     execute_sql(conn, sql_statement)
     print("Table PITCHES created/ensured.")

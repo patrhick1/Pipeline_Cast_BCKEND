@@ -164,7 +164,8 @@ async def get_all_review_tasks_paginated(
     task_type: Optional[str] = None,
     status: Optional[str] = None,
     assigned_to_id: Optional[int] = None,
-    campaign_id: Optional[str] = None
+    campaign_id: Optional[str] = None,
+    media_name: Optional[str] = None
 ) -> tuple[List[Dict[str, Any]], int]:
     """
     Fetches review tasks with filtering, pagination, and enrichment for pitch_review tasks.
@@ -172,6 +173,9 @@ async def get_all_review_tasks_paginated(
     IMPORTANT: For pitch_review tasks, this ensures ALL pitch generations in a sequence are returned together.
     The 'size' parameter limits the number of unique MATCHES, not individual tasks.
     This prevents returning incomplete pitch sequences (e.g., sequence 2 and 3 without sequence 1).
+
+    Args:
+        media_name: Optional filter for podcast/media name (case-insensitive partial match)
     """
     offset = (page - 1) * size
 
@@ -228,6 +232,11 @@ async def get_all_review_tasks_paginated(
     if campaign_id:
         conditions.append(f"rt.campaign_id = ${param_idx}")
         params.append(campaign_id)
+        param_idx += 1
+    if media_name:
+        # Case-insensitive partial match for media name (works for both match and pitch tasks)
+        conditions.append(f"COALESCE(m_pitch.name, m_match.name) ILIKE ${param_idx}")
+        params.append(f"%{media_name}%")
         param_idx += 1
 
     where_clause = " AND ".join(conditions) if conditions else "1=1"
@@ -509,3 +518,94 @@ async def bulk_process_match_suggestion_approvals(
             except Exception as e:
                 logger.error(f"Transaction error in bulk approval: {e}")
                 raise
+
+async def get_review_task_stats(
+    task_type: Optional[str] = None,
+    campaign_id: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Get aggregated statistics for review tasks - lightweight query without fetching full records.
+
+    This is MUCH more efficient than fetching all tasks and counting in Python.
+    Uses SQL COUNT and GROUP BY for optimal performance.
+
+    Args:
+        task_type: Optional filter by task type (match_suggestion, pitch_review)
+        campaign_id: Optional filter by campaign ID
+
+    Returns:
+        Dictionary with counts by status and task type
+    """
+    pool = await get_db_pool()
+
+    # Build WHERE clause for filters
+    conditions = []
+    params = []
+    param_idx = 1
+
+    if task_type:
+        conditions.append(f"task_type = ${param_idx}")
+        params.append(task_type)
+        param_idx += 1
+
+    if campaign_id:
+        conditions.append(f"campaign_id = ${param_idx}")
+        params.append(campaign_id)
+        param_idx += 1
+
+    where_clause = " AND ".join(conditions) if conditions else "1=1"
+
+    # Aggregation query - counts by status and task_type
+    query = f"""
+    SELECT
+        COUNT(*) as total,
+        COUNT(*) FILTER (WHERE status = 'pending') as pending,
+        COUNT(*) FILTER (WHERE status = 'approved') as approved,
+        COUNT(*) FILTER (WHERE status = 'rejected') as rejected,
+        COUNT(*) FILTER (WHERE status IN ('approved', 'rejected', 'completed')) as completed,
+        COUNT(*) FILTER (WHERE task_type = 'match_suggestion') as match_suggestion_total,
+        COUNT(*) FILTER (WHERE task_type = 'pitch_review') as pitch_review_total
+    FROM review_tasks
+    WHERE {where_clause};
+    """
+
+    async with pool.acquire() as conn:
+        try:
+            row = await conn.fetchrow(query, *params)
+
+            stats = {
+                "total": row['total'] or 0,
+                "pending": row['pending'] or 0,
+                "approved": row['approved'] or 0,
+                "rejected": row['rejected'] or 0,
+                "completed": row['completed'] or 0,
+                "match_suggestion_total": row['match_suggestion_total'] or 0,
+                "pitch_review_total": row['pitch_review_total'] or 0,
+                "campaign_id": campaign_id,
+                "campaign_name": None
+            }
+
+            # If filtered by campaign, get campaign name
+            if campaign_id:
+                campaign_query = "SELECT campaign_name FROM campaigns WHERE campaign_id = $1"
+                campaign_row = await conn.fetchrow(campaign_query, campaign_id)
+                if campaign_row:
+                    stats["campaign_name"] = campaign_row['campaign_name']
+
+            logger.info(f"Review task stats: {stats['total']} total ({stats['pending']} pending, {stats['approved']} approved, {stats['rejected']} rejected)")
+            return stats
+
+        except Exception as e:
+            logger.exception(f"Error fetching review task stats: {e}")
+            # Return zeros on error rather than failing
+            return {
+                "total": 0,
+                "pending": 0,
+                "approved": 0,
+                "rejected": 0,
+                "completed": 0,
+                "match_suggestion_total": 0,
+                "pitch_review_total": 0,
+                "campaign_id": campaign_id,
+                "campaign_name": None
+            }

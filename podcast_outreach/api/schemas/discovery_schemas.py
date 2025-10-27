@@ -133,3 +133,37 @@ class ReviewTaskFilters(BaseModel):
     discovery_keyword: Optional[str] = Field(None, description="Filter by discovery keyword")
     date_from: Optional[datetime] = None
     date_to: Optional[datetime] = None
+
+class PaginatedEnhancedReviewTaskResponse(BaseModel):
+    """Paginated response for enhanced review tasks"""
+    items: List[EnhancedReviewTaskResponse] = Field(..., description="List of enhanced review tasks")
+    total: int = Field(..., description="Total number of tasks matching filters")
+    page: int = Field(..., description="Current page number")
+    page_size: int = Field(..., description="Number of items per page")
+    total_pages: int = Field(..., description="Total number of pages")
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        populate_by_name=True
+    )
+
+class ReviewTaskStats(BaseModel):
+    """Statistics for review tasks - lightweight aggregation without fetching full records"""
+    total: int = Field(..., description="Total number of review tasks")
+    pending: int = Field(..., description="Number of pending tasks")
+    approved: int = Field(..., description="Number of approved tasks")
+    rejected: int = Field(..., description="Number of rejected tasks")
+    completed: int = Field(..., description="Number of completed tasks (includes approved/rejected)")
+
+    # Optional breakdown by task type if requested
+    match_suggestion_total: Optional[int] = Field(None, description="Total match suggestion tasks")
+    pitch_review_total: Optional[int] = Field(None, description="Total pitch review tasks")
+
+    # Campaign-specific info if filtered by campaign
+    campaign_id: Optional[uuid.UUID] = Field(None, description="Campaign ID if filtered")
+    campaign_name: Optional[str] = Field(None, description="Campaign name if filtered")
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        populate_by_name=True
+    )
