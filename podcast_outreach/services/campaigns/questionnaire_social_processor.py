@@ -299,14 +299,24 @@ class QuestionnaireSocialProcessor:
         handles = []
         contact_info = questionnaire_data.get('contactInfo', {})
         social_media = contact_info.get('socialMedia', [])
-        
+
+        # Ensure social_media is a list
+        if not isinstance(social_media, list):
+            logger.warning(f"socialMedia is not a list, got {type(social_media)}. Skipping social media extraction.")
+            social_media = []
+
         for social_entry in social_media:
+            # Ensure social_entry is a dict
+            if not isinstance(social_entry, dict):
+                logger.warning(f"Skipping invalid social_entry: {social_entry}")
+                continue
+
             platform = social_entry.get('platform', '').lower()
             handle_input = social_entry.get('handle', '')
-            
+
             if not handle_input:
                 continue
-                
+
             validated_handle = self._validate_and_normalize_handle(platform, handle_input)
             if validated_handle:
                 handles.append(validated_handle)
@@ -408,35 +418,53 @@ class QuestionnaireSocialProcessor:
         return primary_platforms[:3]
 
     async def _generate_profile_insights(
-        self, 
-        bio_info: Dict[str, Any], 
+        self,
+        bio_info: Dict[str, Any],
         content_analysis: Dict[str, Any],
         social_handles: List[SocialMediaHandle]
     ) -> Dict[str, Any]:
         social_platforms = ", ".join([handle.platform for handle in social_handles])
-        prompt = f"""
-        Analyze the following client profile information and generate insights: 
-        
-        PROFESSIONAL INFORMATION:
-        Name: {bio_info.get('full_name', 'N/A')}
-        About Work: {bio_info.get('about_work', 'N/A')}
-        Expertise Topics: {bio_info.get('expertise_topics', 'N/A')}
-        
-        SOCIAL MEDIA PRESENCE:
-        Platforms: {social_platforms}
-        
-        Based on this information, provide:
-        1. A concise bio summary (2-3 sentences)
-        2. 5 key expertise topics
-        3. 3 key messages
-        
-        Format as JSON with keys: bio_summary, expertise_topics, key_messages
-        """
+        prompt = f"""Analyze the following client profile information and generate insights:
+
+PROFESSIONAL INFORMATION:
+Name: {bio_info.get('full_name', 'N/A')}
+About Work: {bio_info.get('about_work', 'N/A')}
+Expertise Topics: {bio_info.get('expertise_topics', 'N/A')}
+
+SOCIAL MEDIA PRESENCE:
+Platforms: {social_platforms if social_platforms else 'None'}
+
+Based on this information, provide:
+1. A concise bio summary (2-3 sentences)
+2. Up to 5 key expertise topics (as array)
+3. Up to 3 key messages (as array)
+
+IMPORTANT: Respond with ONLY valid JSON, no other text. Use this exact format:
+{{"bio_summary": "...", "expertise_topics": ["...", "..."], "key_messages": ["...", "..."]}}"""
+
         try:
-            response = await self.gemini_service.generate_content_async(prompt)
+            response = await self.gemini_service.create_message(
+                prompt=prompt,
+                workflow="social_profile_insights"
+            )
             import json
-            insights = json.loads(response)
+            # Clean up response - remove markdown code blocks if present
+            response_text = response.strip()
+            if response_text.startswith('```'):
+                # Remove markdown code blocks
+                response_text = response_text.split('\n', 1)[1]  # Remove first line
+                response_text = response_text.rsplit('\n', 1)[0]  # Remove last line
+                response_text = response_text.strip()
+                if response_text.startswith('json'):
+                    response_text = response_text[4:].strip()
+
+            insights = json.loads(response_text)
             return insights
         except Exception as e:
             logger.error(f"Error generating profile insights: {e}")
-            return {{}}
+            # Return default structure instead of empty dict
+            return {
+                'bio_summary': bio_info.get('about_work', 'Professional seeking podcast opportunities'),
+                'expertise_topics': [bio_info.get('expertise_topics', 'General expertise')] if bio_info.get('expertise_topics') else [],
+                'key_messages': []
+            }
