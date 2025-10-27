@@ -70,6 +70,7 @@ async def fetch_placements_created(conn, start_date: datetime, end_date: datetim
         WHERE cp.plan_type = $1
         AND p.created_at >= $2
         AND p.created_at <= $3
+        AND LOWER(c.campaign_name) NOT LIKE '%test%'  -- Exclude test campaigns
     """
     count = await conn.fetchval(query, 'paid_premium', start_date, end_date)
     return count or 0
@@ -87,6 +88,7 @@ async def fetch_positive_placements(conn, start_date: datetime, end_date: dateti
         AND sh.new_status IN ('interested', 'scheduling', 'scheduled', 'recorded', 'published', 'paid')
         AND sh.changed_at >= $2
         AND sh.changed_at <= $3
+        AND LOWER(c.campaign_name) NOT LIKE '%test%'  -- Exclude test campaigns
     """
     count = await conn.fetchval(query, 'paid_premium', start_date, end_date)
     return count or 0
@@ -139,6 +141,7 @@ async def fetch_campaign_breakdown(conn, start_date: datetime, end_date: datetim
 
             WHERE cp.plan_type = 'paid_premium'
             AND (c.end_date IS NULL OR c.end_date >= CURRENT_DATE)
+            AND LOWER(c.campaign_name) NOT LIKE '%test%'  -- Exclude test campaigns from analytics
 
             GROUP BY c.campaign_id, c.campaign_name, pe.full_name, pe.email
             HAVING COUNT(DISTINCT CASE WHEN pt.send_ts >= $1 AND pt.send_ts <= $2 THEN pg.match_id END) > 0
