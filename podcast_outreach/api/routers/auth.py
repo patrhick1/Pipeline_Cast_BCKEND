@@ -14,13 +14,12 @@ logger = logging.getLogger(__name__)
 
 # Feature flag for registration control
 # Set to False to temporarily disable new user registrations during incidents
-ALLOW_SIGNUPS = False  # TODO: Set to True after security fixes are deployed and tested
+ALLOW_SIGNUPS = True  # Public signups enabled with CAPTCHA and rate limiting protection
 
 # Testing: Allow specific IPs to register even when ALLOW_SIGNUPS is False
 TESTING_WHITELIST_IPS = [
-    "127.0.0.1",    
-    "::1",           
-    "199.188.59.205",  
+    "127.0.0.1",    # localhost (IPv4)
+    "::1",          # localhost (IPv6)
 ]
 
 # Import dependencies for authentication
