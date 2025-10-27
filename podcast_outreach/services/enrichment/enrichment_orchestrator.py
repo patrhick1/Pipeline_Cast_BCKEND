@@ -44,23 +44,34 @@ class EnrichmentOrchestrator:
     def _clean_media_data_for_validation(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Clean media data to fix common validation issues (same logic as data_merger)."""
         cleaned_data = data.copy()
-        
-        # Fix emails being stored in URL fields
+
+        # Fix emails being stored in URL fields and normalize URLs missing schemes
         url_fields = [
             'podcast_twitter_url', 'podcast_linkedin_url', 'podcast_instagram_url',
             'podcast_facebook_url', 'podcast_youtube_url', 'podcast_tiktok_url',
             'podcast_other_social_url', 'website', 'image_url', 'rss_feed_url'
         ]
-        
+
         for field in url_fields:
             if field in cleaned_data and cleaned_data[field]:
                 value = str(cleaned_data[field]).strip()
-                # Check if it's an email (contains @ but not a valid URL)
+
+                # First check: Is this an email in a URL field?
                 if '@' in value and not value.startswith(('http://', 'https://')):
                     logger.warning(f"Found email '{value}' in URL field '{field}' during quality scoring, cleaning...")
                     # Clear the URL field (don't move to email since we don't want to overwrite)
                     cleaned_data[field] = None
-        
+                    continue
+
+                # Second check: Normalize URLs missing scheme
+                # This fixes Pydantic validation errors for URLs like 'www.example.com' or 'Www.example.com'
+                if value and not value.startswith(('http://', 'https://')):
+                    # Normalize capitalization and add scheme
+                    value_lower = value.lower()
+                    normalized_url = f'https://{value_lower}'
+                    logger.info(f"Normalized URL in field '{field}': '{value}' → '{normalized_url}'")
+                    cleaned_data[field] = normalized_url
+
         return cleaned_data
 
     async def run_social_stats_refresh(self, batch_size: int = 20):
