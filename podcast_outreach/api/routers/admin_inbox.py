@@ -553,6 +553,25 @@ async def admin_reply_to_thread(
                         grant_id
                     )
                     logger.info(f"Stored admin reply message {msg_id} in database for thread {thread_id}")
+
+                    # Clean up any pending drafts for this thread to prevent duplicate sends
+                    # This fixes the issue where a user types a reply (which auto-saves as draft),
+                    # clicks Send (which uses /reply endpoint), but the draft remains visible,
+                    # leading them to think the send failed and sending the draft again
+                    cleanup_query = """
+                        DELETE FROM email_messages
+                        WHERE thread_id = $1
+                          AND message_status IN ('draft', 'scheduled')
+                          AND direction = 'outbound'
+                          AND grant_id = $2
+                          AND created_at < NOW()
+                        RETURNING message_id
+                    """
+                    deleted_drafts = await db.fetch_all(cleanup_query, internal_thread_id, grant_id)
+                    if deleted_drafts:
+                        draft_ids = [str(d["message_id"]) for d in deleted_drafts]
+                        logger.info(f"Deleted {len(deleted_drafts)} pending draft(s) {draft_ids} after sending reply to thread {thread_id}")
+
                 except Exception as store_error:
                     logger.error(f"Failed to store admin reply in database: {store_error}")
                     # Don't fail the whole request, message was sent successfully
@@ -1189,7 +1208,46 @@ async def create_admin_draft(
                     elif request.to and request.to[0] != admin_email:
                         to_emails = request.to
 
-        # Create draft using DraftManager
+        # Check for existing draft in this thread to prevent duplicate autosave drafts
+        # This fixes the issue where rapid autosaves create multiple drafts (586, 587, 588, 589)
+        # instead of updating the same draft
+        if request.thread_id:
+            async with get_db_async() as db:
+                # Get internal thread_id
+                thread_lookup = await db.fetch_one(
+                    "SELECT thread_id FROM email_threads WHERE nylas_thread_id = $1",
+                    request.thread_id
+                )
+
+                if thread_lookup:
+                    # Look for recent draft in this thread by this admin
+                    existing_draft = await db.fetch_one("""
+                        SELECT message_id
+                        FROM email_messages
+                        WHERE thread_id = $1
+                          AND grant_id = $2
+                          AND message_status IN ('draft', 'scheduled')
+                          AND direction = 'outbound'
+                          AND created_at > NOW() - INTERVAL '5 minutes'
+                        ORDER BY created_at DESC
+                        LIMIT 1
+                    """, thread_lookup["thread_id"], grant_id)
+
+                    if existing_draft:
+                        # Update existing draft instead of creating new
+                        updated_draft = await DraftManager.update_draft(
+                            draft_id=existing_draft["message_id"],
+                            to_emails=to_emails if to_emails else None,
+                            cc_emails=request.cc if request.cc else None,
+                            bcc_emails=request.bcc if request.bcc else None,
+                            subject=request.subject if request.subject else None,
+                            body=request.body if request.body else None,
+                            scheduled_send_at=request.scheduled_send_at if request.scheduled_send_at else None
+                        )
+                        logger.info(f"Updated existing draft {existing_draft['message_id']} instead of creating new draft for thread {request.thread_id}")
+                        return updated_draft
+
+        # If no existing draft found, create new one
         draft = await DraftManager.create_draft(
             grant_id=grant_id,
             to_emails=to_emails,
