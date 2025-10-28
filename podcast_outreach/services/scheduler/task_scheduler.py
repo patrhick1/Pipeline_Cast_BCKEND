@@ -62,7 +62,9 @@ class TaskScheduler:
             'check_expired_subscriptions': asyncio.Semaphore(1),  # Only 1 concurrent
             'scheduled_draft_sender': asyncio.Semaphore(1),     # Only 1 concurrent
             'weekly_analytics_report': asyncio.Semaphore(1),    # Only 1 concurrent
-            'performance_package_monitor': asyncio.Semaphore(1) # Only 1 concurrent
+            'performance_package_monitor': asyncio.Semaphore(1), # Only 1 concurrent
+            'bulk_email_verification': asyncio.Semaphore(1),    # Only 1 concurrent (NEW)
+            'retry_pending_verification_pitches': asyncio.Semaphore(1) # Only 1 concurrent (NEW)
         }
         
         logger.info("TaskScheduler initialized with concurrency controls")
@@ -119,23 +121,24 @@ class TaskScheduler:
         # ========================================================================
         # Email Verification Tasks - Based on podcast_contact_verifier.md v2.5
         # ========================================================================
-        # Bulk email verification - daily at 02:00 AM
+        # Bulk email verification - every 2 hours (OPTIMIZED from daily)
         # Processes queued emails in batches using Kickbox bulk API
+        # More frequent runs = lower inline verification costs + faster match creation
         self.register_task(ScheduledTask(
             name="bulk_email_verification",
             task_function=self._run_bulk_email_verification,
-            schedule_type=ScheduleType.DAILY,
-            time_of_day="02:00",
+            schedule_type=ScheduleType.INTERVAL,
+            interval_seconds=2 * 60 * 60,  # Every 2 hours (was: daily)
             enabled=True
         ))
 
-        # Retry pending verification pitches - daily at 03:30 AM
-        # Runs 1.5 hours after bulk verification to allow processing time
+        # Retry pending verification pitches - every 3 hours
+        # Runs offset from bulk verification to allow processing time
         self.register_task(ScheduledTask(
             name="retry_pending_verification_pitches",
             task_function=self._run_retry_pending_verification,
-            schedule_type=ScheduleType.DAILY,
-            time_of_day="03:30",
+            schedule_type=ScheduleType.INTERVAL,
+            interval_seconds=3 * 60 * 60,  # Every 3 hours (was: daily)
             enabled=True
         ))
         # ========================================================================

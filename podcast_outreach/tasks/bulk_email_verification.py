@@ -60,6 +60,9 @@ async def process_bulk_verification_queue():
 
     verifier = EmailVerificationService()
 
+    # Record bulk job start time (for deduplication logic)
+    await verifier._record_bulk_job_start()
+
     try:
         # Get emails queued for verification
         pool = await get_db_pool()

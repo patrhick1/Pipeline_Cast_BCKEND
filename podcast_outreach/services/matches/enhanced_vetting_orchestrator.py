@@ -78,14 +78,25 @@ class EnhancedVettingOrchestrator:
             discovery_id = discovery['id']
             campaign_id = discovery['campaign_id']
             media_id = discovery['media_id']
-            
+
             logger.info(f"Vetting discovery_id: {discovery_id} (campaign: {campaign_id}, media: {media_id})")
-            
+
             try:
                 # Update vetting status to in_progress (not enrichment!)
                 # This was a bug - we were updating enrichment_status instead of vetting_status
                 await cmd_queries.update_vetting_status(discovery_id, "in_progress")
-                
+
+                # ========================================================================
+                # CHECKPOINT #2: Email Verification Gate BEFORE Vetting (Cost Optimization)
+                # Verify emails BEFORE running expensive AI vetting to save costs
+                # ========================================================================
+                email_verified = await self._verify_emails_before_vetting(discovery)
+                if not email_verified:
+                    # Email verification failed - skip this discovery
+                    logger.info(f"Skipping vetting for discovery {discovery_id} - email verification failed")
+                    processed += 1
+                    continue
+
                 # Get full campaign data including questionnaire responses
                 campaign_data = await campaign_queries.get_campaign_by_id(campaign_id)
                 if not campaign_data:
@@ -187,6 +198,195 @@ class EnhancedVettingOrchestrator:
             f"Processed: {processed}, Successful: {successful}"
         )
     
+    async def _verify_emails_before_vetting(self, discovery: Dict[str, Any]) -> bool:
+        """
+        Verify contact emails BEFORE vetting to save AI costs.
+
+        Args:
+            discovery: Discovery record with media_id
+
+        Returns:
+            True if at least one email is deliverable, False otherwise
+        """
+        pool = await get_db_pool()
+        async with pool.acquire() as conn:
+            # Get contact email from media
+            media_row = await conn.fetchrow(
+                "SELECT media_id, contact_email FROM media WHERE media_id = $1",
+                discovery["media_id"]
+            )
+
+            if not media_row or not media_row['contact_email']:
+                logger.warning(
+                    f"Pre-vetting email check FAILED - no contact email for media {discovery['media_id']}"
+                )
+                await cmd_queries.update_vetting_results(
+                    discovery["id"],
+                    0.0,
+                    "No contact email available",
+                    {},
+                    "blocked_no_email"
+                )
+                return False
+
+            # Parse comma-separated emails
+            contact_email_raw = media_row['contact_email']
+            contact_email_list = [e.strip().lower() for e in contact_email_raw.split(',') if e.strip()]
+
+            if not contact_email_list:
+                logger.warning(
+                    f"Pre-vetting email check FAILED - empty contact email for media {discovery['media_id']}"
+                )
+                await cmd_queries.update_vetting_results(
+                    discovery["id"],
+                    0.0,
+                    "Empty contact email",
+                    {},
+                    "blocked_no_email"
+                )
+                return False
+
+            # Check if email verification is enabled
+            from podcast_outreach.services.verification.email_verifier import VERIFICATION_ENABLED
+
+            if not VERIFICATION_ENABLED:
+                # Bypass verification - allow all emails
+                logger.info(
+                    f"Pre-vetting email check BYPASSED (verification disabled) - "
+                    f"media {discovery['media_id']} has {len(contact_email_list)} email(s)"
+                )
+                return True
+
+            # Check verification status for ALL emails
+            verified_emails = []
+            pending_emails = []
+            undeliverable_emails = []
+
+            for email in contact_email_list:
+                email_status = await conn.fetchrow("""
+                    SELECT
+                        email,
+                        verification_status,
+                        is_deliverable,
+                        do_not_contact,
+                        status
+                    FROM contact_status
+                    WHERE email = $1
+                """, email)
+
+                if not email_status:
+                    # Email not in cache - perform INLINE verification
+                    logger.info(
+                        f"Pre-vetting: {email} not in cache - performing INLINE verification "
+                        f"(media_id: {discovery['media_id']})"
+                    )
+
+                    try:
+                        from podcast_outreach.services.verification.email_verifier import EmailVerificationService
+                        verifier = EmailVerificationService()
+                        is_valid, verification_info = await verifier.verify_email(
+                            email,
+                            verification_mode='inline'  # Real-time verification
+                        )
+
+                        if is_valid:
+                            verified_emails.append(email)
+                            logger.info(f"Pre-vetting: {email} verified inline ✓")
+                        else:
+                            undeliverable_emails.append(email)
+                            logger.warning(f"Pre-vetting: {email} failed inline verification ✗")
+                    except Exception as verify_error:
+                        logger.error(
+                            f"Pre-vetting: Error during inline verification for {email}: {verify_error}. "
+                            f"Marking as pending"
+                        )
+                        pending_emails.append(email)
+
+                elif email_status['verification_status'] in ('queued', 'pending', 'processing'):
+                    # Email queued - use smart logic to decide: wait or verify inline
+                    from podcast_outreach.services.verification.email_verifier import EmailVerificationService
+                    verifier = EmailVerificationService()
+
+                    # Check if we should wait for bulk verification
+                    should_wait = await verifier._should_wait_for_bulk(email_status.get('updated_at'))
+
+                    if should_wait:
+                        # Bulk task should process soon - wait for it
+                        logger.info(
+                            f"Pre-vetting: {email} status '{email_status['verification_status']}' - "
+                            f"waiting for bulk verification (will retry later)"
+                        )
+                        pending_emails.append(email)
+                    else:
+                        # Bulk task delayed - verify inline to avoid blocking
+                        logger.info(
+                            f"Pre-vetting: {email} status '{email_status['verification_status']}' - "
+                            f"bulk task delayed, performing INLINE verification"
+                        )
+
+                        try:
+                            is_valid, verification_info = await verifier.verify_email(
+                                email,
+                                verification_mode='inline'  # Real-time verification
+                            )
+
+                            if is_valid:
+                                verified_emails.append(email)
+                                logger.info(f"Pre-vetting: {email} verified inline ✓")
+                            else:
+                                undeliverable_emails.append(email)
+                                logger.warning(f"Pre-vetting: {email} failed inline verification ✗")
+                        except Exception as verify_error:
+                            logger.error(
+                                f"Pre-vetting: Error during inline verification for {email}: {verify_error}. "
+                                f"Marking as pending"
+                            )
+                            pending_emails.append(email)
+
+                elif (email_status['is_deliverable'] and
+                      not email_status['do_not_contact'] and
+                      email_status['status'] not in ('bounced', 'cleaned')):
+                    # Email is deliverable
+                    verified_emails.append(email)
+                else:
+                    # Email is undeliverable
+                    undeliverable_emails.append(email)
+
+            # Decision logic
+            if verified_emails:
+                # SUCCESS: At least one deliverable email
+                logger.info(
+                    f"Pre-vetting email check PASSED for media {discovery['media_id']} - "
+                    f"{len(verified_emails)} verified, {len(undeliverable_emails)} undeliverable, "
+                    f"{len(pending_emails)} pending"
+                )
+                return True
+
+            elif pending_emails:
+                # RETRY: Some emails still pending verification
+                logger.info(
+                    f"Pre-vetting email check PENDING for media {discovery['media_id']} - "
+                    f"{len(pending_emails)} emails awaiting bulk verification (will retry later)"
+                )
+                # Don't block permanently - just skip for now and retry later
+                await cmd_queries.update_vetting_status(discovery["id"], "pending")
+                return False
+
+            else:
+                # BLOCK: All emails undeliverable
+                logger.warning(
+                    f"Pre-vetting email check BLOCKED for media {discovery['media_id']} - "
+                    f"all {len(undeliverable_emails)} emails undeliverable"
+                )
+                await cmd_queries.update_vetting_results(
+                    discovery["id"],
+                    0.0,
+                    f"All contact emails undeliverable: {', '.join(undeliverable_emails)}",
+                    {},
+                    "blocked_undeliverable_email"
+                )
+                return False
+
     async def _mark_vetting_failed(self, discovery_id: int, error_message: str):
         """Mark a discovery as having failed vetting."""
         await cmd_queries.update_vetting_results(
@@ -202,7 +402,13 @@ class EnhancedVettingOrchestrator:
         discovery: Dict[str, Any],
         vetting_results: Dict[str, Any]
     ) -> bool:
-        """Create a match suggestion for a successfully vetted discovery."""
+        """
+        Create a match suggestion for a successfully vetted discovery.
+
+        Note: Email verification is now performed BEFORE vetting in run_vetting_pipeline(),
+        so we can assume emails are already verified at this point.
+        We just need to fetch and rank them by quality.
+        """
         try:
             # Check if match already exists
             if discovery.get('match_created'):
@@ -210,8 +416,7 @@ class EnhancedVettingOrchestrator:
                 return False
 
             # ========================================================================
-            # CHECKPOINT #2: Email Verification Gate for Match Creation
-            # Based on: podcast_contact_verifier.md v2.5 - Phase 3
+            # Fetch verified emails (already verified before vetting)
             # ========================================================================
             pool = await get_db_pool()
             async with pool.acquire() as conn:
@@ -237,17 +442,11 @@ class EnhancedVettingOrchestrator:
                 from podcast_outreach.services.verification.email_verifier import VERIFICATION_ENABLED
 
                 if not VERIFICATION_ENABLED:
-                    # Bypass verification - use all emails from media.contact_email
-                    logger.info(
-                        f"Email verification DISABLED - bypassing checks for media {discovery['media_id']} "
-                        f"using all {len(contact_email_list)} email(s): {contact_email_list}"
-                    )
+                    # Bypass verification - use all emails
                     verified_emails_string = contact_email_raw
                 else:
-                    # Check verification status for ALL emails
+                    # Fetch verified emails (already verified in pre-vetting check)
                     verified_emails = []
-                    pending_emails = []
-                    undeliverable_emails = []
 
                     for email in contact_email_list:
                         email_status = await conn.fetchrow("""
@@ -257,7 +456,6 @@ class EnhancedVettingOrchestrator:
                                 is_deliverable,
                                 do_not_contact,
                                 status,
-                                verification_checked_at,
                                 is_disposable,
                                 is_role_address,
                                 accepts_all
@@ -265,91 +463,10 @@ class EnhancedVettingOrchestrator:
                             WHERE email = $1
                         """, email)
 
-                        if not email_status:
-                            # Email not in cache - perform INLINE verification
-                            logger.info(
-                                f"Match creation: {email} not in cache - performing INLINE verification "
-                                f"(media_id: {discovery['media_id']})"
-                            )
-
-                            try:
-                                from podcast_outreach.services.verification.email_verifier import EmailVerificationService
-                                verifier = EmailVerificationService()
-                                is_valid, verification_info = await verifier.verify_email(
-                                    email,
-                                    verification_mode='inline'  # Real-time verification
-                                )
-
-                                if is_valid:
-                                    # Email verified - treat as deliverable and add to verified list
-                                    verified_emails.append({
-                                        'email': email,
-                                        'verification_status': verification_info.get('status', 'deliverable'),
-                                        'is_disposable': verification_info.get('is_disposable', False),
-                                        'is_role_address': verification_info.get('is_role_address', False),
-                                        'accepts_all': verification_info.get('accepts_all', False)
-                                    })
-                                    logger.info(
-                                        f"Match creation: {email} verified inline ✓ "
-                                        f"(status: {verification_info.get('status')}) - added to contact_status"
-                                    )
-                                else:
-                                    # Email failed verification - mark as undeliverable
-                                    undeliverable_emails.append(email)
-                                    logger.warning(
-                                        f"Match creation: {email} failed inline verification ✗ "
-                                        f"(reason: {verification_info.get('reason')})"
-                                    )
-                            except Exception as verify_error:
-                                logger.error(
-                                    f"Match creation: Error during inline verification for {email}: {verify_error}. "
-                                    f"Marking as pending (will retry later)"
-                                )
-                                pending_emails.append(email)
-                        elif email_status['verification_status'] in ('queued', 'pending', 'processing'):
-                            # Email is queued/pending - perform INLINE verification instead of waiting
-                            logger.info(
-                                f"Match creation: {email} has status '{email_status['verification_status']}' - "
-                                f"performing INLINE verification to avoid waiting"
-                            )
-
-                            try:
-                                from podcast_outreach.services.verification.email_verifier import EmailVerificationService
-                                verifier = EmailVerificationService()
-                                is_valid, verification_info = await verifier.verify_email(
-                                    email,
-                                    verification_mode='inline'  # Real-time verification
-                                )
-
-                                if is_valid:
-                                    # Email verified - treat as deliverable
-                                    verified_emails.append({
-                                        'email': email,
-                                        'verification_status': verification_info.get('status', 'deliverable'),
-                                        'is_disposable': verification_info.get('is_disposable', False),
-                                        'is_role_address': verification_info.get('is_role_address', False),
-                                        'accepts_all': verification_info.get('accepts_all', False)
-                                    })
-                                    logger.info(
-                                        f"Match creation: {email} verified inline ✓ "
-                                        f"(status: {verification_info.get('status')})"
-                                    )
-                                else:
-                                    # Email failed verification
-                                    undeliverable_emails.append(email)
-                                    logger.warning(
-                                        f"Match creation: {email} failed inline verification ✗ "
-                                        f"(reason: {verification_info.get('reason')})"
-                                    )
-                            except Exception as verify_error:
-                                logger.error(
-                                    f"Match creation: Error during inline verification for {email}: {verify_error}. "
-                                    f"Marking as pending (will retry later)"
-                                )
-                                pending_emails.append(email)
-                        elif (email_status['is_deliverable'] and
-                              not email_status['do_not_contact'] and
-                              email_status['status'] not in ('bounced', 'cleaned')):
+                        if (email_status and
+                            email_status['is_deliverable'] and
+                            not email_status['do_not_contact'] and
+                            email_status['status'] not in ('bounced', 'cleaned')):
                             # Email is deliverable - add to verified list with quality metrics
                             verified_emails.append({
                                 'email': email,
@@ -358,58 +475,38 @@ class EnhancedVettingOrchestrator:
                                 'is_role_address': email_status.get('is_role_address', False),
                                 'accepts_all': email_status.get('accepts_all', False)
                             })
-                        else:
-                            # Email is undeliverable
-                            undeliverable_emails.append(email)
 
-                    # Decision logic: Require at least ONE deliverable email
-                    if verified_emails:
-                        # SUCCESS: We have at least one deliverable email
-                        # Sort emails by quality (best first) for TO/CC ordering
-                        def calculate_quality_score(email_info: Dict[str, Any]) -> int:
-                            """Calculate quality score for email (higher is better)"""
-                            score = 0
-                            if not email_info.get('is_disposable'):
-                                score += 10
-                            if not email_info.get('is_role_address'):
-                                score += 5
-                            if not email_info.get('accepts_all'):
-                                score += 3
-                            return score
-
-                        sorted_emails = sorted(verified_emails, key=calculate_quality_score, reverse=True)
-                        verified_email_addresses = [e['email'] for e in sorted_emails]
-
-                        logger.info(
-                            f"Match creation approved for media {discovery['media_id']} - "
-                            f"using {len(verified_emails)} verified email(s): {verified_email_addresses} "
-                            f"({len(undeliverable_emails)} undeliverable, {len(pending_emails)} pending)"
-                        )
-
-                        # Store ALL verified emails (comma-separated, best first)
-                        verified_emails_string = ', '.join(verified_email_addresses)
-
-                    elif pending_emails:
-                        # RETRY: Some emails still pending verification
-                        logger.info(
-                            f"Match creation skipped - {len(pending_emails)} emails pending verification "
-                            f"for media {discovery['media_id']}"
-                        )
-                        return False  # Will retry on next vetting pipeline run
-                    else:
-                        # BLOCK: All emails are undeliverable
+                    if not verified_emails:
+                        # This shouldn't happen since we verify before vetting
+                        # But handle gracefully just in case
                         logger.warning(
-                            f"Match creation BLOCKED - all {len(undeliverable_emails)} emails undeliverable "
-                            f"for media {discovery['media_id']}"
-                        )
-                        await cmd_queries.update_vetting_results(
-                            discovery["id"],
-                            vetting_results["vetting_score"],
-                            f"All contact emails undeliverable: {', '.join(undeliverable_emails)}",
-                            vetting_results.get("criteria_met", {}),
-                            "blocked_undeliverable_email"
+                            f"Match creation blocked - no verified emails found for media {discovery['media_id']} "
+                            f"(this should not happen - emails should be verified before vetting)"
                         )
                         return False
+
+                    # Sort emails by quality (best first) for TO/CC ordering
+                    def calculate_quality_score(email_info: Dict[str, Any]) -> int:
+                        """Calculate quality score for email (higher is better)"""
+                        score = 0
+                        if not email_info.get('is_disposable'):
+                            score += 10
+                        if not email_info.get('is_role_address'):
+                            score += 5
+                        if not email_info.get('accepts_all'):
+                            score += 3
+                        return score
+
+                    sorted_emails = sorted(verified_emails, key=calculate_quality_score, reverse=True)
+                    verified_email_addresses = [e['email'] for e in sorted_emails]
+
+                    logger.info(
+                        f"Match creation: using {len(verified_emails)} verified email(s) for media {discovery['media_id']}: "
+                        f"{verified_email_addresses}"
+                    )
+
+                    # Store ALL verified emails (comma-separated, best first)
+                    verified_emails_string = ', '.join(verified_email_addresses)
             # ========================================================================
 
             # Find best matching episode
