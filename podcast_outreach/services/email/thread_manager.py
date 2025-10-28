@@ -194,19 +194,48 @@ class EmailThreadManager:
                 existing = await db.fetch_one(check_query, message.get("id"))
                 
                 if not existing:
-                    # Determine direction based on sender
+                    # Determine direction based on grant_id (more reliable than sender email)
                     from_email = (message.get("from") or [{}])[0].get("email", "").lower()
-                    
-                    # Check if sender is our client
-                    client_check = """
-                        SELECT 1 FROM people p
-                        JOIN campaigns c ON p.person_id = c.person_id
-                        JOIN email_threads et ON et.campaign_id = c.campaign_id
-                        WHERE et.thread_id = $1 
-                        AND LOWER(p.email) = $2
-                    """
-                    is_client = await db.fetch_one(client_check, thread_id, from_email)
-                    direction = "outbound" if is_client else "inbound"
+                    direction = "inbound"  # Default to inbound
+
+                    # Use self.grant_id if available for this thread manager instance
+                    message_grant_id = self.grant_id
+
+                    if message_grant_id:
+                        # Check if grant_id belongs to admin sending accounts (admin/staff sent)
+                        admin_check = """
+                            SELECT 1 FROM admin_sending_accounts
+                            WHERE nylas_grant_id = $1 AND is_active = TRUE
+                        """
+                        is_admin_account = await db.fetch_one(admin_check, message_grant_id)
+
+                        if is_admin_account:
+                            direction = "outbound"
+                        else:
+                            # Check if grant_id belongs to client's campaign (client sent)
+                            client_grant_check = """
+                                SELECT 1 FROM campaigns c
+                                JOIN email_threads et ON et.campaign_id = c.campaign_id
+                                WHERE et.thread_id = $1
+                                AND c.nylas_grant_id = $2
+                            """
+                            is_client_account = await db.fetch_one(client_grant_check, thread_id, message_grant_id)
+
+                            if is_client_account:
+                                direction = "outbound"
+
+                    # Fallback: If no grant_id available, check sender email vs client email
+                    if direction == "inbound":
+                        client_check = """
+                            SELECT 1 FROM people p
+                            JOIN campaigns c ON p.person_id = c.person_id
+                            JOIN email_threads et ON et.campaign_id = c.campaign_id
+                            WHERE et.thread_id = $1
+                            AND LOWER(p.email) = $2
+                        """
+                        is_client = await db.fetch_one(client_check, thread_id, from_email)
+                        if is_client:
+                            direction = "outbound"
                     
                     # Extract recipients
                     to_emails = [r.get("email") for r in message.get("to", [])]
@@ -219,11 +248,11 @@ class EmailThreadManager:
                             nylas_message_id, thread_id, sender_email, sender_name,
                             recipient_emails, cc_emails, bcc_emails,
                             subject, body_text, body_html, snippet,
-                            message_date, direction, is_reply, raw_message
+                            message_date, direction, is_reply, grant_id, raw_message
                         )
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
                     """
-                    
+
                     await db.execute(
                         insert_query,
                         message.get("id"),
@@ -240,6 +269,7 @@ class EmailThreadManager:
                         datetime.fromtimestamp(message.get("date", 0), timezone.utc),
                         direction,
                         "Re:" in (message.get("subject") or ""),
+                        message_grant_id,  # Store the grant_id
                         json.dumps(message)
                     )
                     
