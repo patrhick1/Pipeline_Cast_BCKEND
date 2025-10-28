@@ -68,10 +68,13 @@ class HostNameEnricher:
         # Source confidence map (now used as multipliers)
         # Adjusted to be less punitive - if AI is confident, trust it more
         # NOTE: ai_description has been REMOVED as a source due to hallucinations
+        # UPDATED 2025-10-28: Increased multipliers to reduce false negatives
+        # Previous: description=0.85 was blocking 96.7% of legitimate host names
+        # Analysis showed AI confidence 0.78-0.85 × 0.85 = 0.66-0.72 (below 0.8 threshold)
         self.source_confidence_map = {
-            'description': 0.85,      # Most reliable factual source
-            'transcript': 0.95,      # Very reliable - minimal penalty
-            'tavily': 0.7,           # External search - lower confidence
+            'description': 0.95,      # Increased from 0.85 - trust AI extraction more
+            'transcript': 0.98,      # Increased from 0.95 - very reliable source
+            'tavily': 0.75,           # Increased from 0.7 - external search
         }
 
     async def enrich_hosts_for_vetting_queue(self, limit: int = 50) -> Dict[str, int]:
