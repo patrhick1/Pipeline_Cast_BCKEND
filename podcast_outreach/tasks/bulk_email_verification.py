@@ -138,7 +138,7 @@ async def retry_pending_verification_pitches():
                 SELECT p.pitch_id, p.recipient_email
                 FROM pitches p
                 WHERE p.pitch_state = 'pending_verification'
-                  AND p.updated_at < NOW() - INTERVAL '1 hour'
+                  AND p.created_at < NOW() - INTERVAL '1 hour'
                 LIMIT 100
             """)
 
@@ -173,8 +173,7 @@ async def retry_pending_verification_pitches():
                     await conn.execute("""
                         UPDATE pitches
                         SET pitch_state = 'ready_to_send',
-                            send_status = 'queued',
-                            updated_at = NOW()
+                            send_status = 'queued'
                         WHERE pitch_id = $1
                     """, pitch['pitch_id'])
                     updated_count += 1
