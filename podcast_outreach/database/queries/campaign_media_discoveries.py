@@ -157,6 +157,12 @@ async def acquire_vetting_work_batch(limit: int = 10) -> List[Dict[str, Any]]:
         AND m.host_names_confidence >= 0.8
         -- Check if not already being processed (using vetting_error field temporarily for lock)
         AND (cmd.vetting_error IS NULL OR cmd.vetting_error NOT LIKE 'PROCESSING:%')
+        -- Skip discoveries with recent undeliverable email errors (retry after 24 hours)
+        AND (
+            cmd.vetting_error IS NULL
+            OR cmd.vetting_error NOT LIKE 'All contact emails undeliverable:%'
+            OR cmd.updated_at < NOW() - INTERVAL '24 hours'
+        )
         -- Only vet podcasts that have at least one episode
         AND EXISTS (
             SELECT 1 FROM episodes e 

@@ -373,17 +373,17 @@ class EnhancedVettingOrchestrator:
                 return False
 
             else:
-                # BLOCK: All emails undeliverable
+                # SKIP: All emails undeliverable (keep as pending for potential retry)
                 logger.warning(
                     f"Pre-vetting email check BLOCKED for media {discovery['media_id']} - "
-                    f"all {len(undeliverable_emails)} emails undeliverable"
+                    f"all {len(undeliverable_emails)} emails undeliverable (will retry later)"
                 )
-                await cmd_queries.update_vetting_results(
+                # Keep as 'pending' to allow retry if emails become deliverable or new ones are added
+                # Store error for visibility without permanently blocking the discovery
+                await cmd_queries.update_vetting_status(
                     discovery["id"],
-                    0.0,
-                    f"All contact emails undeliverable: {', '.join(undeliverable_emails)}",
-                    {},
-                    "blocked_undeliverable_email"
+                    "pending",
+                    f"All contact emails undeliverable: {', '.join(undeliverable_emails)}"
                 )
                 return False
 

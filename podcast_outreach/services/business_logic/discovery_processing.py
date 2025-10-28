@@ -397,17 +397,17 @@ async def _create_match_and_review_task(discovery: Dict[str, Any]) -> Dict[str, 
                     "pending_emails": pending_emails
                 }
             else:
-                # BLOCK: All emails are undeliverable
+                # SKIP: All emails are undeliverable (keep as pending for potential retry)
                 logger.warning(
                     f"Match creation BLOCKED - all {len(undeliverable_emails)} emails undeliverable "
-                    f"for media {discovery['media_id']}"
+                    f"for media {discovery['media_id']} (will retry later)"
                 )
-                await cmd_queries.update_vetting_results(
+                # Keep as 'pending' to allow retry if emails become deliverable or new ones are added
+                # Store error for visibility without permanently blocking the discovery
+                await cmd_queries.update_vetting_status(
                     discovery["id"],
-                    discovery["vetting_score"],
-                    f"All contact emails undeliverable: {', '.join(undeliverable_emails)}",
-                    discovery.get("vetting_criteria_met", {}),
-                    "blocked_undeliverable_email"
+                    "pending",
+                    f"All contact emails undeliverable: {', '.join(undeliverable_emails)}"
                 )
                 return {
                     "success": False,
