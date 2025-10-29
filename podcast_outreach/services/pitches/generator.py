@@ -55,7 +55,7 @@ class PitchGeneratorService:
  
         # Using Claude 3.5 Sonnet for high-quality pitch generation
         # Claude 3.5 Sonnet provides superior writing quality and context understanding
-        self.model_name = "claude-3-5-sonnet-20241022"  # Latest Claude 3.5 Sonnet model
+        self.model_name = "claude-3-5-sonnet"  # Always uses latest stable version
         self.llm = self._get_llm_client(self.model_name)
  
         self.anthropic_client = None

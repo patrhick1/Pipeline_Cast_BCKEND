@@ -58,7 +58,7 @@ COST_RATES = {
         'input': 0.00025,  # Per 1K input tokens
         'output': 0.00125  # Per 1K output tokens
     },
-    'claude-3-5-sonnet-20241022': {
+    'claude-3-5-sonnet': {
         'input': 0.003,  # Per 1K input tokens
         'output': 0.015  # Per 1K output tokens
     },

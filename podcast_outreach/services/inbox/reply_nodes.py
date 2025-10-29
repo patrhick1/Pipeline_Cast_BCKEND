@@ -66,7 +66,7 @@ async def should_continue_processing(state: AgentState) -> str:
     """
     try:
         response = anthropic_client.messages.create(
-            model="claude-3-5-sonnet-20241022",
+            model="claude-3-5-sonnet",
             max_tokens=10,
             messages=[{
                 "role": "user",
@@ -91,7 +91,7 @@ async def classify_node(state: AgentState) -> dict:
     """
     try:
         response = anthropic_client.messages.create(
-            model="claude-3-5-sonnet-20241022",
+            model="claude-3-5-sonnet",
             max_tokens=50,
             messages=[{
                 "role": "user",
@@ -409,7 +409,7 @@ async def rejection_strategy_node(state: AgentState) -> dict:
         prompt = prompt.replace("{{host_info}}", state.get("sender_name", "Host information not available"))
 
         response = anthropic_client.messages.create(
-            model="claude-3-5-sonnet-20241022",
+            model="claude-3-5-sonnet",
             max_tokens=2000,
             messages=[{
                 "role": "user",
@@ -465,7 +465,7 @@ async def soft_rejection_drafting_node(state: AgentState) -> dict:
             prompt += f"\n\nAdditional Client Context from Database:\n{context_snippet}"
 
         response = anthropic_client.messages.create(
-            model="claude-3-5-sonnet-20241022",
+            model="claude-3-5-sonnet",
             max_tokens=1500,
             messages=[{
                 "role": "user",
@@ -512,7 +512,7 @@ async def draft_node(state: AgentState) -> dict:
             prompt += additional_context
 
         response = anthropic_client.messages.create(
-            model="claude-3-5-sonnet-20241022",
+            model="claude-3-5-sonnet",
             max_tokens=1500,
             messages=[
                 {
@@ -546,7 +546,7 @@ async def edit_draft_node(state: AgentState) -> dict:
         human_message_content = f"""Original Email:\n{state['email_text']}\n\nDraft Response:\n{state['draft']}"""
 
         response = anthropic_client.messages.create(
-            model="claude-3-5-sonnet-20241022",
+            model="claude-3-5-sonnet",
             max_tokens=1500,
             messages=[
                 {
