@@ -7,8 +7,9 @@ import os
 import json
 import re
 import logging
+import asyncio
 from typing import TypedDict, List, Optional, Dict, Any
-from anthropic import Anthropic
+from anthropic import Anthropic, RateLimitError, APITimeoutError, APIConnectionError
 from podcast_outreach.database.connection import get_db_async
 from podcast_outreach.services.email.draft_manager import DraftManager
 from podcast_outreach.services.inbox.reply_prompts import (
@@ -25,6 +26,58 @@ logger = logging.getLogger(__name__)
 
 # Initialize Anthropic client
 anthropic_client = Anthropic(api_key=os.getenv("ANTHROPIC_API"))
+
+
+# --- Retry Logic for AI API Calls ---
+async def retry_with_exponential_backoff(
+    func,
+    max_retries=3,
+    initial_delay=1.0,
+    max_delay=60.0,
+    exponential_base=2.0
+):
+    """
+    Retry a function with exponential backoff for rate limit and timeout errors.
+
+    Args:
+        func: Function to retry (should be a callable)
+        max_retries: Maximum number of retry attempts
+        initial_delay: Initial delay in seconds
+        max_delay: Maximum delay in seconds
+        exponential_base: Base for exponential backoff
+
+    Returns:
+        Result of the function call
+
+    Raises:
+        Exception: If all retries are exhausted
+    """
+    delay = initial_delay
+
+    for attempt in range(max_retries + 1):
+        try:
+            return func()
+        except (RateLimitError, APITimeoutError, APIConnectionError) as e:
+            if attempt == max_retries:
+                logger.error(f"Max retries ({max_retries}) exhausted for AI API call: {e}", exc_info=True)
+                raise
+
+            # Calculate delay with jitter
+            import random
+            jitter = random.uniform(0, 0.1 * delay)
+            wait_time = min(delay + jitter, max_delay)
+
+            logger.warning(
+                f"AI API error (attempt {attempt + 1}/{max_retries + 1}): {type(e).__name__}. "
+                f"Retrying in {wait_time:.2f}s..."
+            )
+
+            await asyncio.sleep(wait_time)
+            delay = min(delay * exponential_base, max_delay)
+        except Exception as e:
+            # Don't retry for other errors
+            logger.error(f"Non-retryable error in AI API call: {e}", exc_info=True)
+            raise
 
 
 # --- State Definition ---
@@ -65,13 +118,15 @@ async def should_continue_processing(state: AgentState) -> str:
     Returns 'end' for spam/irrelevant, 'continue' for valid emails.
     """
     try:
-        response = anthropic_client.messages.create(
-            model="claude-3-5-sonnet",
-            max_tokens=10,
-            messages=[{
-                "role": "user",
-                "content": f"{continuation_decision_prompt}\n\n{state['email_text']}"
-            }]
+        response = await retry_with_exponential_backoff(
+            lambda: anthropic_client.messages.create(
+                model="claude-sonnet-4-5",
+                max_tokens=10,
+                messages=[{
+                    "role": "user",
+                    "content": f"{continuation_decision_prompt}\n\n{state['email_text']}"
+                }]
+            )
         )
 
         decision = response.content[0].text.strip().lower()
@@ -90,13 +145,15 @@ async def classify_node(state: AgentState) -> dict:
     - Accepted, Conditional, Rejection types, Pay-to-Play, No Guests, Others
     """
     try:
-        response = anthropic_client.messages.create(
-            model="claude-3-5-sonnet",
-            max_tokens=50,
-            messages=[{
-                "role": "user",
-                "content": f"{classification_fewshot}\n\nEmail to classify:\n{state['email_text']}"
-            }]
+        response = await retry_with_exponential_backoff(
+            lambda: anthropic_client.messages.create(
+                model="claude-sonnet-4-5",
+                max_tokens=50,
+                messages=[{
+                    "role": "user",
+                    "content": f"{classification_fewshot}\n\nEmail to classify:\n{state['email_text']}"
+                }]
+            )
         )
 
         label = response.content[0].text.strip()
@@ -408,13 +465,15 @@ async def rejection_strategy_node(state: AgentState) -> dict:
         prompt = prompt.replace("{{podcast}}", state.get("podcast_info", {}).get("name", "Podcast information not available"))
         prompt = prompt.replace("{{host_info}}", state.get("sender_name", "Host information not available"))
 
-        response = anthropic_client.messages.create(
-            model="claude-3-5-sonnet",
-            max_tokens=2000,
-            messages=[{
-                "role": "user",
-                "content": prompt
-            }]
+        response = await retry_with_exponential_backoff(
+            lambda: anthropic_client.messages.create(
+                model="claude-sonnet-4-5",
+                max_tokens=2000,
+                messages=[{
+                    "role": "user",
+                    "content": prompt
+                }]
+            )
         )
 
         response_content = response.content[0].text
@@ -464,13 +523,15 @@ async def soft_rejection_drafting_node(state: AgentState) -> dict:
             context_snippet = state["relevant_document_content"][:2000] + "..." if len(state["relevant_document_content"]) > 2000 else state["relevant_document_content"]
             prompt += f"\n\nAdditional Client Context from Database:\n{context_snippet}"
 
-        response = anthropic_client.messages.create(
-            model="claude-3-5-sonnet",
-            max_tokens=1500,
-            messages=[{
-                "role": "user",
-                "content": prompt
-            }]
+        response = await retry_with_exponential_backoff(
+            lambda: anthropic_client.messages.create(
+                model="claude-sonnet-4-5",
+                max_tokens=1500,
+                messages=[{
+                    "role": "user",
+                    "content": prompt
+                }]
+            )
         )
 
         draft = response.content[0].text
@@ -489,7 +550,7 @@ async def soft_rejection_drafting_node(state: AgentState) -> dict:
         return {"draft": draft}
 
     except Exception as e:
-        logger.error(f"Error in soft_rejection_drafting_node: {e}")
+        logger.error(f"Error in soft_rejection_drafting_node: {e}", exc_info=True)
         return {"draft": "Error generating rejection response draft."}
 
 
@@ -511,15 +572,17 @@ async def draft_node(state: AgentState) -> dict:
             additional_context = f"\n\nAdditional Client Context from Database:\n{state['relevant_document_content']}"
             prompt += additional_context
 
-        response = anthropic_client.messages.create(
-            model="claude-3-5-sonnet",
-            max_tokens=1500,
-            messages=[
-                {
-                    "role": "user",
-                    "content": f"{prompt}\n\nEmail to respond to:\n{state['email_text']}"
-                }
-            ]
+        response = await retry_with_exponential_backoff(
+            lambda: anthropic_client.messages.create(
+                model="claude-sonnet-4-5",
+                max_tokens=1500,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": f"{prompt}\n\nEmail to respond to:\n{state['email_text']}"
+                    }
+                ]
+            )
         )
 
         draft = response.content[0].text
@@ -534,7 +597,7 @@ async def draft_node(state: AgentState) -> dict:
         return {"draft": draft}
 
     except Exception as e:
-        logger.error(f"Error in draft_node: {e}")
+        logger.error(f"Error in draft_node: {e}", exc_info=True)
         return {"draft": "Error generating draft response."}
 
 
@@ -545,15 +608,17 @@ async def edit_draft_node(state: AgentState) -> dict:
     try:
         human_message_content = f"""Original Email:\n{state['email_text']}\n\nDraft Response:\n{state['draft']}"""
 
-        response = anthropic_client.messages.create(
-            model="claude-3-5-sonnet",
-            max_tokens=1500,
-            messages=[
-                {
-                    "role": "user",
-                    "content": f"{draft_editing_prompt}\n\n{human_message_content}"
-                }
-            ]
+        response = await retry_with_exponential_backoff(
+            lambda: anthropic_client.messages.create(
+                model="claude-sonnet-4-5",
+                max_tokens=1500,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": f"{draft_editing_prompt}\n\n{human_message_content}"
+                    }
+                ]
+            )
         )
 
         final_draft = response.content[0].text.strip()
@@ -563,7 +628,7 @@ async def edit_draft_node(state: AgentState) -> dict:
         return {"final_draft": final_draft}
 
     except Exception as e:
-        logger.error(f"Error in edit_draft_node: {e}")
+        logger.error(f"Error in edit_draft_node: {e}", exc_info=True)
         # Fallback to unedited draft
         return {"final_draft": state.get("draft", "")}
 

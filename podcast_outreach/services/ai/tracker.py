@@ -58,9 +58,17 @@ COST_RATES = {
         'input': 0.00025,  # Per 1K input tokens
         'output': 0.00125  # Per 1K output tokens
     },
-    'claude-3-5-sonnet': {
+    'claude-sonnet-4-5': {
         'input': 0.003,  # Per 1K input tokens
         'output': 0.015  # Per 1K output tokens
+    },
+    'claude-3-5-sonnet-20241022': {  # Legacy fallback for old logs
+        'input': 0.003,
+        'output': 0.015
+    },
+    'claude-3-5-sonnet': {  # Legacy fallback for old logs
+        'input': 0.003,
+        'output': 0.015
     },
     # Google models
     'gemini-2.5-flash': {
