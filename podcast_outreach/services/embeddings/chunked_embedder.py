@@ -199,8 +199,21 @@ class ChunkedEmbeddingService:
                     """, episode_id)
 
                     if existing > 0:
+                        # Sync the has_chunked_embeddings flag to prevent re-selection
+                        await conn.execute("""
+                            UPDATE episodes
+                            SET
+                                has_chunked_embeddings = TRUE,
+                                embedding_chunks_count = $2,
+                                embedding_last_updated = CURRENT_TIMESTAMP
+                            WHERE episode_id = $1
+                                AND has_chunked_embeddings = FALSE
+                        """, episode_id, existing)
+
+                        logger.info(f"Episode {episode_id} already has {existing} embedding chunks (flag synced)")
                         result['error'] = f"Episode {episode_id} already has {existing} embedding chunks"
                         result['chunks_created'] = existing
+                        result['success'] = True  # Mark as success since embeddings exist
                         return result
 
                 # Prepare content for embedding - USE ONLY AI SUMMARY

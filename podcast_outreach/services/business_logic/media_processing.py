@@ -105,6 +105,11 @@ async def generate_episode_embeddings(db_service: DatabaseService, batch_size: i
                 FROM episodes e
                 INNER JOIN media m ON e.media_id = m.media_id
                 WHERE e.has_chunked_embeddings = FALSE
+                    -- Defensive check: ensure no embeddings actually exist (in case flag is out of sync)
+                    AND NOT EXISTS (
+                        SELECT 1 FROM episode_embeddings ee
+                        WHERE ee.episode_id = e.episode_id
+                    )
                     -- At least one content source must exist
                     AND (
                         e.ai_episode_summary IS NOT NULL
