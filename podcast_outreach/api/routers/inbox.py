@@ -1812,11 +1812,11 @@ async def reply_to_thread(
                     INSERT INTO email_messages (
                         nylas_message_id, thread_id, sender_email, sender_name,
                         recipient_emails, cc_emails, subject, body_html, body_text,
-                        message_date, direction, is_reply, grant_id
+                        message_date, direction, is_reply, grant_id, folder
                     )
                     SELECT
                         $1, et.thread_id, $2, $3, $4, $5, $6, $7, $8,
-                        NOW(), 'outbound', true, $9
+                        NOW(), 'outbound', true, $9, 'sent'
                     FROM email_threads et
                     WHERE et.nylas_thread_id = $10
                     ON CONFLICT (nylas_message_id) DO NOTHING

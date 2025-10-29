@@ -248,9 +248,9 @@ class EmailThreadManager:
                             nylas_message_id, thread_id, sender_email, sender_name,
                             recipient_emails, cc_emails, bcc_emails,
                             subject, body_text, body_html, snippet,
-                            message_date, direction, is_reply, grant_id, raw_message
+                            message_date, direction, is_reply, grant_id, raw_message, folder
                         )
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
                     """
 
                     await db.execute(
@@ -270,7 +270,8 @@ class EmailThreadManager:
                         direction,
                         "Re:" in (message.get("subject") or ""),
                         message_grant_id,  # Store the grant_id
-                        json.dumps(message)
+                        json.dumps(message),
+                        'inbox'  # Set folder to inbox
                     )
                     
                     # Update participants

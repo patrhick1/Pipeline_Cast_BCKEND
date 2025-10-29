@@ -327,14 +327,25 @@ async def _process_nylas_webhook_async(data: dict):
                             # Query admin_sending_accounts table to get list of system email addresses
                             from podcast_outreach.database.queries import admin_sending_accounts as admin_account_queries
 
-                            admin_accounts = await admin_account_queries.get_active_admin_accounts()
+                            # IMPORTANT: Check ALL admin accounts (both active and inactive)
+                            # Inactive accounts can still send messages and should not be treated as host replies
+                            admin_accounts = await admin_account_queries.get_all_admin_accounts()
                             admin_emails = {account['email_address'].lower() for account in admin_accounts}
 
-                            # Also check for noreply@ addresses (fallback sender)
+                            # Also check for noreply@ addresses and known admin domains
+                            admin_domains = [
+                                '@podcastguestlaunch.com',
+                                '@podcastguestonline.com',
+                                '@podcastguestoutreach.com',
+                                '@podcastguestmedia.com',
+                                '@trypodcastguestlaunch.com',
+                                '@mypodcastguestlaunch.com'
+                            ]
+
                             is_admin_message = (
                                 from_email.lower() in admin_emails or
                                 from_email.lower().startswith('noreply@') or
-                                '@podcastguestlaunch.com' in from_email.lower()  # Fallback domain
+                                any(domain in from_email.lower() for domain in admin_domains)
                             )
 
                             if is_admin_message:
@@ -844,9 +855,9 @@ async def store_email_message(
                     INSERT INTO email_messages (
                         nylas_message_id, thread_id, sender_email, sender_name,
                         subject, body_text, snippet, message_date,
-                        direction, is_reply, raw_message, grant_id
+                        direction, is_reply, raw_message, grant_id, folder
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
                     RETURNING message_id
                 """
 
@@ -858,7 +869,7 @@ async def store_email_message(
                     insert_msg,
                     nylas_message_id, thread_id, sender_email, sender_name,
                     subject, body or snippet, snippet, msg_timestamp,
-                    direction, "Re:" in (subject or ""), json.dumps(raw_message), grant_id
+                    direction, "Re:" in (subject or ""), json.dumps(raw_message), grant_id, 'inbox'
                 )
 
                 result['is_new'] = True

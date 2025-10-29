@@ -748,7 +748,7 @@ class PitchSenderServiceV2:
                                     body,  # body_html
                                     body,  # body_text
                                     body[:200] if body else '',  # snippet
-                                    pitch_gen.get('pitch_type') != 'initial',  # is_reply
+                                    pitch_gen.get('pitch_type') != 'initial',  # is_reply - true for follow-ups
                                     grant_id  # The Nylas grant_id used
                                 )
                                 logger.info(f"Saved message {send_message_id} to email_messages for {send_email}")
