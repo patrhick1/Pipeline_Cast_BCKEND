@@ -603,7 +603,7 @@ class EmailVerificationService:
         # Note: Kickbox batch API (/verify-batch) returns 404 on some plans
         # This parallel approach works reliably across all plan types
         results = []
-        batch_size = min(BULK_BATCH_SIZE, 50)  # Max 50 concurrent to avoid rate limits
+        batch_size = min(BULK_BATCH_SIZE, 20)  # Max 20 concurrent to respect rate limits
 
         for i in range(0, len(emails_to_verify), batch_size):
             batch = emails_to_verify[i:i + batch_size]
@@ -627,9 +627,9 @@ class EmailVerificationService:
 
                 logger.info(f"Processed batch {i//batch_size + 1}: {len(batch)} emails")
 
-                # Small delay between batches to respect rate limits
+                # Delay between batches to respect rate limits (2 seconds)
                 if i + batch_size < len(emails_to_verify):
-                    await asyncio.sleep(0.5)
+                    await asyncio.sleep(2.0)
 
             except Exception as e:
                 logger.error(f"Batch verification error: {e}")
@@ -665,6 +665,8 @@ class EmailVerificationService:
             Tuple of (is_valid, verification_data)
         """
         try:
+            # Apply rate limiting to avoid 429 errors
+            await self.rate_limiter.acquire()
             kickbox_result = await self.kickbox.verify_single(email)
             is_valid, verification_data = self._map_kickbox_result(kickbox_result)
             return (is_valid, verification_data)

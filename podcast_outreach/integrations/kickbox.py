@@ -61,13 +61,14 @@ class KickboxClient:
         self.timeout = aiohttp.ClientTimeout(total=30)
         logger.info("KickboxClient initialized successfully")
 
-    async def verify_single(self, email: str, timeout: Optional[int] = None) -> Dict:
+    async def verify_single(self, email: str, timeout: Optional[int] = None, max_retries: int = 3) -> Dict:
         """
-        Verify a single email address in real-time.
+        Verify a single email address in real-time with retry logic for rate limiting.
 
         Args:
             email: Email address to verify
             timeout: Optional timeout in milliseconds (default: 6000ms = 6 seconds)
+            max_retries: Maximum number of retry attempts for 429 errors (default: 3)
 
         Returns:
             Dict with Kickbox verification result
@@ -92,6 +93,7 @@ class KickboxClient:
         Raises:
             aiohttp.ClientError: If request fails
             asyncio.TimeoutError: If request times out
+            Exception: If rate limit exceeded after retries
         """
         url = f"{self.base_url}/verify"
         params = {
@@ -100,30 +102,55 @@ class KickboxClient:
             "timeout": timeout or 6000  # 6 seconds default
         }
 
-        try:
-            async with aiohttp.ClientSession(timeout=self.timeout) as session:
-                async with session.get(url, params=params) as response:
-                    if response.status == 200:
-                        result = await response.json()
-                        logger.debug(f"Kickbox verify_single for {email}: {result.get('result')}")
-                        return result
-                    else:
-                        error_text = await response.text()
-                        logger.error(f"Kickbox API error {response.status}: {error_text}")
-                        raise Exception(f"Kickbox API returned {response.status}: {error_text}")
+        for attempt in range(max_retries + 1):
+            try:
+                async with aiohttp.ClientSession(timeout=self.timeout) as session:
+                    async with session.get(url, params=params) as response:
+                        if response.status == 200:
+                            result = await response.json()
+                            logger.debug(f"Kickbox verify_single for {email}: {result.get('result')}")
+                            return result
+                        elif response.status == 429:
+                            # Rate limit exceeded
+                            if attempt < max_retries:
+                                # Exponential backoff: 2s, 4s, 8s
+                                backoff_delay = 2 ** (attempt + 1)
+                                logger.warning(
+                                    f"Kickbox rate limit (429) for {email}. "
+                                    f"Retry {attempt + 1}/{max_retries} after {backoff_delay}s"
+                                )
+                                await asyncio.sleep(backoff_delay)
+                                continue
+                            else:
+                                error_text = await response.text()
+                                logger.error(
+                                    f"Kickbox rate limit (429) exceeded for {email} "
+                                    f"after {max_retries} retries"
+                                )
+                                raise Exception(
+                                    f"Kickbox API rate limit exceeded after {max_retries} retries: {error_text}"
+                                )
+                        else:
+                            error_text = await response.text()
+                            logger.error(f"Kickbox API error {response.status}: {error_text}")
+                            raise Exception(f"Kickbox API returned {response.status}: {error_text}")
 
-        except asyncio.TimeoutError:
-            logger.error(f"Kickbox API timeout for {email}")
-            return {
-                "result": "unknown",
-                "reason": "timeout",
-                "success": False,
-                "message": "API request timeout",
-                "email": email
-            }
-        except Exception as e:
-            logger.error(f"Kickbox API exception for {email}: {e}")
-            raise
+            except asyncio.TimeoutError:
+                logger.error(f"Kickbox API timeout for {email}")
+                return {
+                    "result": "unknown",
+                    "reason": "timeout",
+                    "success": False,
+                    "message": "API request timeout",
+                    "email": email
+                }
+            except Exception as e:
+                # Re-raise if not a retry-able error
+                if "rate limit" not in str(e).lower():
+                    logger.error(f"Kickbox API exception for {email}: {e}")
+                    raise
+                # If it's a rate limit error and we're out of retries, raise
+                raise
 
     async def verify_bulk(self, emails: List[str], callback_url: Optional[str] = None) -> Dict:
         """
