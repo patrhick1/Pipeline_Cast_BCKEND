@@ -215,11 +215,18 @@ async def get_admin_account_by_grant_id(grant_id: str) -> Optional[Dict[str, Any
     """
     Get admin sending account by its Nylas grant ID.
 
+    NOTE: This function does NOT filter by is_active status because it's used
+    for follow-up pitches that need to maintain thread consistency by using
+    the same sender email as the parent pitch, even if that account is now inactive.
+
+    Only get_available_admin_sending_account() should filter by is_active for
+    selecting accounts for NEW initial pitches.
+
     Args:
         grant_id: The Nylas grant ID to look up
 
     Returns:
-        Admin account record or None if not found
+        Admin account record or None if not found (regardless of is_active status)
     """
     try:
         conn = await asyncio.to_thread(get_db_connection)
@@ -227,7 +234,7 @@ async def get_admin_account_by_grant_id(grant_id: str) -> Optional[Dict[str, Any
 
         query = """
             SELECT * FROM admin_sending_accounts
-            WHERE nylas_grant_id = %s AND is_active = TRUE
+            WHERE nylas_grant_id = %s
             LIMIT 1
         """
         cursor.execute(query, (grant_id,))
