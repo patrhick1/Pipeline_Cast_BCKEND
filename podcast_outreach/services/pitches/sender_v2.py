@@ -353,7 +353,22 @@ class PitchSenderServiceV2:
                                             verification_mode='inline'  # Real-time verification
                                         )
 
-                                        if is_valid:
+                                        # CRITICAL: Verify that contact_status record was actually created
+                                        # This prevents the bug where API error returns True but doesn't store data
+                                        verification_check = await conn.fetchrow("""
+                                            SELECT verification_status, is_deliverable
+                                            FROM contact_status
+                                            WHERE email = $1
+                                        """, email_lower)
+
+                                        if not verification_check:
+                                            # BUG: Verification claimed success but no record was created
+                                            logger.error(
+                                                f"Pre-send: CRITICAL BUG - Inline verification for {email_lower} "
+                                                f"returned but NO contact_status record exists. Marking as pending for retry."
+                                            )
+                                            pending_verification_emails.append(email_lower)
+                                        elif is_valid:
                                             verified_to_send.append(email_lower)
                                             logger.info(
                                                 f"Pre-send: Legacy email {email_lower} verified inline ✓ "
@@ -395,7 +410,22 @@ class PitchSenderServiceV2:
                                         verification_mode='inline'  # Real-time verification
                                     )
 
-                                    if is_valid:
+                                    # CRITICAL: Verify that contact_status record was actually created
+                                    # This prevents the bug where API error returns True but doesn't store data
+                                    verification_check = await conn.fetchrow("""
+                                        SELECT verification_status, is_deliverable
+                                        FROM contact_status
+                                        WHERE email = $1
+                                    """, email_lower)
+
+                                    if not verification_check:
+                                        # BUG: Verification claimed success but no record was created
+                                        logger.error(
+                                            f"Pre-send: CRITICAL BUG - Inline verification for {email_lower} "
+                                            f"returned but NO contact_status record exists. Marking as pending for retry."
+                                        )
+                                        pending_verification_emails.append(email_lower)
+                                    elif is_valid:
                                         verified_to_send.append(email_lower)
                                         logger.info(
                                             f"Pre-send: NEW pitch email {email_lower} verified inline ✓ "
@@ -416,18 +446,85 @@ class PitchSenderServiceV2:
                                     pending_verification_emails.append(email_lower)
                             continue
 
-                        # Check if email is still deliverable
-                        if (email_check['is_deliverable'] and
+                        # ============================================================================
+                        # SAFETY-CRITICAL: Email Deliverability Check (HARDCODED - DO NOT MODIFY)
+                        # ============================================================================
+                        # This check ensures ONLY verified-deliverable emails are sent.
+                        #
+                        # WHY THIS IS HARDCODED:
+                        # - Sending to uncertain emails causes bounces (e.g., pitch 985 bounced)
+                        # - Bounces damage sender reputation and deliverability
+                        # - This cannot be a configuration option - the risk is too high
+                        # - Prevents accidental bypass through misconfiguration
+                        #
+                        # BEHAVIOR:
+                        # - ALLOW: verification_status='deliverable' only
+                        # - RETRY: verification_status in ('error', 'unknown', 'risky')
+                        # - BLOCK: All other statuses
+                        # ============================================================================
+                        verification_status = email_check.get('verification_status')
+
+                        # STRICT MODE (ALWAYS ENFORCED): Only allow confirmed deliverable status
+                        if (verification_status == 'deliverable' and
+                            email_check['is_deliverable'] and
                             not email_check['do_not_contact'] and
                             email_check['status'] not in ('bounced', 'cleaned')):
-                            # Email is still deliverable
+                            # Email is confirmed deliverable
                             verified_to_send.append(email_lower)
+
+                        elif verification_status in ('error', 'unknown', 'risky'):
+                            # Uncertain status - retry verification before giving up
+                            logger.info(
+                                f"Pre-send: {email_lower} has uncertain status '{verification_status}', "
+                                f"retrying verification (safety-critical check)"
+                            )
+
+                            try:
+                                verifier = EmailVerificationService()
+                                is_valid, verification_info = await verifier.verify_email(
+                                    email_lower,
+                                    verification_mode='inline',  # Real-time retry
+                                    force_refresh=True  # Force fresh verification, skip cache
+                                )
+
+                                new_status = verification_info.get('status')
+                                logger.info(
+                                    f"Pre-send: Retry verification for {email_lower} completed - "
+                                    f"new status: {new_status} (was: {verification_status})"
+                                )
+
+                                if new_status == 'deliverable' and is_valid:
+                                    # Retry succeeded - email is now deliverable
+                                    verified_to_send.append(email_lower)
+                                    logger.info(f"Pre-send: {email_lower} verified on retry ✓")
+                                elif new_status in ('error', 'unknown', 'risky'):
+                                    # Still uncertain - mark as pending for future retry
+                                    pending_verification_emails.append(email_lower)
+                                    logger.warning(
+                                        f"Pre-send: {email_lower} still uncertain after retry "
+                                        f"(status: {new_status}), will retry later"
+                                    )
+                                else:
+                                    # Confirmed undeliverable
+                                    undeliverable_emails.append(email_lower)
+                                    logger.warning(
+                                        f"Pre-send: {email_lower} confirmed undeliverable on retry "
+                                        f"(status: {new_status})"
+                                    )
+                            except Exception as retry_error:
+                                # Retry failed - mark as pending for future retry
+                                logger.error(
+                                    f"Pre-send: Retry verification failed for {email_lower}: {retry_error}. "
+                                    f"Marking as pending for future retry"
+                                )
+                                pending_verification_emails.append(email_lower)
+
                         else:
-                            # Email became undeliverable since match creation
+                            # Undeliverable or other status
                             undeliverable_emails.append(email_lower)
                             logger.warning(
-                                f"Pre-send: {email_lower} is now undeliverable "
-                                f"(status: {email_check['verification_status']}), excluding from send"
+                                f"Pre-send: {email_lower} is undeliverable "
+                                f"(status: {verification_status}), excluding from send"
                             )
 
                 # Decision: Send if we have AT LEAST ONE verified email

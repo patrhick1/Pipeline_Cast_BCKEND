@@ -318,6 +318,10 @@ async def _create_match_and_review_task(discovery: Dict[str, Any]) -> Dict[str, 
             pending_emails = []
             undeliverable_emails = []
 
+            # Import EmailVerificationService for queueing/retry
+            from podcast_outreach.services.verification.email_verifier import EmailVerificationService
+            verifier = EmailVerificationService()
+
             for email in contact_email_list:
                 email_status = await conn.fetchrow("""
                     SELECT
@@ -329,21 +333,85 @@ async def _create_match_and_review_task(discovery: Dict[str, Any]) -> Dict[str, 
                         verification_checked_at,
                         is_disposable,
                         is_role_address,
-                        accepts_all
+                        accepts_all,
+                        updated_at
                     FROM contact_status
                     WHERE email = $1
                 """, email)
 
                 if not email_status:
-                    # Email not in contact_status table at all - needs to be queued
-                    pending_emails.append(email)
+                    # Email not in contact_status table at all - queue for bulk verification
+                    logger.info(f"Queueing {email} for bulk verification (not in contact_status)")
+
+                    try:
+                        # Queue for bulk verification (cheaper: $0.006/email)
+                        await verifier.verify_email(email, verification_mode='bulk')
+
+                        # SAFEGUARD 1: Verify database state - did queue actually work?
+                        queue_check = await conn.fetchrow("""
+                            SELECT email, verification_status FROM contact_status WHERE email = $1
+                        """, email)
+
+                        if not queue_check:
+                            # BUG: Queue failed silently
+                            logger.error(
+                                f"CRITICAL: Email {email} failed to queue for verification. "
+                                f"Bulk verification may have encountered API error."
+                            )
+                            # Mark as pending for retry
+                            pending_emails.append(email)
+                        else:
+                            logger.info(f"Successfully queued {email} (status: {queue_check['verification_status']})")
+                            pending_emails.append(email)
+
+                    except Exception as queue_error:
+                        logger.error(f"Error queueing {email} for bulk verification: {queue_error}")
+                        pending_emails.append(email)
+
+                elif email_status['verification_status'] == 'error':
+                    # SAFEGUARD 2: Previous bulk verification failed with API error - retry queueing
+                    logger.warning(
+                        f"Email {email} has error status (previous bulk verification failed), "
+                        f"re-queueing for bulk verification"
+                    )
+
+                    try:
+                        # Force re-queue
+                        await verifier.verify_email(email, verification_mode='bulk', force_refresh=True)
+                        pending_emails.append(email)
+                    except Exception as retry_error:
+                        logger.error(f"Error re-queueing {email}: {retry_error}")
+                        pending_emails.append(email)
+
                 elif email_status['verification_status'] in ('queued', 'pending', 'processing'):
-                    # Email is queued/pending verification - wait for bulk verification
+                    # SAFEGUARD 3: Check if email has been stuck in queued status for >48 hours
+                    queued_at = email_status.get('updated_at')
+
+                    if queued_at:
+                        hours_queued = (datetime.now(timezone.utc) - queued_at).total_seconds() / 3600
+
+                        if hours_queued > 48:
+                            # Stuck for >48 hours - bulk verification may have failed/skipped
+                            logger.warning(
+                                f"Email {email} stuck in '{email_status['verification_status']}' status "
+                                f"for {hours_queued:.1f} hours (>48h threshold), re-queueing"
+                            )
+
+                            try:
+                                # Force re-queue
+                                await verifier.verify_email(email, verification_mode='bulk', force_refresh=True)
+                            except Exception as retry_error:
+                                logger.error(f"Error re-queueing stuck email {email}: {retry_error}")
+
+                    # Still pending verification
                     pending_emails.append(email)
-                elif (email_status['is_deliverable'] and
-                      not email_status['do_not_contact'] and
-                      email_status['status'] not in ('bounced', 'cleaned')):
-                    # Email is deliverable - add to verified list with quality metrics
+
+                elif email_status['verification_status'] == 'deliverable' and \
+                     email_status['is_deliverable'] and \
+                     not email_status['do_not_contact'] and \
+                     email_status['status'] not in ('bounced', 'cleaned'):
+                    # SAFEGUARD 4: STRICT MODE - Only use 'deliverable' status (hardcoded safety)
+                    # This prevents using emails with uncertain status ('unknown', 'risky')
                     verified_emails.append({
                         'email': email,
                         'verification_status': email_status['verification_status'],
@@ -351,8 +419,23 @@ async def _create_match_and_review_task(discovery: Dict[str, Any]) -> Dict[str, 
                         'is_role_address': email_status.get('is_role_address', False),
                         'accepts_all': email_status.get('accepts_all', False)
                     })
+
+                elif email_status['verification_status'] in ('unknown', 'risky'):
+                    # Uncertain status - re-queue for verification
+                    logger.info(
+                        f"Email {email} has uncertain status '{email_status['verification_status']}', "
+                        f"re-queueing for fresh verification"
+                    )
+
+                    try:
+                        await verifier.verify_email(email, verification_mode='bulk', force_refresh=True)
+                        pending_emails.append(email)
+                    except Exception as retry_error:
+                        logger.error(f"Error re-queueing uncertain email {email}: {retry_error}")
+                        pending_emails.append(email)
+
                 else:
-                    # Email is undeliverable
+                    # Email is undeliverable or blocked
                     undeliverable_emails.append(email)
 
             # Decision logic: Require at least ONE deliverable email

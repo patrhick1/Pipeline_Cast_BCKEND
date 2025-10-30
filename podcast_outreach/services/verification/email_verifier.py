@@ -297,23 +297,47 @@ class EmailVerificationService:
             # Update metrics
             self.metrics['api_errors'] += 1
 
-            # Increment error counter
-            await self._record_verification_error(email, str(e))
-
-            # Fail based on VERIFICATION_FAIL_OPEN environment variable
+            # Determine fail-open/fail-closed behavior
             fail_open = os.getenv("VERIFICATION_FAIL_OPEN", "true").lower() == "true"
 
+            # CRITICAL FIX: Always create FULL verification record, even on API error
+            # This prevents emails from being sent without any verification record
+            verification_data = {
+                "verification_status": "error",  # Mark as error status
+                "verification_result": f"API error: {str(e)}",
+                "is_deliverable": fail_open,  # Allow if fail-open, block if fail-closed
+                "is_disposable": False,
+                "is_role_address": False,
+                "is_free_email": False,
+                "accepts_all": False,
+                "provider_metadata": {
+                    "error": str(e),
+                    "error_type": type(e).__name__,
+                    "fail_mode": "open" if fail_open else "closed"
+                }
+            }
+
+            # Store the full verification record
+            try:
+                await self._store_verification(email, verification_data)
+                logger.info(f"Stored error verification record for {email} (fail-{'open' if fail_open else 'closed'})")
+            except Exception as storage_error:
+                # If storage fails, log but don't propagate - let the original error handling continue
+                logger.error(f"CRITICAL: Failed to store error verification for {email}: {storage_error}")
+                # Still increment error counter as fallback
+                await self._record_verification_error(email, str(e))
+
             if fail_open:
-                # Allow email on API error (default)
+                # Allow email on API error (default) but with full record
                 return True, {
-                    "status": "unknown",
+                    "status": "error",
                     "reason": f"API error: {str(e)} - allowed (fail-open)",
                     "source": "api_error"
                 }
             else:
                 # Block email on API error (conservative)
                 return False, {
-                    "status": "unknown",
+                    "status": "error",
                     "reason": f"API error: {str(e)} - blocked (fail-closed)",
                     "source": "api_error"
                 }
