@@ -1183,10 +1183,17 @@ def create_campaign_media_discoveries(conn):
         ON campaign_media_discoveries(vetting_score);
     """)
     cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_campaign_media_discoveries_review_status 
+        CREATE INDEX IF NOT EXISTS idx_campaign_media_discoveries_review_status
         ON campaign_media_discoveries(review_status);
     """)
-    
+    # Composite index for health checker query optimization
+    # Speeds up queries filtering by enrichment_status and updated_at together
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_cmd_enrichment_updated
+        ON campaign_media_discoveries(enrichment_status, updated_at DESC)
+        WHERE enrichment_status IN ('pending', 'in_progress');
+    """)
+
     print("Campaign media discoveries table created successfully.")
 
 def create_password_reset_tokens_table(conn):

@@ -77,7 +77,6 @@ async def generate_episode_embeddings(db_service: DatabaseService, batch_size: i
         from podcast_outreach.services.media.transcriber import MediaTranscriber
         from podcast_outreach.database.queries import episodes as episode_queries
         from podcast_outreach.database.queries import media as media_queries
-        from podcast_outreach.database.connection import get_db_pool
 
         chunked_embedder = get_chunked_embedder()
         transcriber = MediaTranscriber()
@@ -88,7 +87,8 @@ async def generate_episode_embeddings(db_service: DatabaseService, batch_size: i
         #
         # OPTIMIZATION: This query now uses idx_episodes_embedding_generation index
         # for fast filtering. The complex OR conditions are simplified to avoid full table scan.
-        pool = await get_db_pool()
+        # Use the background task pool passed via db_service for long-running queries
+        pool = db_service.pool
         async with pool.acquire() as conn:
             # Optimized query with simplified conditions
             # The index on (has_chunked_embeddings, publish_date) makes this fast

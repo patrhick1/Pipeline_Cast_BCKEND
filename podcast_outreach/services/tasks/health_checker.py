@@ -7,7 +7,7 @@ import logging
 from typing import List, Dict, Any
 from datetime import datetime, timedelta
 
-from podcast_outreach.database.connection import get_db_pool
+from podcast_outreach.database.connection import get_background_task_pool
 from podcast_outreach.database.queries import media as media_queries
 from podcast_outreach.database.queries import campaign_media_discoveries as cmd_queries
 from podcast_outreach.services.enrichment.quality_score import QualityService
@@ -93,8 +93,8 @@ class WorkflowHealthChecker:
         ORDER BY transcribed_count DESC
         LIMIT 50;
         """
-        
-        pool = await get_db_pool()
+
+        pool = await get_background_task_pool()
         async with pool.acquire() as conn:
             rows = await conn.fetch(query)
             
@@ -147,8 +147,8 @@ class WorkflowHealthChecker:
         AND cmd.updated_at < NOW() - INTERVAL '5 minutes'
         LIMIT 50;
         """
-        
-        pool = await get_db_pool()
+
+        pool = await get_background_task_pool()
         async with pool.acquire() as conn:
             rows = await conn.fetch(query)
         
@@ -226,8 +226,8 @@ class WorkflowHealthChecker:
         )
         LIMIT 20;
         """
-        
-        pool = await get_db_pool()
+
+        pool = await get_background_task_pool()
         async with pool.acquire() as conn:
             rows = await conn.fetch(query)
         
@@ -289,11 +289,11 @@ class WorkflowHealthChecker:
         )
         LIMIT 50;
         """
-        
-        pool = await get_db_pool()
+
+        pool = await get_background_task_pool()
         async with pool.acquire() as conn:
             rows = await conn.fetch(query)
-        
+
         result = {
             "check": "enrichment_errors",
             "found": len(rows),

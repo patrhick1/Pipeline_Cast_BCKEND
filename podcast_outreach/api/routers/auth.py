@@ -56,6 +56,11 @@ class UserRegistration(BaseModel):
 class ResendVerificationRequest(BaseModel):
     email: EmailStr
 
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=8)
+    confirm_new_password: str = Field(..., min_length=8)
+
 @router.post("/register", status_code=status.HTTP_201_CREATED, summary="Register New User or Convert Prospect")
 @limiter.limit("3/minute")  # Strict rate limit for registration to prevent bot attacks
 async def register_user(request: Request, response: Response, registration_data: UserRegistration):
@@ -405,7 +410,7 @@ async def login_for_access_token(
 
 @router.post("/request-password-reset", status_code=status.HTTP_202_ACCEPTED, summary="Request Password Reset (Forgot Password)")
 @limiter.limit("3/15minutes")  # Prevent password reset abuse
-async def request_password_reset(request: Request, email: EmailStr = Form(...)):
+async def request_password_reset(request: Request, response: Response, email: EmailStr = Form(...)):
     """Request password reset for user who forgot their password"""
     try:
         # Check if user exists
@@ -488,6 +493,87 @@ async def reset_password_with_token(
             detail="An error occurred while resetting your password"
         )
 
+@router.post("/change-password", summary="Change Password (Authenticated User)")
+@limiter.limit("5/15minutes")  # Rate limit to prevent password brute forcing
+async def change_password(
+    request: Request,
+    response: Response,
+    password_data: ChangePasswordRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Change password for the currently authenticated user.
+    Requires current password verification.
+    """
+    try:
+        person_id = current_user.get("person_id")
+        if not person_id:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="User not authenticated"
+            )
+
+        # Verify new password matches confirmation
+        if password_data.new_password != password_data.confirm_new_password:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="New password and confirmation do not match"
+            )
+
+        # Fetch user record to verify current password
+        person = await people_queries.get_person_by_id_from_db(person_id)
+        if not person:
+            logger.error(f"Person not found for password change: {person_id}")
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="User not found"
+            )
+
+        stored_password_hash = person.get("dashboard_password_hash")
+        if not stored_password_hash:
+            logger.error(f"No password hash found for person_id: {person_id}")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Password change not available for this account"
+            )
+
+        # Verify current password using the verify_password function from dependencies
+        from podcast_outreach.api.dependencies import verify_password
+        if not verify_password(password_data.current_password, stored_password_hash):
+            logger.warning(f"Failed password change attempt for person_id {person_id}: incorrect current password")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Current password is incorrect"
+            )
+
+        # Hash the new password using hash_password from dependencies (for consistency)
+        new_hashed_password = hash_password(password_data.new_password)
+
+        # Update the password
+        updated = await people_queries.update_person_password_hash(person_id, new_hashed_password)
+
+        if not updated:
+            logger.error(f"Failed to update password for person_id: {person_id}")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to update password"
+            )
+
+        logger.info(f"Password successfully changed for person_id: {person_id} ({mask_email(person.get('email', ''))})")
+        return {
+            "message": "Password changed successfully",
+            "success": True
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error changing password: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="An error occurred while changing your password"
+        )
+
 @router.post("/logout", summary="Logout User")
 async def logout_api(request: Request, response: Response):
     """Logout the current user by clearing their session."""
@@ -568,6 +654,7 @@ async def verify_email_with_token(
 @router.post("/resend-verification", status_code=status.HTTP_202_ACCEPTED, summary="Resend Email Verification")
 async def resend_verification_email(
     request: Request,
+    response: Response,
     data: ResendVerificationRequest
 ):
     """Resend email verification link to user"""
