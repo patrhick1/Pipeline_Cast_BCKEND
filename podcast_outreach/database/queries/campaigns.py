@@ -583,3 +583,42 @@ async def get_campaigns_with_subscriptions() -> List[Dict[str, Any]]:
         except Exception as e:
             logger.exception(f"Error fetching campaigns with subscriptions: {e}")
             raise
+
+async def get_campaign_grant_ids(campaign_id: uuid.UUID) -> List[str]:
+    """
+    Get all active Nylas grant IDs for a campaign from campaign_email_accounts table.
+
+    Returns list of grant_ids, with primary account first if available.
+    Returns empty list if no active Nylas accounts configured.
+    """
+    query = """
+    SELECT nylas_grant_id
+    FROM campaign_email_accounts
+    WHERE campaign_id = $1
+    AND is_active = true
+    AND nylas_grant_id IS NOT NULL
+    ORDER BY is_primary DESC, last_used_at ASC NULLS LAST
+    """
+
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            rows = await conn.fetch(query, campaign_id)
+            grant_ids = [row['nylas_grant_id'] for row in rows]
+            logger.debug(f"Found {len(grant_ids)} active grant IDs for campaign {campaign_id}")
+            return grant_ids
+        except Exception as e:
+            logger.exception(f"Error fetching grant IDs for campaign {campaign_id}: {e}")
+            return []
+
+async def get_primary_campaign_grant_id(campaign_id: uuid.UUID) -> Optional[str]:
+    """
+    Get the primary (or first available) Nylas grant ID for a campaign.
+
+    Priority:
+    1. Primary account (is_primary=true)
+    2. Least recently used active account
+    3. None if no active accounts
+    """
+    grant_ids = await get_campaign_grant_ids(campaign_id)
+    return grant_ids[0] if grant_ids else None

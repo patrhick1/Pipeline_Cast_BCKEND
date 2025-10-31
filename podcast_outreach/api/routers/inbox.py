@@ -1067,26 +1067,17 @@ async def nylas_oauth_callback(
     async with get_db_async() as db:
         # If campaign_id provided, update that specific campaign
         if campaign_id:
-            # Update the campaign with the Nylas grant_id and email
-            await db.execute("""
-                UPDATE campaigns 
-                SET nylas_grant_id = $1,
-                    email_account = $2,
-                    email_provider = 'nylas'
-                WHERE campaign_id = $3
-            """, grant_id, email, campaign_id)
-            
-            # Also check/update campaign_email_accounts table if it exists
+            # Store in campaign_email_accounts table
             try:
                 existing = await db.fetch_one("""
-                    SELECT id FROM campaign_email_accounts 
+                    SELECT id FROM campaign_email_accounts
                     WHERE campaign_id = $1 AND email_address = $2
                 """, campaign_id, email)
-                
+
                 if existing:
                     await db.execute("""
-                        UPDATE campaign_email_accounts 
-                        SET nylas_grant_id = $1, 
+                        UPDATE campaign_email_accounts
+                        SET nylas_grant_id = $1,
                             is_active = true,
                             email_provider = 'nylas',
                             updated_at = NOW()
@@ -1094,44 +1085,37 @@ async def nylas_oauth_callback(
                     """, grant_id, existing["id"])
                 else:
                     await db.execute("""
-                        INSERT INTO campaign_email_accounts 
+                        INSERT INTO campaign_email_accounts
                         (campaign_id, email_address, nylas_grant_id, email_provider, is_active, is_primary)
                         VALUES ($1, $2, $3, 'nylas', true, false)
                     """, campaign_id, email, grant_id)
+                logger.info(f"Stored Nylas grant_id for campaign {campaign_id} in campaign_email_accounts")
             except Exception as e:
-                logger.warning(f"campaign_email_accounts table may not exist: {e}")
+                logger.error(f"Failed to store grant_id in campaign_email_accounts: {e}")
+                raise
         else:
             # Get user's most recent campaign
             campaign = await db.fetch_one("""
-                SELECT campaign_id FROM campaigns 
-                WHERE person_id = $1 
-                ORDER BY created_at DESC 
+                SELECT campaign_id FROM campaigns
+                WHERE person_id = $1
+                ORDER BY created_at DESC
                 LIMIT 1
             """, person_id)
-            
+
             if campaign:
                 campaign_id = campaign["campaign_id"]
-                
-                # Update the campaign with Nylas grant_id
-                await db.execute("""
-                    UPDATE campaigns 
-                    SET nylas_grant_id = $1,
-                        email_account = $2,
-                        email_provider = 'nylas'
-                    WHERE campaign_id = $3
-                """, grant_id, email, campaign_id)
-                
-                # Also try to update campaign_email_accounts if it exists
+
+                # Store in campaign_email_accounts table
                 try:
                     existing = await db.fetch_one("""
-                        SELECT id FROM campaign_email_accounts 
+                        SELECT id FROM campaign_email_accounts
                         WHERE campaign_id = $1 AND email_address = $2
                     """, campaign_id, email)
-                    
+
                     if existing:
                         await db.execute("""
-                            UPDATE campaign_email_accounts 
-                            SET nylas_grant_id = $1, 
+                            UPDATE campaign_email_accounts
+                            SET nylas_grant_id = $1,
                                 is_active = true,
                                 email_provider = 'nylas',
                                 updated_at = NOW()
@@ -1139,12 +1123,14 @@ async def nylas_oauth_callback(
                         """, grant_id, existing["id"])
                     else:
                         await db.execute("""
-                            INSERT INTO campaign_email_accounts 
+                            INSERT INTO campaign_email_accounts
                             (campaign_id, email_address, nylas_grant_id, email_provider, is_active, is_primary)
                             VALUES ($1, $2, $3, 'nylas', true, false)
                         """, campaign_id, email, grant_id)
+                    logger.info(f"Stored Nylas grant_id for campaign {campaign_id} in campaign_email_accounts")
                 except Exception as e:
-                    logger.warning(f"campaign_email_accounts table may not exist: {e}")
+                    logger.error(f"Failed to store grant_id in campaign_email_accounts: {e}")
+                    raise
     
     logger.info(f"Successfully connected email {email} for user {person_id}")
     
@@ -1177,64 +1163,24 @@ async def disconnect_nylas_account(
         raise HTTPException(status_code=400, detail="User not properly authenticated")
     
     async with get_db_async() as db:
-        # Verify grant belongs to user (check campaigns table)
-        if campaign_id:
-            grant_check = await db.fetch_one("""
-                SELECT campaign_id, nylas_grant_id 
-                FROM campaigns 
-                WHERE campaign_id = $1 AND person_id = $2 AND nylas_grant_id = $3
-            """, campaign_id, person_id, grant_id)
-        else:
-            grant_check = await db.fetch_one("""
-                SELECT campaign_id, nylas_grant_id 
-                FROM campaigns 
-                WHERE person_id = $1 AND nylas_grant_id = $2
-            """, person_id, grant_id)
-        
+        # Verify grant belongs to user via campaign_email_accounts
+        grant_check = await db.fetch_one("""
+            SELECT cea.id
+            FROM campaign_email_accounts cea
+            JOIN campaigns c ON cea.campaign_id = c.campaign_id
+            WHERE c.person_id = $1 AND cea.nylas_grant_id = $2
+        """, person_id, grant_id)
+
         if not grant_check:
-            # Also check campaign_email_accounts table if exists
-            try:
-                grant_check = await db.fetch_one("""
-                    SELECT cea.id
-                    FROM campaign_email_accounts cea
-                    JOIN campaigns c ON cea.campaign_id = c.campaign_id
-                    WHERE c.person_id = $1 AND cea.nylas_grant_id = $2
-                """, person_id, grant_id)
-                
-                if not grant_check:
-                    raise HTTPException(status_code=403, detail="Access denied to this grant")
-            except:
-                raise HTTPException(status_code=403, detail="Access denied to this grant")
-        
-        # Clear grant from campaigns table
-        if campaign_id:
-            await db.execute("""
-                UPDATE campaigns 
-                SET nylas_grant_id = NULL,
-                    email_account = NULL,
-                    email_provider = 'instantly'
-                WHERE campaign_id = $1
-            """, campaign_id)
-        else:
-            # Clear from all user's campaigns
-            await db.execute("""
-                UPDATE campaigns 
-                SET nylas_grant_id = NULL,
-                    email_account = NULL,
-                    email_provider = 'instantly'
-                WHERE person_id = $1 AND nylas_grant_id = $2
-            """, person_id, grant_id)
-        
-        # Also mark as inactive in campaign_email_accounts if exists
-        try:
-            await db.execute("""
-                UPDATE campaign_email_accounts 
-                SET is_active = false,
-                    updated_at = NOW()
-                WHERE nylas_grant_id = $1
-            """, grant_id)
-        except:
-            pass  # Table might not exist
+            raise HTTPException(status_code=403, detail="Access denied to this grant")
+
+        # Mark as inactive in campaign_email_accounts
+        await db.execute("""
+            UPDATE campaign_email_accounts
+            SET is_active = false,
+                updated_at = NOW()
+            WHERE nylas_grant_id = $1
+        """, grant_id)
         
         # Revoke grant via Nylas API
         if NYLAS_API_KEY:
@@ -1307,23 +1253,16 @@ async def send_email_json(
     else:
         # Verify the provided grant_id belongs to the user
         async with get_db_async() as db:
+            # Verify grant belongs to user via campaign_email_accounts
             grant_check = await db.fetch_one("""
-                SELECT campaign_id
-                FROM campaigns
-                WHERE person_id = $1 AND nylas_grant_id = $2
+                SELECT cea.id
+                FROM campaign_email_accounts cea
+                JOIN campaigns c ON cea.campaign_id = c.campaign_id
+                WHERE c.person_id = $1 AND cea.nylas_grant_id = $2
             """, person_id, grant_id)
-            
+
             if not grant_check:
-                # Try campaign_email_accounts as fallback
-                grant_check = await db.fetch_one("""
-                    SELECT cea.id
-                    FROM campaign_email_accounts cea
-                    JOIN campaigns c ON cea.campaign_id = c.campaign_id
-                    WHERE c.person_id = $1 AND cea.nylas_grant_id = $2
-                """, person_id, grant_id)
-                
-                if not grant_check:
-                    raise HTTPException(status_code=403, detail="Access denied to this grant")
+                raise HTTPException(status_code=403, detail="Access denied to this grant")
     
     client = NylasAPIClient(grant_id=grant_id)
     
@@ -1359,13 +1298,13 @@ async def send_email_json(
                 plain = re.sub(r'<[^>]+>', '', plain)
                 return plain.strip()
             
-            # Get sender email from grant
+            # Get sender email from grant via campaign_email_accounts
             sender_info = await db.fetch_one("""
-                SELECT email_account FROM campaigns 
-                WHERE nylas_grant_id = $1 
+                SELECT email_address FROM campaign_email_accounts
+                WHERE nylas_grant_id = $1
                 LIMIT 1
             """, grant_id)
-            sender_email = sender_info["email_account"] if sender_info else ""
+            sender_email = sender_info["email_address"] if sender_info else ""
             
             # Check if thread exists or create new one
             nylas_thread_id = result.get("thread_id")
@@ -1501,24 +1440,16 @@ async def send_email(
     else:
         # Verify the provided grant_id belongs to the user
         async with get_db_async() as db:
-            # First try campaigns table
+            # Verify grant via campaign_email_accounts
             grant_check = await db.fetch_one("""
-                SELECT campaign_id
-                FROM campaigns
-                WHERE person_id = $1 AND nylas_grant_id = $2
+                SELECT cea.id
+                FROM campaign_email_accounts cea
+                JOIN campaigns c ON cea.campaign_id = c.campaign_id
+                WHERE c.person_id = $1 AND cea.nylas_grant_id = $2
             """, person_id, grant_id)
-            
+
             if not grant_check:
-                # Try campaign_email_accounts as fallback
-                grant_check = await db.fetch_one("""
-                    SELECT cea.id
-                    FROM campaign_email_accounts cea
-                    JOIN campaigns c ON cea.campaign_id = c.campaign_id
-                    WHERE c.person_id = $1 AND cea.nylas_grant_id = $2
-                """, person_id, grant_id)
-                
-                if not grant_check:
-                    raise HTTPException(status_code=403, detail="Access denied to this grant")
+                raise HTTPException(status_code=403, detail="Access denied to this grant")
     
     client = NylasAPIClient(grant_id=grant_id)
     
@@ -1554,13 +1485,13 @@ async def send_email(
                 plain = re.sub(r'<[^>]+>', '', plain)
                 return plain.strip()
             
-            # Get sender email from grant
+            # Get sender email from grant via campaign_email_accounts
             sender_info = await db.fetch_one("""
-                SELECT email_account FROM campaigns 
-                WHERE nylas_grant_id = $1 
+                SELECT email_address FROM campaign_email_accounts
+                WHERE nylas_grant_id = $1
                 LIMIT 1
             """, grant_id)
-            sender_email = sender_info["email_account"] if sender_info else ""
+            sender_email = sender_info["email_address"] if sender_info else ""
             
             # Check if thread exists or create new one
             nylas_thread_id = result.get("thread_id")

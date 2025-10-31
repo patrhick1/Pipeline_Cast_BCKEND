@@ -212,12 +212,13 @@ class EmailThreadManager:
                         if is_admin_account:
                             direction = "outbound"
                         else:
-                            # Check if grant_id belongs to client's campaign (client sent)
+                            # Check if grant_id belongs to client's campaign via campaign_email_accounts
                             client_grant_check = """
-                                SELECT 1 FROM campaigns c
-                                JOIN email_threads et ON et.campaign_id = c.campaign_id
+                                SELECT 1 FROM campaign_email_accounts cea
+                                JOIN email_threads et ON et.campaign_id = cea.campaign_id
                                 WHERE et.thread_id = $1
-                                AND c.nylas_grant_id = $2
+                                AND cea.nylas_grant_id = $2
+                                AND cea.is_active = true
                             """
                             is_client_account = await db.fetch_one(client_grant_check, thread_id, message_grant_id)
 

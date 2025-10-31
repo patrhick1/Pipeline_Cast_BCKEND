@@ -831,8 +831,10 @@ async def send_pitch_via_nylas(
         if not campaign_data:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Campaign {campaign_id} not found.")
 
-        if not campaign_data.get('nylas_grant_id'):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Campaign {campaign_id} does not have a Nylas grant ID configured.")
+        # Verify campaign has at least one active Nylas account configured
+        grant_ids = await campaign_queries.get_campaign_grant_ids(campaign_id)
+        if not grant_ids:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Campaign {campaign_id} does not have any active Nylas email accounts configured.")
 
         # CHECK SEQUENCE NUMBER - Schedule if follow-up (seq 2+)
         sequence_number = pitch_gen_record.get('sequence_number', 1)
@@ -938,10 +940,12 @@ async def send_pitches_batch_nylas(
                 })
                 continue
 
-            if not campaign_data.get('nylas_grant_id'):
+            # Verify campaign has at least one active Nylas account configured
+            grant_ids = await campaign_queries.get_campaign_grant_ids(campaign_id)
+            if not grant_ids:
                 results["failed"].append({
                     "pitch_gen_id": pitch_gen_id,
-                    "error": f"Campaign {campaign_id} does not have a Nylas grant ID configured."
+                    "error": f"Campaign {campaign_id} does not have any active Nylas email accounts configured."
                 })
                 continue
 

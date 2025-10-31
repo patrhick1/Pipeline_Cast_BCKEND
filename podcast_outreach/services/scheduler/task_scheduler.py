@@ -64,7 +64,8 @@ class TaskScheduler:
             'weekly_analytics_report': asyncio.Semaphore(1),    # Only 1 concurrent
             'performance_package_monitor': asyncio.Semaphore(1), # Only 1 concurrent
             'bulk_email_verification': asyncio.Semaphore(1),    # Only 1 concurrent (NEW)
-            'retry_pending_verification_pitches': asyncio.Semaphore(1) # Only 1 concurrent (NEW)
+            'retry_pending_verification_pitches': asyncio.Semaphore(1), # Only 1 concurrent (NEW)
+            'reset_campaign_account_counters': asyncio.Semaphore(1) # Only 1 concurrent (NEW)
         }
         
         logger.info("TaskScheduler initialized with concurrency controls")
@@ -142,6 +143,16 @@ class TaskScheduler:
             enabled=True
         ))
         # ========================================================================
+
+        # Campaign email account counter reset - every hour
+        # Resets daily send counters for accounts where last_daily_reset is not today
+        self.register_task(ScheduledTask(
+            name="reset_campaign_account_counters",
+            task_function=self._reset_campaign_account_counters,
+            schedule_type=ScheduleType.INTERVAL,
+            interval_seconds=60 * 60,  # Every hour
+            enabled=True
+        ))
 
         # Qualitative match assessment - every 2 hours
         self.register_task(ScheduledTask(
@@ -454,6 +465,16 @@ class TaskScheduler:
         except Exception as e:
             logger.error(f"Retry pending verification task failed: {e}", exc_info=True)
     # ========================================================================
+
+    async def _reset_campaign_account_counters(self):
+        """Reset daily send counters for campaign email accounts"""
+        from podcast_outreach.database.queries import campaign_email_accounts as cea_queries
+        try:
+            logger.info("Starting campaign email account counter reset")
+            rows_reset = await cea_queries.reset_campaign_account_daily_counters()
+            logger.info(f"Campaign account counter reset completed: {rows_reset} accounts reset")
+        except Exception as e:
+            logger.error(f"Campaign account counter reset failed: {e}", exc_info=True)
 
     async def _run_qualitative_assessment(self):
         """Run qualitative match assessment"""

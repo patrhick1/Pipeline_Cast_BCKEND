@@ -114,7 +114,20 @@ class PitchSenderServiceV2:
                     logger.info(f"Follow-up using admin account: {admin_account['email_address']}")
                     return admin_account  # Return full admin account dict
                 else:
-                    return parent_grant_id  # Return string grant_id for campaign accounts
+                    # Check if it's a campaign account (include inactive for thread consistency)
+                    from podcast_outreach.database.queries import campaign_email_accounts as cea_queries
+                    campaign_account = await cea_queries.get_campaign_account_by_grant_id(
+                        campaign_data.get('campaign_id'),
+                        parent_grant_id,
+                        include_inactive=True  # Allow inactive accounts for follow-ups
+                    )
+                    if campaign_account:
+                        logger.info(f"Follow-up using campaign account: {campaign_account['email_address']} "
+                                   f"(active={campaign_account.get('is_active')})")
+                        return campaign_account
+                    else:
+                        logger.warning(f"Follow-up: Parent grant_id {parent_grant_id} not found in any account pool")
+                        return parent_grant_id  # Fallback to string grant_id
             else:
                 logger.warning(f"Follow-up: Could not find parent's grant_id, falling back to normal logic")
 
@@ -130,12 +143,28 @@ class PitchSenderServiceV2:
                     logger.info(f"Using admin account for premium client (sent by: {sender_context})")
                     return admin_account
                 else:
-                    logger.warning("No available admin sending accounts for premium client, falling back to campaign grant_id")
-                    # Fall back to campaign's grant_id if no admin accounts available
-                    return campaign_data.get('nylas_grant_id')
+                    logger.warning("No available admin sending accounts for premium client, falling back to campaign email accounts")
+                    # Fall back to campaign's email accounts with rotation
+                    from podcast_outreach.database.queries import campaign_email_accounts as cea_queries
 
-        # Default: Use the campaign's grant_id (for free/basic plans)
-        return campaign_data.get('nylas_grant_id')
+                    account = await cea_queries.get_available_campaign_account(campaign_data.get('campaign_id'))
+                    if account:
+                        logger.info(f"Fallback: Using campaign account {account['email_address']}")
+                        return account
+                    logger.error(f"No available campaign accounts for campaign {campaign_data.get('campaign_id')}")
+                    return None
+
+        # Default: Use rotation for free/basic plans
+        from podcast_outreach.database.queries import campaign_email_accounts as cea_queries
+
+        account = await cea_queries.get_available_campaign_account(campaign_data.get('campaign_id'))
+        if account:
+            logger.info(f"Using campaign account (rotation): {account['email_address']} "
+                       f"(sends today: {account['current_daily_sends']}/{account['daily_send_limit']})")
+            return account  # Return full dict (like admin accounts)
+        else:
+            logger.error(f"No available campaign accounts with capacity for campaign {campaign_data.get('campaign_id')}")
+            return None
     
     async def send_pitch(self, pitch_gen_id: int, current_user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
@@ -224,15 +253,26 @@ class PitchSenderServiceV2:
         )
 
         if isinstance(grant_id, dict):
-            # Admin account was selected
-            admin_account_used = grant_id
-            grant_id = admin_account_used['nylas_grant_id']
-            sender_email = admin_account_used['email_address']  # Set sender_email from admin account
-            sender_name = admin_account_used.get('sending_name', admin_account_used['email_address'])  # Set sender_name
-            logger.info(f"Using admin sending account: {sender_email}")
+            # Account dict was returned (admin or campaign account)
+            account_used = grant_id
+
+            # Check if it's an admin account (has 'sending_name') or campaign account (has 'display_name')
+            if 'sending_name' in account_used:
+                # Admin account
+                admin_account_used = account_used
+                grant_id = admin_account_used['nylas_grant_id']
+                sender_email = admin_account_used['email_address']
+                sender_name = admin_account_used.get('sending_name', admin_account_used['email_address'])
+                logger.info(f"Using admin sending account: {sender_email}")
+            else:
+                # Campaign account
+                grant_id = account_used['nylas_grant_id']
+                sender_email = account_used['email_address']
+                sender_name = account_used.get('display_name') or account_used['email_address']
+                logger.info(f"Using campaign email account: {sender_email}")
         else:
-            # Using campaign's own Nylas grant
-            # Try to get email from campaign_email_accounts table or use a default
+            # Legacy: string grant_id returned (shouldn't happen after rotation changes)
+            logger.warning(f"Received string grant_id (legacy path), attempting lookup...")
             try:
                 from podcast_outreach.database.connection import get_db_async
                 async with get_db_async() as db:
@@ -250,7 +290,7 @@ class PitchSenderServiceV2:
                     if email_account:
                         sender_email = email_account['email_address']
                         sender_name = email_account.get('display_name', email_account['email_address'])
-                        logger.info(f"Using campaign email account: {sender_email}")
+                        logger.info(f"Using campaign email account (legacy lookup): {sender_email}")
                     else:
                         # Fallback - use campaign name or a default
                         sender_email = campaign_data.get('campaign_email') or f"noreply@{campaign_data.get('campaign_id', 'system')}.podcastguestlaunch.com"
@@ -874,13 +914,37 @@ class PitchSenderServiceV2:
                     logger.error(f"Failed to schedule follow-ups for match {pitch_gen['match_id']}: {e}")
                     # Don't fail the send if scheduling fails
             # --- END: Schedule follow-ups ---
-            
+
+            # --- START: Increment account usage counters ---
+            try:
+                if admin_account_used:
+                    # Increment admin account usage
+                    await admin_account_queries.record_admin_account_send(
+                        admin_account_used['id']
+                    )
+                    logger.debug(f"Incremented usage for admin account {admin_account_used['email_address']}")
+                elif isinstance(grant_id, dict):
+                    # This shouldn't happen now, but handle just in case
+                    logger.warning("Unexpected: grant_id is dict but not marked as admin account")
+                elif grant_id:
+                    # Campaign email account - increment usage
+                    from podcast_outreach.database.queries import campaign_email_accounts as cea_queries
+                    await cea_queries.increment_campaign_account_usage(
+                        campaign_data.get('campaign_id'),
+                        grant_id
+                    )
+                    logger.debug(f"Incremented usage for campaign account grant_id {grant_id}")
+            except Exception as e:
+                logger.error(f"Failed to increment account usage counters: {e}")
+                # Don't fail the send if usage tracking fails
+            # --- END: Increment account usage counters ---
+
             result["success"] = True
             result["message"] = f"Pitch sent via Nylas to {len(result['sent_to'])} email(s)"
             if result["failed"]:
                 result["message"] += f", failed for {len(result['failed'])} email(s)"
             result["nylas_message_id"] = message_id
-            
+
             logger.info(f"Pitch {pitch_record['pitch_id']} sent via Nylas to {len(result['sent_to'])} recipients")
         else:
             result["message"] = f"Failed to send to all {len(email_list)} email(s)"

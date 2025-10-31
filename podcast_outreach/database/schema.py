@@ -379,10 +379,10 @@ def create_campaigns_table(conn):
         auto_discovery_last_heartbeat TIMESTAMPTZ,
         auto_discovery_progress JSONB DEFAULT '{}',
         auto_discovery_error TEXT,
-        -- Nylas fields
-        nylas_grant_id VARCHAR(255),
-        email_account VARCHAR(255),
-        email_provider VARCHAR(50) DEFAULT 'instantly',
+        -- Nylas fields (DEPRECATED - Use campaign_email_accounts table instead)
+        nylas_grant_id VARCHAR(255),  -- DEPRECATED: Replaced by campaign_email_accounts.nylas_grant_id
+        email_account VARCHAR(255),   -- DEPRECATED: Replaced by campaign_email_accounts.email_address
+        email_provider VARCHAR(50) DEFAULT 'instantly',  -- DEPRECATED: Replaced by campaign_email_accounts.email_provider
         -- Smart Send fields
         smart_send_enabled BOOLEAN DEFAULT FALSE,
         smart_send_days INTEGER[],
