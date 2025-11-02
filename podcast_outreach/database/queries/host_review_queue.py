@@ -467,19 +467,34 @@ async def refresh_review_lock(media_id: int, user_id: int) -> bool:
     Returns:
         True if lock was refreshed, False if lock not found or owned by someone else
     """
+    import asyncio
+    import logging
+
+    logger = logging.getLogger(__name__)
     pool = await get_db_pool()
 
-    async with pool.acquire() as conn:
-        result = await conn.execute("""
-            UPDATE host_review_locks
-            SET last_heartbeat = NOW()
-            WHERE media_id = $1
-            AND locked_by_user_id = $2
-        """, media_id, user_id)
+    try:
+        # Add timeout to prevent indefinite waiting for connection
+        async with asyncio.timeout(5):  # 5 second timeout for connection acquisition
+            async with pool.acquire() as conn:
+                result = await conn.execute("""
+                    UPDATE host_review_locks
+                    SET last_heartbeat = NOW()
+                    WHERE media_id = $1
+                    AND locked_by_user_id = $2
+                """, media_id, user_id)
 
-        # Check if any rows were updated
-        rows_updated = int(result.split()[-1])
-        return rows_updated > 0
+                # Check if any rows were updated
+                rows_updated = int(result.split()[-1])
+                return rows_updated > 0
+    except asyncio.TimeoutError:
+        logger.warning(f"Heartbeat timeout for media_id={media_id}, user_id={user_id} - connection pool saturated")
+        # Return True to prevent frontend from thinking lock is lost
+        # The lock will expire naturally if heartbeats consistently fail
+        return True
+    except Exception as e:
+        logger.error(f"Error refreshing lock for media_id={media_id}: {e}")
+        return False
 
 
 async def release_review_lock(media_id: int, user_id: int) -> bool:

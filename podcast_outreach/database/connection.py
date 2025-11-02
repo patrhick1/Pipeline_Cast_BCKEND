@@ -39,8 +39,8 @@ async def init_db_pool():
 
             DB_POOL = await asyncpg.create_pool(
                 dsn=dsn,
-                min_size=2,         # Reduced from 5 for faster startup
-                max_size=15,        # Reduced from 20 to optimize memory usage
+                min_size=5,         # Increased to handle baseline load
+                max_size=30,        # Increased to prevent pool exhaustion under load
                 command_timeout=60, # Shorter timeout for frontend operations
                 timeout=pool_acquire_timeout_seconds, # Quick timeout for responsive UI
                 max_queries=10000,  # Reasonable limit per connection
@@ -83,8 +83,8 @@ async def init_background_task_pool():
 
             BACKGROUND_TASK_POOL = await asyncpg.create_pool(
                 dsn=dsn,
-                min_size=2,         # Small dedicated pool for background tasks
-                max_size=8,         # Sufficient for concurrent background operations
+                min_size=3,         # Increased for baseline background load
+                max_size=20,        # Increased to handle webhook spikes and concurrent enrichment
                 command_timeout=1800, # Extended timeout for long AI operations (30 minutes)
                 timeout=pool_acquire_timeout_seconds, # Longer timeout for background tasks
                 max_queries=50000,  # Higher limit for background processing

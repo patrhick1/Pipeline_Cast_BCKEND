@@ -230,15 +230,20 @@ async def update_attio_when_email_sent(data: Dict[str, Any]):
     """
     Updates Attio record when an email is sent via Instantly webhook.
     This function is designed to be called by a FastAPI webhook endpoint.
-    
+
     Args:
         data: The JSON payload from Instantly.ai webhook.
               Expected to contain 'attio_record_id', 'timestamp', 'event_type', 'personalization'.
               The 'attio_record_id' should be the ID of the Attio 'podcast' record.
+
+    Note:
+        This function is designed for Instantly.ai webhooks. Nylas webhooks don't include
+        attio_record_id and should skip Attio updates entirely.
     """
     attio_record_id = data.get('attio_record_id') # This is expected to be the Attio record_id for the podcast object
     if not attio_record_id:
-        logger.warning("attio_record_id not provided in webhook data for email sent event.")
+        # Changed from warning to debug since this is expected for Nylas webhooks
+        logger.debug("attio_record_id not provided in webhook data for email sent event (expected for Nylas webhooks).")
         return {"success": False, "message": "attio_record_id missing."}
 
     try:

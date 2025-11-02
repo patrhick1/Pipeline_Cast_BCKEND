@@ -501,9 +501,12 @@ Only include URLs you are confident are official accounts for this specific podc
         # Convert the dictionary to a pretty-printed JSON string
         schema_json_string = json.dumps(schema_dict, indent=2)
 
-        # Escape the curly braces within the JSON schema string itself for LangChain's f-string-like prompt formatter
+        # Escape ONLY the JSON schema's curly braces for LangChain's template parser
+        # The {user_query} placeholder should remain unescaped
         escaped_schema_json_string = schema_json_string.replace("{", "{{").replace("}", "}}")
 
+        # Build prompt template with {user_query} placeholder for LangChain
+        # LangChain will inject the actual text when chain.invoke({"user_query": ...}) is called
         final_parser_prompt = f"""You are an expert data extraction assistant.
     Based *only* on the information within the 'Provided Text' section below, extract the required information and structure it according to the 'JSON Schema'.
 
@@ -527,7 +530,7 @@ Only include URLs you are confident are official accounts for this specific podc
 
     Provided Text:
     ---
-    {combined_text_for_parsing}
+    {{user_query}}
     ---
 
     JSON Schema:
