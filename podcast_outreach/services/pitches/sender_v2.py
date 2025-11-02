@@ -252,6 +252,13 @@ class PitchSenderServiceV2:
             campaign_data, current_user, pitch_gen
         )
 
+        # Check immediately if no grant_id available (all accounts at capacity)
+        if not grant_id:
+            result["message"] = "No sending accounts available - all accounts at daily capacity limit"
+            result["no_accounts_available"] = True
+            logger.error(f"Cannot send pitch {pitch_id} - no available sending accounts")
+            return result
+
         if isinstance(grant_id, dict):
             # Account dict was returned (admin or campaign account)
             account_used = grant_id
@@ -270,7 +277,7 @@ class PitchSenderServiceV2:
                 sender_email = account_used['email_address']
                 sender_name = account_used.get('display_name') or account_used['email_address']
                 logger.info(f"Using campaign email account: {sender_email}")
-        else:
+        elif isinstance(grant_id, str):
             # Legacy: string grant_id returned (shouldn't happen after rotation changes)
             logger.warning(f"Received string grant_id (legacy path), attempting lookup...")
             try:
@@ -300,11 +307,12 @@ class PitchSenderServiceV2:
                 logger.warning(f"Error getting campaign email: {e}, using fallback")
                 sender_email = f"noreply@{campaign_data.get('campaign_id', 'system')}.podcastguestlaunch.com"
                 sender_name = campaign_data.get('campaign_name', 'Podcast Guest Launch')
-
-        if not grant_id:
-            result["message"] = "No Nylas grant ID available for sending"
+        else:
+            # Unexpected grant_id type (defensive programming)
+            result["message"] = f"Invalid grant_id type: {type(grant_id)}. Expected dict or str."
+            logger.error(f"Unexpected grant_id type for pitch {pitch_id}: {type(grant_id)}")
             return result
-        
+
         # Get recipient email - prefer pitch record's recipient_email, fallback to media contact_email
         recipient_email = pitch_record.get('recipient_email') or media_data.get('contact_email')
         if not recipient_email:

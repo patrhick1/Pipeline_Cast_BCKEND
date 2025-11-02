@@ -188,9 +188,11 @@ async def _handle_send_failure(pitch: dict, error_message: str):
     Handle pitch send failure with exponential backoff retry logic.
 
     Retry strategy:
-    - Attempt 1: Wait 1 minute
-    - Attempt 2: Wait 5 minutes
-    - Attempt 3: Wait 15 minutes
+    - Permanent failures (no accounts available): Mark as send_failed immediately
+    - Transient failures: Exponential backoff retry
+        - Attempt 1: Wait 1 minute
+        - Attempt 2: Wait 5 minutes
+        - Attempt 3: Wait 15 minutes
     - After 3 failed attempts: Mark as send_failed
 
     Args:
@@ -199,6 +201,31 @@ async def _handle_send_failure(pitch: dict, error_message: str):
     """
     pitch_id = pitch['pitch_id']
     current_retry_count = pitch.get('retry_count', 0)
+
+    # Check for permanent failure conditions that should not be retried
+    permanent_failure_indicators = [
+        "No sending accounts available",
+        "all accounts at daily capacity limit",
+        "no available sending accounts"
+    ]
+
+    is_permanent_failure = any(
+        indicator.lower() in error_message.lower()
+        for indicator in permanent_failure_indicators
+    )
+
+    if is_permanent_failure:
+        # This is a permanent failure - don't retry
+        logger.error(
+            f"Smart Send | Pitch {pitch_id} has permanent failure (no accounts available). "
+            f"Marking as send_failed immediately (no retry). Error: {error_message}"
+        )
+        await pitch_queries.update_pitch_in_db(pitch_id, {
+            "pitch_state": "send_failed",
+            "send_status": "failed_no_accounts",
+            "last_retry_at": datetime.now(timezone.utc)
+        })
+        return
 
     if current_retry_count >= MAX_RETRY_ATTEMPTS:
         # Max retries reached, mark as permanently failed
