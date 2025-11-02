@@ -256,7 +256,7 @@ class PitchSenderServiceV2:
         if not grant_id:
             result["message"] = "No sending accounts available - all accounts at daily capacity limit"
             result["no_accounts_available"] = True
-            logger.error(f"Cannot send pitch {pitch_id} - no available sending accounts")
+            logger.error(f"Cannot send pitch {pitch_record.get('pitch_id')} - no available sending accounts")
             return result
 
         if isinstance(grant_id, dict):
@@ -310,7 +310,7 @@ class PitchSenderServiceV2:
         else:
             # Unexpected grant_id type (defensive programming)
             result["message"] = f"Invalid grant_id type: {type(grant_id)}. Expected dict or str."
-            logger.error(f"Unexpected grant_id type for pitch {pitch_id}: {type(grant_id)}")
+            logger.error(f"Unexpected grant_id type for pitch {pitch_record.get('pitch_id')}: {type(grant_id)}")
             return result
 
         # Get recipient email - prefer pitch record's recipient_email, fallback to media contact_email
