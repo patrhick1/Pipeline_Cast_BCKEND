@@ -16,6 +16,10 @@ import os
 import json
 from typing import Tuple, Dict, Optional, List
 from datetime import datetime, timezone, timedelta
+from dotenv import load_dotenv
+
+# Load environment variables from .env file (if present)
+load_dotenv()
 
 from podcast_outreach.database.connection import get_db_pool
 from podcast_outreach.integrations.kickbox import KickboxClient
