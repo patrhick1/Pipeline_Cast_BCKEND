@@ -256,7 +256,13 @@ class PitchSenderServiceV2:
         if not grant_id:
             result["message"] = "No sending accounts available - all accounts at daily capacity limit"
             result["no_accounts_available"] = True
-            logger.error(f"Cannot send pitch {pitch_record.get('pitch_id')} - no available sending accounts")
+            result["should_retry"] = True  # This is a retryable condition, not a permanent failure
+            # Note: This should rarely happen due to pre-flight checks in smart_sender.py (lines 126-172)
+            # If it does occur, it's likely a race condition and should be retried
+            logger.warning(
+                f"Cannot send pitch {pitch_record.get('pitch_id')} - no available sending accounts. "
+                f"Pre-flight check may have missed this (race condition). Pitch will be retried."
+            )
             return result
 
         if isinstance(grant_id, dict):

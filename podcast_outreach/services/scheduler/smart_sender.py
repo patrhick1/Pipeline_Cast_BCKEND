@@ -9,6 +9,9 @@ from podcast_outreach.database.connection import get_db_pool
 from podcast_outreach.database.queries import campaigns as campaign_queries
 from podcast_outreach.database.queries import pitches as pitch_queries
 from podcast_outreach.database.queries import admin_global_settings as settings_queries
+from podcast_outreach.database.queries import admin_sending_accounts as admin_account_queries
+from podcast_outreach.database.queries import campaign_email_accounts as cea_queries
+from podcast_outreach.database.queries import client_profiles as client_profile_queries
 from podcast_outreach.services.pitches.sender_v2 import PitchSenderServiceV2
 from podcast_outreach.config import IS_PRODUCTION
 
@@ -120,6 +123,50 @@ async def run_smart_send_for_campaigns():
 
                 logger.info(f"Smart Send | Campaign {campaign_id} has a remaining quota of {remaining_quota} for today.")
 
+                # ===== PRE-FLIGHT: CHECK ACCOUNT AVAILABILITY BEFORE CLAIMING PITCHES =====
+                # This prevents destructive state changes when no sending accounts are available.
+                # Without this check, pitches get marked as 'sending', fail due to no accounts,
+                # and are permanently marked as 'send_failed', causing data loss.
+                has_available_accounts = False
+                account_check_details = []
+
+                # Determine if this is a premium campaign
+                person_id = campaign.get('person_id')
+                is_premium = False
+
+                if person_id:
+                    client_profile = await client_profile_queries.get_client_profile_by_person_id(person_id)
+                    is_premium = (client_profile and client_profile.get('plan_type') == 'paid_premium')
+
+                if is_premium:
+                    # Premium: ONLY use admin accounts (no fallback to campaign accounts)
+                    admin_account = await admin_account_queries.get_available_admin_sending_account()
+                    if admin_account:
+                        has_available_accounts = True
+                        account_check_details.append(f"admin account {admin_account['email_address']}")
+                    # If no admin account available, has_available_accounts remains False
+                    # Campaign will be skipped and retried next cycle
+                else:
+                    # Basic/Free: Check campaign accounts only
+                    campaign_account = await cea_queries.get_available_campaign_account(campaign_id)
+                    if campaign_account:
+                        has_available_accounts = True
+                        account_check_details.append(f"campaign account {campaign_account['email_address']}")
+
+                if not has_available_accounts:
+                    logger.warning(
+                        f"Smart Send | Campaign {campaign_id} SKIPPED - no sending accounts available "
+                        f"(all at daily capacity). Pitches remain in 'ready_to_send' state for next cycle. "
+                        f"This prevents permanent failures due to temporary capacity limits."
+                    )
+                    continue  # Skip to next campaign without touching pitches
+
+                logger.info(
+                    f"Smart Send | Pre-flight check PASSED for campaign {campaign_id} - "
+                    f"available: {', '.join(account_check_details)}"
+                )
+                # ===== END PRE-FLIGHT CHECK =====
+
                 # 4. Atomically claim pitches to send (prevents race conditions)
                 # This includes both new pitches (ready_to_send) and retry pitches (retry_pending)
                 # Limit to max 3 pitches per cycle to ensure fair distribution across campaigns
@@ -203,10 +250,14 @@ async def _handle_send_failure(pitch: dict, error_message: str):
     current_retry_count = pitch.get('retry_count', 0)
 
     # Check for permanent failure conditions that should not be retried
+    # NOTE: "No accounts available" is NOT a permanent failure - it's a temporary capacity issue.
+    # With pre-flight checks (lines 126-172), this should never happen. If it does (race condition),
+    # we should retry rather than permanently fail the pitch.
     permanent_failure_indicators = [
-        "No sending accounts available",
-        "all accounts at daily capacity limit",
-        "no available sending accounts"
+        "invalid email address",
+        "domain blocked",
+        "recipient rejected",
+        "authentication failed permanently"
     ]
 
     is_permanent_failure = any(
@@ -215,14 +266,14 @@ async def _handle_send_failure(pitch: dict, error_message: str):
     )
 
     if is_permanent_failure:
-        # This is a permanent failure - don't retry
+        # This is a true permanent failure (bad email, blocked domain, etc.) - don't retry
         logger.error(
-            f"Smart Send | Pitch {pitch_id} has permanent failure (no accounts available). "
+            f"Smart Send | Pitch {pitch_id} has permanent failure. "
             f"Marking as send_failed immediately (no retry). Error: {error_message}"
         )
         await pitch_queries.update_pitch_in_db(pitch_id, {
             "pitch_state": "send_failed",
-            "send_status": "failed_no_accounts",
+            "send_status": "failed_permanent",
             "last_retry_at": datetime.now(timezone.utc)
         })
         return
