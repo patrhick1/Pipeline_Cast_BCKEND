@@ -15,6 +15,7 @@ from podcast_outreach.config import IS_PRODUCTION
 logger = logging.getLogger(__name__)
 
 DAILY_SEND_LIMIT = 25
+MAX_PITCHES_PER_CYCLE = 3  # Ensures fair distribution across campaigns
 MAX_RETRY_ATTEMPTS = 3
 # Retry delays in minutes: 1 min, 5 min, 15 min
 RETRY_DELAYS = [1, 5, 15]
@@ -121,6 +122,7 @@ async def run_smart_send_for_campaigns():
 
                 # 4. Atomically claim pitches to send (prevents race conditions)
                 # This includes both new pitches (ready_to_send) and retry pitches (retry_pending)
+                # Limit to max 3 pitches per cycle to ensure fair distribution across campaigns
                 pitches_to_send = await conn.fetch(
                     """
                     UPDATE pitches
@@ -140,7 +142,7 @@ async def run_smart_send_for_campaigns():
                     RETURNING *;
                     """,
                     campaign_id,
-                    remaining_quota
+                    min(remaining_quota, MAX_PITCHES_PER_CYCLE)
                 )
 
                 if not pitches_to_send:

@@ -176,9 +176,12 @@ class EnrichmentOrchestrator:
                     if 'primary_email' in update_data: update_data['contact_email'] = update_data.pop('primary_email')
                     if 'rss_feed_url' in update_data: update_data['rss_url'] = update_data.pop('rss_feed_url')
 
+                    # Filter out None values to preserve existing data (especially social URLs)
+                    filtered_update = {k: v for k, v in update_data.items() if v is not None}
+
                     # Use confidence-aware update for core enrichment (API source, medium confidence)
                     await media_queries.update_media_with_confidence_check(
-                        media_id, update_data, source="api", confidence=0.85
+                        media_id, filtered_update, source="api", confidence=0.85
                     )
                     logger.info(f"Successfully ran core enrichment for new media_id: {media_id}")
                 else:
@@ -362,9 +365,13 @@ class EnrichmentOrchestrator:
                     update_data['contact_email'] = update_data.pop('primary_email')
                 if 'rss_feed_url' in update_data:
                     update_data['rss_url'] = update_data.pop('rss_feed_url')
-                
+
+                # Filter out None values to preserve existing data (especially social URLs)
+                # Enrichment agent returns None for fields it didn't search/update
+                filtered_update = {k: v for k, v in update_data.items() if v is not None}
+
                 # Update media with enriched data
-                await media_queries.update_media_enrichment_data(media_id, update_data)
+                await media_queries.update_media_enrichment_data(media_id, filtered_update)
                 logger.info(f"Core enrichment completed for media_id: {media_id}")
             
             # 2. Discover and enhance host names with confidence scores

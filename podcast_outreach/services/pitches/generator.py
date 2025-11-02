@@ -258,6 +258,120 @@ class PitchGeneratorService:
         """Convert double brace {{var}} to single brace {var} for LangChain compatibility."""
         return re.sub(r'\{\{(\w+)\}\}', r'{\1}', template_content)
 
+    async def _build_pitch_inputs(
+        self,
+        campaign_data: Dict[str, Any],
+        media_data: Dict[str, Any],
+        episode_data: Dict[str, Any],
+        pitch_type: str = "initial",
+        parent_pitch_gen_id: Optional[int] = None,
+        follow_up_delay_days: Optional[int] = None
+    ) -> Dict[str, Any]:
+        """
+        Build the input variables dictionary for pitch template rendering.
+        Shared logic used by both sequential and parallel pitch generation.
+        """
+        # Extract host names from media data
+        host_names_list = media_data.get('host_names', [])
+        host_name = host_names_list[0] if host_names_list else 'there'
+
+        # Get client name
+        client_name = campaign_data.get('client_name', '')
+        if not client_name:
+            logger.error(f"Client name not provided for campaign {campaign_data.get('campaign_id')}")
+            client_name = 'Guest'  # Emergency fallback only
+
+        # Extract talking points from campaign angles
+        campaign_angles = campaign_data.get('campaign_angles', '')
+        talking_points = self._extract_talking_points_from_angles(campaign_angles)
+
+        # Match angles to podcast content
+        matched_angle = self._match_angles_to_podcast(
+            campaign_angles,
+            campaign_data.get('campaign_keywords', []),
+            episode_data,
+            media_data
+        )
+
+        # Fetch and process media kit data
+        media_kit_data = await self._fetch_and_process_media_kit(campaign_data.get('campaign_id'))
+
+        # Calculate follow-up specific variables
+        days_since_last_email = 0
+        follow_up_number = 0
+        previous_context = "No previous contact with this podcast host."
+        context_guidelines = "This is the first contact with this podcast host. Use a standard introduction approach."
+        previous_email = ""
+
+        if pitch_type != "initial" and "follow_up" in pitch_type:
+            try:
+                follow_up_number = int(pitch_type.split("_")[-1])
+            except ValueError:
+                follow_up_number = 1
+
+            days_since_last_email = follow_up_delay_days if follow_up_delay_days else 3
+
+            if parent_pitch_gen_id:
+                parent_pitch = await pitch_gen_queries.get_pitch_generation_by_id(parent_pitch_gen_id)
+                if parent_pitch and parent_pitch.get('draft_text'):
+                    previous_email = parent_pitch.get('draft_text', '')
+                    previous_context = f"Previous email sent {days_since_last_email} days ago. Full content below."
+                else:
+                    previous_context = f"Previous email sent about {days_since_last_email} days ago introducing {client_name}."
+            else:
+                if follow_up_number == 1:
+                    previous_context = f"Initial pitch sent about {days_since_last_email} days ago introducing {client_name}."
+                else:
+                    previous_context = f"Previous follow-up sent about {days_since_last_email} days ago. This is follow-up #{follow_up_number}."
+
+            context_guidelines = f"This is follow-up #{follow_up_number}, scheduled {days_since_last_email} days after the previous email."
+
+        return {
+            # Podcast Information
+            "podcast_name": media_data.get('name', 'the podcast'),
+            "host_name": host_name,
+            "episode_title": episode_data.get('title', 'a recent episode'),
+            "episode_summary": episode_data.get('episode_summary', ''),
+            "ai_summary_of_best_episode": episode_data.get('ai_episode_summary', ''),
+            "latest_news_from_podcast": '',
+
+            # Client Information
+            "client_name": client_name,
+            "client_bio_summary": campaign_data.get('campaign_bio', ''),
+            "client_key_talking_point_1": talking_points[0],
+            "client_key_talking_point_2": talking_points[1],
+            "client_key_talking_point_3": talking_points[2],
+
+            # Pitch Details
+            "specific_pitch_angle": matched_angle,
+
+            # Media Kit Structured Data
+            "key_achievements": media_kit_data.get('key_achievements', ''),
+            "previous_appearances": media_kit_data.get('previous_appearances', ''),
+            "social_media_stats": media_kit_data.get('social_media_stats', ''),
+            "structured_talking_points": media_kit_data.get('structured_talking_points', ''),
+            "testimonials": media_kit_data.get('testimonials', ''),
+            "media_kit_url": media_kit_data.get('media_kit_url', ''),
+
+            # Context Awareness
+            "previous_context": previous_context,
+            "context_guidelines": context_guidelines,
+            "previous_email": previous_email,
+
+            # Follow-up specific variables
+            "days_since_last_email": days_since_last_email,
+            "follow_up_number": follow_up_number,
+
+            # Legacy compatibility
+            "pitch_topics": campaign_angles,
+            "client_bio": campaign_data.get('campaign_bio', ''),
+            "ai_summary": episode_data.get('ai_episode_summary', ''),
+            "guest_name": episode_data.get('guest_names', ''),
+            "campaign_angles": campaign_angles,
+            "client_bio_short": (campaign_data.get('campaign_bio', '')[:200] + "...") if len(campaign_data.get('campaign_bio', '')) > 200 else campaign_data.get('campaign_bio', ''),
+            "podcast_category": media_data.get('category', 'business')
+        }
+
     def _count_tokens(self, text: str) -> int:
         """
         Count tokens accurately using the appropriate tokenizer for the LLM.
@@ -370,122 +484,16 @@ class PitchGeneratorService:
         
         # Convert template format if needed
         pitch_template_content = self._convert_template_format(db_template['prompt_body'])
-        
-        # Extract host names from media data
-        host_names_list = media_data.get('host_names', [])
-        host_name = host_names_list[0] if host_names_list else 'there'
-        
-        # Get client name directly - all clients have their name in people table
-        # This should be fetched via JOIN with people table in the calling function
-        client_name = campaign_data.get('client_name', '')
-        if not client_name:
-            logger.error(f"Client name not provided for campaign {campaign_data.get('campaign_id')}")
-            client_name = 'Guest'  # Emergency fallback only
-        
-        # Extract talking points from campaign angles
-        campaign_angles = campaign_data.get('campaign_angles', '')
-        talking_points = self._extract_talking_points_from_angles(campaign_angles)
-        
-        # Match angles to podcast content
-        matched_angle = self._match_angles_to_podcast(
-            campaign_angles,
-            campaign_data.get('campaign_keywords', []),
-            episode_data,
-            media_data
+
+        # Build input variables using shared helper method
+        inputs = await self._build_pitch_inputs(
+            campaign_data=campaign_data,
+            media_data=media_data,
+            episode_data=episode_data,
+            pitch_type=pitch_type,
+            parent_pitch_gen_id=parent_pitch_gen_id,
+            follow_up_delay_days=follow_up_delay_days
         )
-
-        # Fetch and process media kit data
-        media_kit_data = await self._fetch_and_process_media_kit(campaign_data.get('campaign_id'))
-
-        # Calculate follow-up specific variables
-        # Default values for initial pitch
-        days_since_last_email = 0
-        follow_up_number = 0
-        previous_context = "No previous contact with this podcast host."
-        context_guidelines = "This is the first contact with this podcast host. Use a standard introduction approach."
-        previous_email = ""  # Will store the actual previous email content
-        
-        # If this is a follow-up, fetch previous email content and set appropriate values
-        if pitch_type != "initial" and "follow_up" in pitch_type:
-            # Extract follow-up number from pitch_type (e.g., "follow_up_1" -> 1)
-            try:
-                follow_up_number = int(pitch_type.split("_")[-1])
-            except ValueError:
-                follow_up_number = 1
-            
-            # Use the follow_up_delay_days for days_since_last_email
-            # This represents how many days after the previous email this follow-up will be sent
-            days_since_last_email = follow_up_delay_days if follow_up_delay_days else 3  # Default to 3 business days
-            
-            # Fetch the actual previous pitch content if parent_pitch_gen_id is provided
-            if parent_pitch_gen_id:
-                parent_pitch = await pitch_gen_queries.get_pitch_generation_by_id(parent_pitch_gen_id)
-                if parent_pitch and parent_pitch.get('draft_text'):
-                    previous_email = parent_pitch.get('draft_text', '')
-                    # Create context that includes the actual previous email
-                    previous_context = f"Previous email sent {days_since_last_email} days ago. Full content below."
-                else:
-                    # Fallback if we can't fetch the parent pitch
-                    previous_context = f"Previous email sent about {days_since_last_email} days ago introducing {client_name}."
-            else:
-                # If no parent_pitch_gen_id, try to find the previous pitch in sequence
-                if follow_up_number == 1:
-                    # For first follow-up, we should ideally have the initial pitch
-                    previous_context = f"Initial pitch sent about {days_since_last_email} days ago introducing {client_name}."
-                else:
-                    previous_context = f"Previous follow-up sent about {days_since_last_email} days ago. This is follow-up #{follow_up_number}."
-            
-            context_guidelines = f"This is follow-up #{follow_up_number}, scheduled {days_since_last_email} days after the previous email."
-
-        inputs = {
-            # Podcast Information
-            "podcast_name": media_data.get('name', 'the podcast'),
-            "host_name": host_name,
-            "episode_title": episode_data.get('title', 'a recent episode'),
-            "episode_summary": episode_data.get('episode_summary', ''),
-            "ai_summary_of_best_episode": episode_data.get('ai_episode_summary', ''),
-            "latest_news_from_podcast": '',  # TODO: Could be populated from recent episodes or social media
-            
-            # Client Information
-            "client_name": client_name,
-            "client_bio_summary": campaign_data.get('campaign_bio', ''),  # FULL BIO - NO TRUNCATION!
-            "client_key_talking_point_1": talking_points[0],
-            "client_key_talking_point_2": talking_points[1],
-            "client_key_talking_point_3": talking_points[2],
-            
-            # Pitch Details
-            "specific_pitch_angle": matched_angle,
-            # Removed media_kit_highlights - we already have key_achievements
-
-            # Media Kit Structured Data (NEW)
-            "key_achievements": media_kit_data.get('key_achievements', ''),
-            "previous_appearances": media_kit_data.get('previous_appearances', ''),
-            "social_media_stats": media_kit_data.get('social_media_stats', ''),
-            "structured_talking_points": media_kit_data.get('structured_talking_points', ''),
-            "testimonials": media_kit_data.get('testimonials', ''),
-            "media_kit_url": media_kit_data.get('media_kit_url', ''),
-
-            # Context Awareness
-            "previous_context": previous_context,
-            "context_guidelines": context_guidelines,
-            "previous_email": previous_email,  # The actual content of the previous email
-            
-            # Follow-up specific variables
-            "days_since_last_email": days_since_last_email,
-            "follow_up_number": follow_up_number,
-            
-            # Legacy compatibility
-            "pitch_topics": campaign_angles,
-            # Removed media_kit_content - deprecated, using structured media kit fields instead
-            "client_bio": campaign_data.get('campaign_bio', ''),
-            "ai_summary": episode_data.get('ai_episode_summary', ''),
-            "guest_name": episode_data.get('guest_names', ''),
-
-            # Additional placeholders for email templates
-            "campaign_angles": campaign_angles,  # For templates that use this directly
-            "client_bio_short": (campaign_data.get('campaign_bio', '')[:200] + "...") if len(campaign_data.get('campaign_bio', '')) > 200 else campaign_data.get('campaign_bio', ''),
-            "podcast_category": media_data.get('category', 'business')
-        }
  
         generated_email_body = None
         generated_subject_line = None
@@ -920,9 +928,95 @@ class PitchGeneratorService:
             result["status"] = "success"
             result["message"] = "Pitch generated and review task created successfully."
             return result
- 
+
         except Exception as e:
             logger.error(f"Overall error in pitch generation for match {match_id}: {e}", exc_info=True)
             result["message"] = f"An unhandled error occurred during pitch generation: {str(e)}"
             result["error_details"] = str(e)
             return result
+
+    async def generate_pitches_for_matches_parallel(
+        self,
+        match_requests: List[Dict[str, Any]],
+        progress_callback: Optional[callable] = None
+    ) -> Dict[str, Any]:
+        """
+        Generate pitches for multiple matches in parallel using AsyncAnthropic client.
+
+        This method delegates to the ParallelPitchGenerator service which implements:
+        - Concurrent API calls with semaphore control (15 in-flight max)
+        - Launch rate throttling (1.67 rps to stay within token limits)
+        - Automatic retry with exponential backoff for rate limit errors
+
+        Args:
+            match_requests: List of dicts with keys:
+                - match_id (required): The match suggestion ID
+                - pitch_template_id (optional): Template to use (default: "generic_pitch_v1")
+                - pitch_type (optional): Type of pitch (default: "initial")
+                - parent_pitch_gen_id (optional): Parent for follow-ups
+                - follow_up_delay_days (optional): Delay for follow-ups
+            progress_callback: Optional callback function for progress updates
+
+        Returns:
+            Summary dict with:
+                - total_requested: Number of pitches requested
+                - successful: Number of successful generations
+                - failed: Number of failed generations
+                - duplicates: Number of duplicate pitches (already exist)
+                - successful_pitches: List of successful results
+                - failed_pitches: List of failed results
+                - duplicate_pitches: List of duplicate results
+                - total_token_usage: Aggregated token usage
+                - elapsed_time_seconds: Total time taken
+                - average_time_per_pitch: Average time per pitch
+
+        Example:
+            >>> requests = [
+            ...     {"match_id": 1, "pitch_template_id": "generic_pitch_v1"},
+            ...     {"match_id": 2, "pitch_template_id": "generic_pitch_v1"},
+            ...     {"match_id": 3, "pitch_template_id": "custom_template"}
+            ... ]
+            >>> result = await generator_service.generate_pitches_for_matches_parallel(requests)
+            >>> print(f"Generated {result['successful']}/{result['total_requested']} pitches")
+        """
+        from podcast_outreach.services.pitches.parallel_generator import parallel_pitch_generator
+        from podcast_outreach.services.pitches.config import ENABLE_PARALLEL_GENERATION
+
+        # Feature flag check
+        if not ENABLE_PARALLEL_GENERATION:
+            logger.warning("Parallel generation disabled via config, using sequential fallback")
+            # Fall back to sequential generation
+            results = []
+            for req in match_requests:
+                result = await self.generate_pitch_for_match(
+                    match_id=req['match_id'],
+                    pitch_template_id=req.get('pitch_template_id', 'generic_pitch_v1'),
+                    pitch_type=req.get('pitch_type', 'initial'),
+                    parent_pitch_gen_id=req.get('parent_pitch_gen_id'),
+                    follow_up_delay_days=req.get('follow_up_delay_days')
+                )
+                results.append(result)
+
+            # Convert to summary format
+            successful = [r for r in results if r.get('status') == 'success']
+            failed = [r for r in results if r.get('status') != 'success']
+
+            return {
+                "total_requested": len(match_requests),
+                "successful": len(successful),
+                "failed": len(failed),
+                "duplicates": 0,
+                "successful_pitches": successful,
+                "failed_pitches": failed,
+                "duplicate_pitches": [],
+                "total_token_usage": {"input_tokens": 0, "output_tokens": 0},
+                "elapsed_time_seconds": 0,
+                "average_time_per_pitch": 0
+            }
+
+        # Use parallel generator
+        logger.info(f"Using parallel generation for {len(match_requests)} pitches")
+        return await parallel_pitch_generator.generate_batch_parallel(
+            match_requests=match_requests,
+            progress_callback=progress_callback
+        )
