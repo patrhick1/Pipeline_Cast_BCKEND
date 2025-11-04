@@ -26,7 +26,7 @@ class AnthropicService:
     def __init__(self):
         self.client = Anthropic(api_key=ANTHROPIC_API_KEY)
 
-    def create_message(self, prompt, model='claude-3-5-haiku-20241022', 
+    def create_message(self, prompt, model='claude-haiku-4-5', 
                        workflow="unknown", podcast_id: Optional[str] = None,
                        max_retries=3, initial_retry_delay=2):
         """

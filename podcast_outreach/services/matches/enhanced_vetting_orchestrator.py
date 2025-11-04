@@ -535,12 +535,12 @@ class EnhancedVettingOrchestrator:
             except QuotaExceededError as e:
                 logger.warning(f"Match creation blocked due to quota limit for campaign {discovery['campaign_id']}: {e}")
                 # Mark vetting as completed but don't create match
-                await cmd_queries.update_vetting_status(
+                await cmd_queries.update_vetting_results(
                     discovery['id'],
-                    'completed',
                     vetting_results['vetting_score'],
                     vetting_results.get('vetting_reasoning', ''),
-                    vetting_results.get('criteria_met', {})
+                    vetting_results.get('vetting_criteria_met', {}),
+                    'completed'
                 )
                 return False  # Quota exceeded prevents match creation
 
