@@ -1181,15 +1181,16 @@ async def search_media_by_keywords(keywords: List[str], limit: int = 20) -> List
     logger.debug(f"Processed tsquery: {tsquery_str} from keywords: {keywords}")
 
     query = """
-    SELECT 
-        media_id, 
-        name, 
+    SELECT
+        media_id,
+        name,
         description,
         ai_description,
         image_url,
         website,
         host_names,
         source_api,
+        total_reach,
         ts_rank_cd(to_tsvector('english', coalesce(name, '') || ' ' || coalesce(description, '') || ' ' || coalesce(ai_description, '')), to_tsquery('english', $1)) AS rank
     FROM media
     WHERE to_tsvector('english', coalesce(name, '') || ' ' || coalesce(description, '') || ' ' || coalesce(ai_description, '')) @@ to_tsquery('english', $1)

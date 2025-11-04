@@ -7,6 +7,7 @@ from typing import List, Dict, Any, Optional
 from podcast_outreach.services.discovery.standalone_discovery_service import StandaloneDiscoveryService
 from podcast_outreach.services.ai.gemini_client import GeminiService
 from podcast_outreach.api.dependencies import get_api_key
+from podcast_outreach.utils.reach_calculator import calculate_reach_range
 
 router = APIRouter(
     prefix="/v1/discovery",
@@ -29,6 +30,10 @@ class PodcastResult(BaseModel):
     website: str | None = None
     host_names: List[str] | None = []
     source_api: str | None = None
+    total_reach: int | None = None
+    reach_estimate_min: int | None = None
+    reach_estimate_max: int | None = None
+    reach_category: str | None = None
 
 class DiscoveryResponse(BaseModel):
     results: List[PodcastResult]
@@ -61,9 +66,29 @@ async def search_podcasts(request: DiscoveryRequest):
             enable_external=request.enable_external
         )
 
-        # Format results into the Pydantic response model
-        formatted_results = [PodcastResult(**podcast) for podcast in search_results]
-        
+        # Format results into the Pydantic response model with reach calculations
+        formatted_results = []
+        for podcast in search_results:
+            # Calculate reach estimates if total_reach is available
+            reach_min, reach_max, reach_cat = None, None, None
+            if podcast.get("total_reach"):
+                reach_min, reach_max, reach_cat = calculate_reach_range(podcast["total_reach"])
+
+            formatted_results.append(PodcastResult(
+                media_id=podcast["media_id"],
+                name=podcast["name"],
+                description=podcast.get("description"),
+                ai_description=podcast.get("ai_description"),
+                image_url=podcast.get("image_url"),
+                website=podcast.get("website"),
+                host_names=podcast.get("host_names", []),
+                source_api=podcast.get("source_api"),
+                total_reach=podcast.get("total_reach"),
+                reach_estimate_min=reach_min,
+                reach_estimate_max=reach_max,
+                reach_category=reach_cat
+            ))
+
         return DiscoveryResponse(
             results=formatted_results,
             total_found=len(formatted_results)
