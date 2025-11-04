@@ -30,6 +30,7 @@ class PodcastResult(BaseModel):
     website: str | None = None
     host_names: List[str] | None = []
     source_api: str | None = None
+    audience_size: int | None = None
     total_reach: int | None = None
     reach_estimate_min: int | None = None
     reach_estimate_max: int | None = None
@@ -83,6 +84,7 @@ async def search_podcasts(request: DiscoveryRequest):
                 website=podcast.get("website"),
                 host_names=podcast.get("host_names", []),
                 source_api=podcast.get("source_api"),
+                audience_size=podcast.get("audience_size"),
                 total_reach=podcast.get("total_reach"),
                 reach_estimate_min=reach_min,
                 reach_estimate_max=reach_max,

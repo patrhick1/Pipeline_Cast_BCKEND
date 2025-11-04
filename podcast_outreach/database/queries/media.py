@@ -1191,6 +1191,7 @@ async def search_media_by_keywords(keywords: List[str], limit: int = 20) -> List
         host_names,
         source_api,
         total_reach,
+        audience_size,
         ts_rank_cd(to_tsvector('english', coalesce(name, '') || ' ' || coalesce(description, '') || ' ' || coalesce(ai_description, '')), to_tsquery('english', $1)) AS rank
     FROM media
     WHERE to_tsvector('english', coalesce(name, '') || ' ' || coalesce(description, '') || ' ' || coalesce(ai_description, '')) @@ to_tsquery('english', $1)
