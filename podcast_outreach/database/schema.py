@@ -1804,6 +1804,51 @@ def create_banned_ips_table(conn):
     print("Table BANNED_IPS created/ensured.")
     apply_timestamp_update_trigger(conn, "banned_ips")
 
+def create_contact_submissions_table(conn):
+    """Create contact_submissions table for public contact form"""
+    sql_statement = """
+    CREATE TABLE IF NOT EXISTS contact_submissions (
+        id SERIAL PRIMARY KEY,
+        name VARCHAR(255) NOT NULL,
+        email VARCHAR(255) NOT NULL,
+        category VARCHAR(100) NOT NULL,  -- e.g., 'General Inquiry', 'Technical Support', 'Billing', etc.
+        subject VARCHAR(500) NOT NULL,
+        message TEXT NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+        status VARCHAR(50) DEFAULT 'new' NOT NULL CHECK (status IN ('new', 'in_progress', 'resolved', 'closed')),
+        metadata JSONB DEFAULT '{}'::jsonb,  -- For IP address, referrer, user agent, etc.
+        updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
+    );
+
+    -- Index for email lookups (support team searching by submitter)
+    CREATE INDEX IF NOT EXISTS idx_contact_submissions_email
+        ON contact_submissions(email);
+
+    -- Index for chronological sorting (most recent first)
+    CREATE INDEX IF NOT EXISTS idx_contact_submissions_created_at
+        ON contact_submissions(created_at DESC);
+
+    -- Index for filtering by status
+    CREATE INDEX IF NOT EXISTS idx_contact_submissions_status
+        ON contact_submissions(status);
+
+    -- Index for category analytics
+    CREATE INDEX IF NOT EXISTS idx_contact_submissions_category
+        ON contact_submissions(category);
+
+    COMMENT ON TABLE contact_submissions IS
+        'Stores contact form submissions from the public website. Used for customer support and inquiries.';
+    COMMENT ON COLUMN contact_submissions.category IS
+        'Type of inquiry: General Inquiry, Technical Support, Billing, Partnership, Feature Request, Bug Report, Other';
+    COMMENT ON COLUMN contact_submissions.status IS
+        'Processing status: new (unread), in_progress (being handled), resolved (issue fixed), closed (completed)';
+    COMMENT ON COLUMN contact_submissions.metadata IS
+        'JSON metadata: {"ip": "192.168.1.1", "user_agent": "...", "referrer": "...", "submitted_from": "contact_page"}';
+    """
+    execute_sql(conn, sql_statement)
+    print("Table CONTACT_SUBMISSIONS created/ensured.")
+    apply_timestamp_update_trigger(conn, "contact_submissions")
+
 def drop_all_tables(conn):
     """Drops all known tables in the database, in an order suitable for dependencies if CASCADE is not fully effective."""
     # Order for dropping: from tables that are referenced by others to tables that are not, 
@@ -1950,6 +1995,8 @@ def create_all_tables():
         create_prompt_templates_table(conn) # For prompt versioning
         # Create security tables
         create_banned_ips_table(conn) # For IP ban management
+        # Create contact form table
+        create_contact_submissions_table(conn) # For public contact form submissions
 
         print("All tables checked/created successfully.")
     except psycopg2.Error as e:

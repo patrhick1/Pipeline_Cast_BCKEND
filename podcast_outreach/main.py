@@ -53,6 +53,8 @@ from starlette.middleware.sessions import SessionMiddleware # Import SessionMidd
 from podcast_outreach.api.routers import campaigns, matches, media, pitches, tasks, auth, people,webhooks, ai_usage, review_tasks, placements, users, dashboard, client, media_kits, pitch_templates,storage as storage_router, episodes as episodes_router, scheduler as scheduler_router, billing, chatbot
 # Add the new public_lead_magnet router import
 from podcast_outreach.api.routers import public_lead_magnet
+# Add contact form router for public contact submissions
+from podcast_outreach.api.routers import contact
 # Add notifications router for real-time updates
 from podcast_outreach.api.routers import notifications
 # Add OAuth router for social authentication
@@ -328,6 +330,7 @@ app.include_router(pitch_templates.router)
 app.include_router(episodes_router.router)
 app.include_router(scheduler_router.router)
 app.include_router(public_lead_magnet.router)
+app.include_router(contact.router)
 app.include_router(notifications.router)
 app.include_router(billing.router)
 app.include_router(oauth.router)
