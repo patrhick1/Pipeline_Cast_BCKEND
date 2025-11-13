@@ -668,7 +668,8 @@ async def get_placement_status_analytics(
             # 5. Get conversion funnel (typical status progression)
             funnel_query = f"""
             SELECT
-                COUNT(DISTINCT CASE WHEN sh.new_status IN ('responded', 'interested') THEN p.placement_id END) as contacted,
+                COUNT(DISTINCT CASE WHEN sh.new_status = 'responded' THEN p.placement_id END) as responded,
+                COUNT(DISTINCT CASE WHEN sh.new_status = 'interested' THEN p.placement_id END) as interested,
                 COUNT(DISTINCT CASE WHEN sh.new_status = 'scheduled' THEN p.placement_id END) as confirmed,
                 COUNT(DISTINCT CASE WHEN sh.new_status = 'recorded' THEN p.placement_id END) as recorded,
                 COUNT(DISTINCT CASE WHEN sh.new_status = 'published' THEN p.placement_id END) as published,
@@ -724,18 +725,20 @@ async def get_placement_status_analytics(
         
         # Format funnel
         funnel = {
-            'contacted': funnel_result['contacted'] if funnel_result else 0,
+            'responded': funnel_result['responded'] if funnel_result else 0,
+            'interested': funnel_result['interested'] if funnel_result else 0,
             'confirmed': funnel_result['confirmed'] if funnel_result else 0,
             'recorded': funnel_result['recorded'] if funnel_result else 0,
             'published': funnel_result['published'] if funnel_result else 0,
             'paid': funnel_result['paid'] if funnel_result else 0
         }
 
-        # Calculate conversion rates
-        if funnel['contacted'] > 0:
-            funnel['confirmation_rate'] = round((funnel['confirmed'] / funnel['contacted']) * 100, 2)
-            funnel['recording_rate'] = round((funnel['recorded'] / funnel['contacted']) * 100, 2)
-            funnel['publish_rate'] = round((funnel['published'] / funnel['contacted']) * 100, 2)
+        # Calculate conversion rates (all based on 'responded' as baseline)
+        if funnel['responded'] > 0:
+            funnel['interest_rate'] = round((funnel['interested'] / funnel['responded']) * 100, 2)
+            funnel['confirmation_rate'] = round((funnel['confirmed'] / funnel['responded']) * 100, 2)
+            funnel['recording_rate'] = round((funnel['recorded'] / funnel['responded']) * 100, 2)
+            funnel['publish_rate'] = round((funnel['published'] / funnel['responded']) * 100, 2)
         
         return {
             'period': period,

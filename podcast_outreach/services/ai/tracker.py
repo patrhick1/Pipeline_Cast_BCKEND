@@ -54,6 +54,10 @@ COST_RATES = {
         'output': 0
     },
     # Anthropic models
+    'claude-haiku-4-5': {
+        'input': 0.00025,  # Per 1K input tokens
+        'output': 0.00125  # Per 1K output tokens
+    },
     'claude-3-5-haiku-20241022': {
         'input': 0.00025,  # Per 1K input tokens
         'output': 0.00125  # Per 1K output tokens
