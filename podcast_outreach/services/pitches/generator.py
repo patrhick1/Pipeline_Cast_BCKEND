@@ -675,6 +675,7 @@ class PitchGeneratorService:
                 5. RELEVANT to the host's interests or recent discussions
 
                 Good examples:
+                - "Great episode on [specific topic]!"
                 - "Re: Your episode on [specific topic] + my take"
                 - "Quick thought on your [guest name] interview"
                 - "[Specific insight] for [podcast name] listeners"
