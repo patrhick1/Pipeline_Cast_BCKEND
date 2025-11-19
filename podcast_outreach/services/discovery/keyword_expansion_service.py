@@ -405,37 +405,39 @@ class KeywordExpansionService:
                 items_to_promote = promo.get('itemsToPromote', '')
 
         # Build context
+        # Note: Gemini 2.0 Flash supports 1M tokens (~4M chars), so we can be generous with context
         context = f"""
 # Campaign Context for Keyword Expansion
 
 ## Campaign Information
-**Bio**: {bio[:500]}...
+**Bio**: {bio[:2000]}{"..." if len(bio) > 2000 else ""}
 
-**Angles**: {angles[:500]}...
+**Angles** (ALL positioning angles - HIGH PRIORITY):
+{angles[:10000]}{"..." if len(angles) > 10000 else ""}
 
-**Ideal Podcast Description**: {ideal_description[:500]}...
+**Ideal Podcast Description**: {ideal_podcast_description}
 
 ## Client's Expertise & Professional Focus
 **Areas of Expertise**: {expertise}
 
-**About Their Work**: {about_work[:300] if about_work else 'Not provided'}...
+**About Their Work**: {about_work[:1000] if about_work else 'Not provided'}{"..." if about_work and len(about_work) > 1000 else ""}
 
-**Key Achievements**: {achievements[:300] if achievements else 'Not provided'}...
+**Key Achievements**: {achievements[:1000] if achievements else 'Not provided'}{"..." if achievements and len(achievements) > 1000 else ""}
 
 ## Client's Preferred Topics (HIGH PRIORITY - What They Want to Discuss)
-**Suggested Topics**: {preferred_topics[:400] if preferred_topics else 'Not provided'}
+**Suggested Topics**: {preferred_topics[:2000] if preferred_topics else 'Not provided'}{"..." if preferred_topics and len(preferred_topics) > 2000 else ""}
 
-**Key Stories & Messages**: {key_messages[:400] if key_messages else 'Not provided'}
+**Key Stories & Messages**: {key_messages[:2000] if key_messages else 'Not provided'}{"..." if key_messages and len(key_messages) > 2000 else ""}
 
 ## Ideal Interview Topics
-**Questions They Love to Be Asked**: {love_to_be_asked[:300] if love_to_be_asked else 'Not provided'}
+**Questions They Love to Be Asked**: {love_to_be_asked[:1500] if love_to_be_asked else 'Not provided'}{"..." if love_to_be_asked and len(love_to_be_asked) > 1500 else ""}
 
-**Frequently Asked Questions**: {frequent_questions[:300] if frequent_questions else 'Not provided'}
+**Frequently Asked Questions**: {frequent_questions[:1500] if frequent_questions else 'Not provided'}{"..." if frequent_questions and len(frequent_questions) > 1500 else ""}
 
 ## Additional Context
-**Notable Stats/Achievements**: {notable_stats[:200] if notable_stats else 'Not provided'}
+**Notable Stats/Achievements**: {notable_stats[:800] if notable_stats else 'Not provided'}{"..." if notable_stats and len(notable_stats) > 800 else ""}
 
-**Items to Promote**: {items_to_promote[:200] if items_to_promote else 'Not provided'}
+**Items to Promote**: {items_to_promote[:800] if items_to_promote else 'Not provided'}{"..." if items_to_promote and len(items_to_promote) > 800 else ""}
 
 ## Previous Discovery Keywords (Round {success_analysis.get('expansion_count', 0)})
 {', '.join(previous_keywords[:30])}
