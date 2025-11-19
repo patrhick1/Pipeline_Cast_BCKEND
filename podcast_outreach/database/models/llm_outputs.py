@@ -35,10 +35,32 @@ class LLMQualityVettingOutput(BaseModel):
 class EpisodeAnalysisOutput(BaseModel):
     """
     Pydantic model for structured output from an LLM when analyzing episode content
-    to identify hosts, guests, themes, and keywords.
+    to identify hosts, guests, themes, keywords, and quality metrics.
     """
     host_names_identified: Optional[List[str]] = Field(None, description="Names of the hosts identified in the episode content.")
     guest_names_identified: Optional[List[str]] = Field(None, description="Names of the guests identified in the episode content.")
     episode_themes: Optional[List[str]] = Field(None, description="Key themes or topics discussed in the episode.")
     episode_keywords: Optional[List[str]] = Field(None, description="Important keywords extracted from the episode content.")
     ai_analysis_summary: Optional[str] = Field(None, description="A brief summary of the AI's findings or overall analysis of the episode content.")
+
+    # Quality Assessment Fields
+    guest_caliber_score: Optional[int] = Field(
+        None,
+        ge=0,
+        le=100,
+        description="Guest expertise level (0-100) based on depth of knowledge, use of frameworks/metrics, clarity, and relevance. Score 50 if no guest present."
+    )
+    guest_caliber_rationale: Optional[str] = Field(
+        None,
+        description="2-3 sentences explaining the guest caliber score, highlighting specific strengths or weaknesses observed in the episode."
+    )
+    host_professionalism_score: Optional[int] = Field(
+        None,
+        ge=0,
+        le=100,
+        description="Host professionalism (0-100) based on preparation, question quality, interview flow, and professional presentation."
+    )
+    host_professionalism_rationale: Optional[str] = Field(
+        None,
+        description="2-3 sentences explaining the host professionalism score, noting preparation quality and interview technique."
+    )

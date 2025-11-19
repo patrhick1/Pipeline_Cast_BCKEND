@@ -1481,3 +1481,97 @@ async def get_media_by_itunes_id(itunes_id: str, pool: Optional[asyncpg.Pool] = 
         except Exception as e:
             logger.exception(f"Error fetching media by iTunes ID {itunes_id}: {e}")
             raise
+
+
+async def update_media_quality_aggregates(
+    media_id: int,
+    average_guest_caliber: Optional[float] = None,
+    average_professionalism: Optional[float] = None,
+    content_depth: Optional[str] = None,
+    quality_sample_size: Optional[int] = None,
+    pool: Optional[asyncpg.Pool] = None
+) -> Optional[Dict[str, Any]]:
+    """
+    Update quality aggregate fields for a media/podcast.
+
+    Args:
+        media_id: The media ID to update
+        average_guest_caliber: Average guest caliber score (0-100) across analyzed episodes
+        average_professionalism: Average host professionalism score (0-100) across analyzed episodes
+        content_depth: Content depth tier ('high', 'medium', 'low') based on average_guest_caliber
+        quality_sample_size: Number of episodes used to calculate aggregates
+        pool: Optional database connection pool
+
+    Returns:
+        Dictionary with updated media data, or None if media not found
+
+    Example:
+        >>> result = await update_media_quality_aggregates(
+        ...     media_id=123,
+        ...     average_guest_caliber=78.5,
+        ...     average_professionalism=82.3,
+        ...     content_depth='high',
+        ...     quality_sample_size=10
+        ... )
+    """
+    # Build dynamic update query based on provided parameters
+    update_fields = []
+    params = [media_id]
+    param_counter = 2
+
+    if average_guest_caliber is not None:
+        update_fields.append(f"average_guest_caliber = ${param_counter}")
+        params.append(average_guest_caliber)
+        param_counter += 1
+
+    if average_professionalism is not None:
+        update_fields.append(f"average_professionalism = ${param_counter}")
+        params.append(average_professionalism)
+        param_counter += 1
+
+    if content_depth is not None:
+        update_fields.append(f"content_depth = ${param_counter}")
+        params.append(content_depth)
+        param_counter += 1
+
+    if quality_sample_size is not None:
+        update_fields.append(f"quality_sample_size = ${param_counter}")
+        params.append(quality_sample_size)
+        param_counter += 1
+
+    # If no fields to update, return current data
+    if not update_fields:
+        logger.warning(f"No quality aggregate fields provided for media {media_id}")
+        return await get_media_by_id(media_id, pool=pool)
+
+    query = f"""
+    UPDATE media
+    SET {', '.join(update_fields)}
+    WHERE media_id = $1
+    RETURNING *;
+    """
+
+    if pool is None:
+        pool = await get_db_pool()
+
+    async with pool.acquire() as conn:
+        try:
+            row = await conn.fetchrow(query, *params)
+
+            if not row:
+                logger.warning(f"Media {media_id} not found during quality aggregate update")
+                return None
+
+            logger.info(
+                f"Updated quality aggregates for media {media_id}: "
+                f"guest_caliber={average_guest_caliber}, "
+                f"professionalism={average_professionalism}, "
+                f"content_depth={content_depth}, "
+                f"sample_size={quality_sample_size}"
+            )
+
+            return dict(row)
+
+        except Exception as e:
+            logger.exception(f"Error updating quality aggregates for media {media_id}: {e}")
+            raise

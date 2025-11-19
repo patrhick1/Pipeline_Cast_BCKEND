@@ -49,7 +49,9 @@ class EnhancedVettingAgent:
         
         # Extract all relevant fields
         profile = {
+            'client_name': campaign_data.get('client_name', ''),  # From people.full_name via JOIN
             'ideal_podcast_description': campaign_data.get('ideal_podcast_description', ''),
+            'campaign_angles': campaign_data.get('campaign_angles', ''),  # Client's positioning/angles
             'expertise_topics': [],
             'suggested_topics': [],
             'key_messages': [],
@@ -178,7 +180,9 @@ class EnhancedVettingAgent:
         """
         
         # Build the client profile details
-        profile_details = f"""- Ideal Podcast Description: {client_profile['ideal_podcast_description']}
+        profile_details = f"""- Client Name: {client_profile.get('client_name', 'Client')}
+        - Campaign Angles: {client_profile.get('campaign_angles', 'Not specified')}
+        - Ideal Podcast Description: {client_profile['ideal_podcast_description']}
         - Expertise Topics: {', '.join(client_profile['expertise_topics'][:10])}
         - Suggested Discussion Topics: {', '.join(client_profile['suggested_topics'][:10])}
         - Key Messages: {'; '.join(client_profile['key_messages'][:3])}
@@ -220,7 +224,13 @@ class EnhancedVettingAgent:
             f"Social Followers: Twitter={media_record.get('twitter_followers')}, LinkedIn={media_record.get('linkedin_followers')}",
             f"Quality Score: {media_record.get('quality_score')}",
             f"Publishing Frequency: {media_record.get('publishing_frequency')}",
-            f"Average Episode Length: {media_record.get('average_episode_length')} minutes"
+            f"Average Episode Length: {media_record.get('average_episode_length')} minutes",
+            "",
+            "=== CONTENT QUALITY METRICS ===",
+            f"Average Guest Caliber: {media_record.get('average_guest_caliber', 'Not yet calculated')} / 100" if media_record.get('average_guest_caliber') else "Average Guest Caliber: Not yet calculated",
+            f"Average Host Professionalism: {media_record.get('average_professionalism', 'Not yet calculated')} / 100" if media_record.get('average_professionalism') else "Average Host Professionalism: Not yet calculated",
+            f"Content Depth Tier: {media_record.get('content_depth', 'unknown').upper()}" if media_record.get('content_depth') else "Content Depth Tier: Unknown",
+            f"Quality Sample Size: {media_record.get('quality_sample_size', 0)} episodes analyzed"
         ]
 
         # Episode analysis with more detail
@@ -299,9 +309,25 @@ class EnhancedVettingAgent:
         {user_query}
 
         IMPORTANT SCORING GUIDELINES:
-        1. BE GENEROUS - We want to surface opportunities, not be overly restrictive
-        2. If audience metrics are missing (NULL), assume they're acceptable and focus on content
-        3. Use this ADJUSTED scoring scale:
+
+        1. CONTENT QUALITY SIGNALS - Pay special attention to:
+           - Average Guest Caliber: 75+ indicates expert-level guests with deep knowledge
+           - Average Host Professionalism: 75+ indicates skilled interviewing and preparation
+           - Content Depth 'high': In-depth, expert-level discussions (very valuable)
+           - Content Depth 'medium': Professional discussions (good fit)
+           - Content Depth 'low': Surface-level discussions (may not be ideal)
+           These metrics are based on actual episode analysis and provide reliable quality signals.
+
+        2. CAMPAIGN ALIGNMENT:
+           - Campaign Angles show the client's preferred positioning and messaging approach
+           - Evaluate if the podcast's style and audience align with these campaign angles
+           - Consider how the podcast could amplify the campaign's strategic direction
+
+        3. BE GENEROUS - We want to surface opportunities, not be overly restrictive
+
+        4. If audience metrics are missing (NULL), assume they're acceptable and focus on content
+
+        5. Use this ADJUSTED scoring scale:
            - 0-20: No alignment or completely wrong fit
            - 21-40: Limited alignment, major topic mismatch
            - 41-60: Moderate alignment, some good overlap but gaps exist
@@ -309,23 +335,23 @@ class EnhancedVettingAgent:
            - 76-85: Strong alignment, excellent topic match
            - 86-95: Near-perfect alignment (reserve for exceptional matches)
            - 96-100: Perfect alignment (extremely rare, only for exact matches)
-        
-        4. DEFAULT ASSUMPTIONS when data is missing:
+
+        6. DEFAULT ASSUMPTIONS when data is missing:
            - If no audience size data → assume it's appropriate for the client
            - If no social media data → focus on content quality instead
            - If no ratings → evaluate based on description and episode titles
            - If no publishing frequency → check if they have recent episodes
-        
-        5. TOPIC MATCHING is MOST important:
+
+        7. TOPIC MATCHING is MOST important:
            - Strong topic match alone should score 70-85
            - Even partial topic overlap should score 50-70
            - Give extra points for conceptual alignment, not just keyword matches
-        
-        6. Be encouraging - if a podcast could potentially work, lean toward higher scores
+
+        8. Be encouraging - if a podcast could potentially work, lean toward higher scores
 
         Additionally, provide:
         - A topic_match_analysis (100-150 words): Brief analysis of topic alignment with client's expertise
-        - A final_summary (80-110 words): Comprehensive assessment of overall fit explaining the score
+        - A final_summary (80-110 words): Comprehensive assessment of overall fit explaining the score. PERSONALIZE this by mentioning the client by name.
         
         IMPORTANT LENGTH REQUIREMENTS:
         - final_summary MUST be between 80-110 words - no more, no less
@@ -336,7 +362,11 @@ class EnhancedVettingAgent:
         """
         
         # Build the analysis context
-        context = f"""**Client's Expertise Areas:**
+        context = f"""**Client Profile:**
+        - Client Name: {client_profile.get('client_name', 'Client')}
+        - Campaign Angles: {client_profile.get('campaign_angles', 'Not specified')}
+
+        **Client's Expertise Areas:**
         - Primary Expertise: {', '.join(client_profile['expertise_topics'][:10])}
         - Suggested Topics: {', '.join(client_profile['suggested_topics'][:10])}
         - Content Themes: {', '.join(client_profile['content_themes'][:5])}

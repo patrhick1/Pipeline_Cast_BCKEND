@@ -82,11 +82,50 @@ class MediaAnalyzerService:
             {user_query}
 
             Based *only* on the provided content, identify the following:
+
             1.  **Host Names**: List the full names of any hosts explicitly mentioned or clearly identifiable as hosts.
+
             2.  **Guest Names**: List the full names of any guests explicitly mentioned or clearly identifiable as guests.
+
             3.  **Episode Themes**: List 3-5 overarching themes or main topics discussed in the episode.
+
             4.  **Episode Keywords**: List 5-10 specific keywords or key phrases relevant to the episode's content.
+
             5.  **AI Analysis Summary**: Provide a very brief (1-2 sentences) summary of your overall findings or the episode's main focus.
+
+            6.  **Guest Caliber Score**: Rate the guest's expertise level on a scale of 0-100 based on:
+                - Depth of knowledge demonstrated (use of specific examples, case studies, data)
+                - Professional frameworks, methodologies, or metrics mentioned
+                - Clarity and precision of explanations
+                - Relevance and authority in their stated field
+                - Quality of insights provided (actionable vs. generic advice)
+
+                Scoring Guidelines:
+                - 80-100: Expert level - Deep insights, specific frameworks, data-driven, clear authority
+                - 60-79: Professional - Solid knowledge, some specifics, credible insights
+                - 40-59: Competent - General knowledge, few specifics, basic insights
+                - 20-39: Novice - Surface-level discussion, generic advice, limited depth
+                - 0-19: Questionable - Unclear expertise, speculative, or promotional
+
+                **If no guest is present (solo host episode), score 50 by default.**
+
+            7.  **Guest Caliber Rationale**: Provide 2-3 sentences explaining the score. Cite specific examples from the episode that support your assessment (e.g., "Guest demonstrated deep expertise by discussing specific conversion rate optimization frameworks and sharing data from 50+ client implementations").
+
+            8.  **Host Professionalism Score**: Rate the host's professionalism on a scale of 0-100 based on:
+                - Preparation quality (researched guest, thoughtful questions)
+                - Question quality (open-ended, probing, avoids yes/no questions)
+                - Interview flow (smooth transitions, good pacing, minimal interruptions)
+                - Professional presentation (clear audio, minimal filler words, respectful tone)
+                - Ability to draw out insights from guest
+
+                Scoring Guidelines:
+                - 80-100: Highly professional - Exceptional preparation, skilled interviewing, smooth flow
+                - 60-79: Professional - Good preparation, solid questions, decent flow
+                - 40-59: Adequate - Basic preparation, acceptable questions, some flow issues
+                - 20-39: Developing - Limited preparation, weak questions, choppy flow
+                - 0-19: Unprofessional - Poor preparation, inappropriate questions, disorganized
+
+            9.  **Host Professionalism Rationale**: Provide 2-3 sentences explaining the score. Note specific strengths or weaknesses in the host's approach (e.g., "Host demonstrated strong preparation with detailed questions about the guest's latest book, maintained excellent flow, but interrupted several times during key insights").
 
             If a piece of information is not explicitly present or clearly inferable from the provided text, output `null` or an empty list for that field.
             Do not invent information.
@@ -122,30 +161,37 @@ class MediaAnalyzerService:
                 await episode_queries.update_episode_analysis_data(episode_id, ai_analysis_done=True)
                 return result
 
-            # Prepare data for database update
-            update_data = {
-                "host_names": structured_analysis_output.host_names_identified,
-                "guest_names": structured_analysis_output.guest_names_identified,
-                "episode_themes": structured_analysis_output.episode_themes,
-                "episode_keywords": structured_analysis_output.episode_keywords,
-                "ai_analysis_done": True # Mark as analyzed
-            }
+            # Extract quality scores from structured output
+            guest_caliber_score = structured_analysis_output.guest_caliber_score
+            guest_caliber_rationale = structured_analysis_output.guest_caliber_rationale
+            host_professionalism_score = structured_analysis_output.host_professionalism_score
+            host_professionalism_rationale = structured_analysis_output.host_professionalism_rationale
 
-            # Update the episode record in the database
+            # Update the episode record in the database with quality scores
             updated_episode = await episode_queries.update_episode_analysis_data(
                 episode_id=episode_id,
-                host_names=update_data["host_names"],
-                guest_names=update_data["guest_names"],
-                episode_themes=update_data["episode_themes"],
-                episode_keywords=update_data["episode_keywords"],
-                ai_analysis_done=update_data["ai_analysis_done"]
+                host_names=structured_analysis_output.host_names_identified,
+                guest_names=structured_analysis_output.guest_names_identified,
+                episode_themes=structured_analysis_output.episode_themes,
+                episode_keywords=structured_analysis_output.episode_keywords,
+                guest_caliber_score=guest_caliber_score,
+                guest_caliber_rationale=guest_caliber_rationale,
+                host_professionalism_score=host_professionalism_score,
+                host_professionalism_rationale=host_professionalism_rationale,
+                ai_analysis_done=True
             )
 
             if updated_episode:
                 result["status"] = "success"
                 result["message"] = f"Successfully analyzed and updated episode {episode_id}."
                 result["analysis_data"] = structured_analysis_output.model_dump()
-                logger.info(f"Episode {episode_id} analysis complete. Hosts: {structured_analysis_output.host_names_identified}, Guests: {structured_analysis_output.guest_names_identified}")
+                logger.info(
+                    f"Episode {episode_id} analysis complete. "
+                    f"Hosts: {structured_analysis_output.host_names_identified}, "
+                    f"Guests: {structured_analysis_output.guest_names_identified}, "
+                    f"Guest Caliber: {guest_caliber_score}, "
+                    f"Host Professionalism: {host_professionalism_score}"
+                )
             else:
                 result["message"] = f"Analysis successful for episode {episode_id}, but failed to update DB record."
                 logger.error(result["message"])
@@ -330,5 +376,110 @@ class MediaAnalyzerService:
             result["message"] = f"An error occurred during podcast analysis for media {media_id}: {str(e)}"
             result["error_details"] = str(e)
             logger.exception(f"Error analyzing podcast for media {media_id}: {e}")
-        
+
         return result
+
+    async def calculate_podcast_quality_aggregates(
+        self,
+        media_id: int,
+        pool=None
+    ) -> Dict[str, Any]:
+        """
+        Calculate aggregate quality metrics from episode-level scores.
+
+        This function computes podcast-level quality indicators by aggregating
+        individual episode quality scores. It determines:
+        - Average guest caliber across recent episodes
+        - Average host professionalism across recent episodes
+        - Content depth tier based on guest caliber
+        - Sample size (number of episodes used)
+
+        Args:
+            media_id: ID of the media/podcast to analyze
+            pool: Optional database connection pool
+
+        Returns:
+            Dictionary with aggregate quality metrics:
+            {
+                'average_guest_caliber': float | None,
+                'average_professionalism': float | None,
+                'content_depth': 'high' | 'medium' | 'low' | None,
+                'quality_sample_size': int
+            }
+
+        Example:
+            >>> aggregates = await analyzer.calculate_podcast_quality_aggregates(123)
+            >>> print(aggregates)
+            {
+                'average_guest_caliber': 78.5,
+                'average_professionalism': 82.0,
+                'content_depth': 'high',
+                'quality_sample_size': 8
+            }
+        """
+        from podcast_outreach.database.queries import episodes as episode_queries
+
+        # Get up to 10 most recent episodes with quality scores
+        episodes = await episode_queries.get_episodes_with_quality_scores(
+            media_id=media_id,
+            limit=10,
+            pool=pool
+        )
+
+        if not episodes:
+            logger.warning(f"No episodes with quality scores found for media {media_id}")
+            return {
+                'average_guest_caliber': None,
+                'average_professionalism': None,
+                'content_depth': None,
+                'quality_sample_size': 0
+            }
+
+        # Extract quality scores (filter out None values)
+        guest_scores = [
+            ep['guest_caliber_score']
+            for ep in episodes
+            if ep.get('guest_caliber_score') is not None
+        ]
+
+        prof_scores = [
+            ep['host_professionalism_score']
+            for ep in episodes
+            if ep.get('host_professionalism_score') is not None
+        ]
+
+        # Calculate averages
+        avg_guest_caliber = None
+        avg_professionalism = None
+        content_depth = None
+
+        if guest_scores:
+            avg_guest_caliber = sum(guest_scores) / len(guest_scores)
+
+            # Determine content depth tier based on guest caliber
+            if avg_guest_caliber >= 75:
+                content_depth = 'high'
+            elif avg_guest_caliber >= 50:
+                content_depth = 'medium'
+            else:
+                content_depth = 'low'
+
+        if prof_scores:
+            avg_professionalism = sum(prof_scores) / len(prof_scores)
+
+        aggregates = {
+            'average_guest_caliber': round(avg_guest_caliber, 2) if avg_guest_caliber else None,
+            'average_professionalism': round(avg_professionalism, 2) if avg_professionalism else None,
+            'content_depth': content_depth,
+            'quality_sample_size': len(episodes)
+        }
+
+        logger.info(
+            f"Media {media_id} quality aggregates calculated: "
+            f"Guest={aggregates['average_guest_caliber']}, "
+            f"Prof={aggregates['average_professionalism']}, "
+            f"Depth={aggregates['content_depth']}, "
+            f"Sample={aggregates['quality_sample_size']}"
+        )
+
+        return aggregates

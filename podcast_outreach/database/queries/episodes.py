@@ -470,10 +470,29 @@ async def update_episode_analysis_data(
     guest_names: Optional[List[str]] = None,
     episode_themes: Optional[List[str]] = None,
     episode_keywords: Optional[List[str]] = None,
+    guest_caliber_score: Optional[int] = None,
+    guest_caliber_rationale: Optional[str] = None,
+    host_professionalism_score: Optional[int] = None,
+    host_professionalism_rationale: Optional[str] = None,
     ai_analysis_done: bool = True
 ) -> Optional[Dict[str, Any]]:
     """
-    Updates an episode record with AI analysis results.
+    Updates an episode record with AI analysis results including quality scores.
+
+    Args:
+        episode_id: Episode ID to update
+        host_names: List of host names identified
+        guest_names: List of guest names identified
+        episode_themes: List of main themes
+        episode_keywords: List of keywords
+        guest_caliber_score: Guest expertise level (0-100)
+        guest_caliber_rationale: Explanation for guest score
+        host_professionalism_score: Host professionalism (0-100)
+        host_professionalism_rationale: Explanation for host score
+        ai_analysis_done: Mark as analyzed
+
+    Returns:
+        Updated episode record or None if update failed
     """
     set_clauses = ["updated_at = NOW()", "ai_analysis_done = $1"]
     values = [ai_analysis_done]
@@ -497,6 +516,24 @@ async def update_episode_analysis_data(
     if episode_keywords is not None:
         set_clauses.append(f"episode_keywords = ${idx}")
         values.append(episode_keywords)
+        idx += 1
+
+    # Add quality score fields
+    if guest_caliber_score is not None:
+        set_clauses.append(f"guest_caliber_score = ${idx}")
+        values.append(guest_caliber_score)
+        idx += 1
+    if guest_caliber_rationale is not None:
+        set_clauses.append(f"guest_caliber_rationale = ${idx}")
+        values.append(guest_caliber_rationale)
+        idx += 1
+    if host_professionalism_score is not None:
+        set_clauses.append(f"host_professionalism_score = ${idx}")
+        values.append(host_professionalism_score)
+        idx += 1
+    if host_professionalism_rationale is not None:
+        set_clauses.append(f"host_professionalism_rationale = ${idx}")
+        values.append(host_professionalism_rationale)
         idx += 1
 
     query = f"""
@@ -990,6 +1027,73 @@ async def get_episodes_with_embeddings_for_media(media_id: int, limit: int = 100
             return results
         except Exception as e:
             logger.error(f"Error fetching episodes with embeddings for media {media_id}: {e}")
+            return []
+
+
+async def get_episodes_with_quality_scores(
+    media_id: int,
+    min_guest_caliber: Optional[int] = None,
+    min_professionalism: Optional[int] = None,
+    limit: int = 10,
+    pool: Optional[asyncpg.Pool] = None
+) -> List[Dict[str, Any]]:
+    """
+    Get episodes with quality scores for aggregation and filtering.
+
+    Args:
+        media_id: Media ID to get episodes for
+        min_guest_caliber: Minimum guest caliber score filter
+        min_professionalism: Minimum host professionalism filter
+        limit: Maximum number of episodes to return
+        pool: Optional connection pool
+
+    Returns:
+        List of episode dictionaries with quality scores
+    """
+    pool_to_use = pool if pool else await get_db_pool()
+
+    where_clauses = ["media_id = $1", "ai_analysis_done = TRUE"]
+    params = [media_id]
+    param_counter = 2
+
+    if min_guest_caliber is not None:
+        where_clauses.append(f"guest_caliber_score >= ${param_counter}")
+        params.append(min_guest_caliber)
+        param_counter += 1
+
+    if min_professionalism is not None:
+        where_clauses.append(f"host_professionalism_score >= ${param_counter}")
+        params.append(min_professionalism)
+        param_counter += 1
+
+    where_clause = " AND ".join(where_clauses)
+
+    query = f"""
+    SELECT
+        episode_id,
+        title,
+        publish_date,
+        guest_caliber_score,
+        guest_caliber_rationale,
+        host_professionalism_score,
+        host_professionalism_rationale,
+        episode_themes,
+        episode_keywords,
+        ai_episode_summary
+    FROM episodes
+    WHERE {where_clause}
+    ORDER BY publish_date DESC
+    LIMIT ${param_counter};
+    """
+
+    params.append(limit)
+
+    async with pool_to_use.acquire() as conn:
+        try:
+            rows = await conn.fetch(query, *params)
+            return [dict(row) for row in rows]
+        except Exception as e:
+            logger.exception(f"Error fetching episodes with quality scores for media {media_id}: {e}")
             return []
 
 

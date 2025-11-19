@@ -363,10 +363,46 @@ class KeywordExpansionService:
                 logger.warning(f"Failed to parse questionnaire_responses as JSON, using empty dict")
                 questionnaire = {}
 
+        # Extract comprehensive questionnaire data
         expertise = ""
+        about_work = ""
+        achievements = ""
+        preferred_topics = ""
+        key_messages = ""
+        frequent_questions = ""
+        love_to_be_asked = ""
+        notable_stats = ""
+        items_to_promote = ""
+
         if questionnaire and isinstance(questionnaire, dict):
+            # Professional Bio
             prof_bio = questionnaire.get('professionalBio', {})
-            expertise = prof_bio.get('expertiseTopics', '') if isinstance(prof_bio, dict) else ''
+            if isinstance(prof_bio, dict):
+                expertise = prof_bio.get('expertiseTopics', '')
+                about_work = prof_bio.get('aboutWork', '')
+                achievements = prof_bio.get('achievements', '')
+
+            # Suggested Topics (CRITICAL - client's preferred discussion areas)
+            suggested = questionnaire.get('suggestedTopics', {})
+            if isinstance(suggested, dict):
+                preferred_topics = suggested.get('topics', '')
+                key_messages = suggested.get('keyStoriesOrMessages', '')
+
+            # Sample Questions (ideal interview topics)
+            questions = questionnaire.get('sampleQuestions', {})
+            if isinstance(questions, dict):
+                frequent_questions = questions.get('frequentlyAsked', '')
+                love_to_be_asked = questions.get('loveToBeAsked', '')
+
+            # Social Proof
+            social = questionnaire.get('socialProof', {})
+            if isinstance(social, dict):
+                notable_stats = social.get('notableStats', '')
+
+            # Promotion Preferences
+            promo = questionnaire.get('promotionPrefs', {})
+            if isinstance(promo, dict):
+                items_to_promote = promo.get('itemsToPromote', '')
 
         # Build context
         context = f"""
@@ -379,7 +415,27 @@ class KeywordExpansionService:
 
 **Ideal Podcast Description**: {ideal_description[:500]}...
 
+## Client's Expertise & Professional Focus
 **Areas of Expertise**: {expertise}
+
+**About Their Work**: {about_work[:300] if about_work else 'Not provided'}...
+
+**Key Achievements**: {achievements[:300] if achievements else 'Not provided'}...
+
+## Client's Preferred Topics (HIGH PRIORITY - What They Want to Discuss)
+**Suggested Topics**: {preferred_topics[:400] if preferred_topics else 'Not provided'}
+
+**Key Stories & Messages**: {key_messages[:400] if key_messages else 'Not provided'}
+
+## Ideal Interview Topics
+**Questions They Love to Be Asked**: {love_to_be_asked[:300] if love_to_be_asked else 'Not provided'}
+
+**Frequently Asked Questions**: {frequent_questions[:300] if frequent_questions else 'Not provided'}
+
+## Additional Context
+**Notable Stats/Achievements**: {notable_stats[:200] if notable_stats else 'Not provided'}
+
+**Items to Promote**: {items_to_promote[:200] if items_to_promote else 'Not provided'}
 
 ## Previous Discovery Keywords (Round {success_analysis.get('expansion_count', 0)})
 {', '.join(previous_keywords[:30])}
@@ -416,17 +472,22 @@ class KeywordExpansionService:
 
 Based on the campaign information and what has worked well so far, generate {self.KEYWORDS_PER_EXPANSION} NEW keywords for discovering relevant podcasts.
 
-**IMPORTANT**: Pay special attention to CLIENT-APPROVED keywords. These are the most valuable signals because the client explicitly chose these matches. Prioritize generating keywords that are semantically related to these approved matches.
+**IMPORTANT PRIORITIES** (in order):
+1. **Client's Preferred Topics**: Pay special attention to their suggested topics, key stories/messages, and questions they love to be asked. These are direct signals of what they want to discuss.
+2. **Client-Approved Keywords**: These are proven successful matches. The client explicitly chose these podcasts.
+3. **High-Scoring Matches**: These had strong algorithmic fit with the client's expertise.
 
 **Requirements**:
 1. Keywords should be DIFFERENT from previous keywords but semantically related
-2. **PRIORITIZE** expansion around client-approved keywords and topics
-3. Explore adjacent topics, subtopics, and related industries that align with approved matches
-4. Consider synonyms and alternative phrasings of successful themes
-5. Include both broad and specific terms
-6. Focus on topics the client could speak about as a guest
-7. Use insights from high-scoring AND approved matches to guide new directions
-8. Consider related industries, adjacent expertise areas, and complementary topics
+2. **STRONGLY PRIORITIZE** keywords derived from client's preferred topics and key stories
+3. Expand around client-approved keywords and successful match patterns
+4. Consider the client's unique positioning (key messages, notable achievements)
+5. Explore topics related to their ideal interview questions
+6. Think about podcasts where they could discuss their items to promote
+7. Include both broad industry terms and specific niche topics
+8. Focus on topics the client could speak about as a guest
+9. Consider related industries, adjacent expertise areas, and complementary topics
+10. Use insights from successful matches to validate new directions
 
 **Do NOT repeat previous keywords**. Think about:
 - Related industries and sectors

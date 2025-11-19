@@ -285,7 +285,13 @@ def create_media_table(conn):
         quality_score_audience    NUMERIC,     -- Component score for audience metrics
         quality_score_social      NUMERIC,     -- Component score for social presence
         quality_score_last_calculated TIMESTAMPTZ, -- When the score was last calculated
-        
+
+        -- NEW: Quality Aggregate Metrics (Phase 2)
+        average_guest_caliber     NUMERIC(5,2) CHECK (average_guest_caliber >= 0 AND average_guest_caliber <= 100),
+        average_professionalism   NUMERIC(5,2) CHECK (average_professionalism >= 0 AND average_professionalism <= 100),
+        content_depth             VARCHAR(20) CHECK (content_depth IN ('high', 'medium', 'low')),
+        quality_sample_size       INTEGER CHECK (quality_sample_size >= 0),
+
         -- NEW FIELDS FOR ENRICHMENT SUPPORT
         first_episode_date        DATE,         -- When the podcast first published an episode
         
@@ -319,11 +325,25 @@ def create_media_table(conn):
     CREATE INDEX IF NOT EXISTS idx_media_is_paid_to_play
     ON media(is_paid_to_play)
     WHERE is_paid_to_play = TRUE;
+    -- NEW: Quality aggregate indexes (Phase 2)
+    CREATE INDEX IF NOT EXISTS idx_media_average_guest_caliber
+    ON media(average_guest_caliber) WHERE average_guest_caliber IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_media_average_professionalism
+    ON media(average_professionalism) WHERE average_professionalism IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_media_content_depth
+    ON media(content_depth) WHERE content_depth IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_media_quality_aggregates
+    ON media(average_guest_caliber, average_professionalism, content_depth)
+    WHERE average_guest_caliber IS NOT NULL OR average_professionalism IS NOT NULL;
     -- Audit trail indexes
     CREATE INDEX IF NOT EXISTS idx_media_imported_by ON media (imported_by);
     CREATE INDEX IF NOT EXISTS idx_media_updated_by ON media (updated_by);
     COMMENT ON COLUMN media.imported_by IS 'Person ID who imported/created this media record (for audit trail)';
     COMMENT ON COLUMN media.updated_by IS 'Person ID who last updated this media record (for audit trail)';
+    COMMENT ON COLUMN media.average_guest_caliber IS 'Average guest caliber score across analyzed episodes (0-100)';
+    COMMENT ON COLUMN media.average_professionalism IS 'Average host professionalism score across analyzed episodes (0-100)';
+    COMMENT ON COLUMN media.content_depth IS 'Content depth tier based on average guest caliber: high (>=75), medium (50-74), low (<50)';
+    COMMENT ON COLUMN media.quality_sample_size IS 'Number of episodes used to calculate quality aggregates';
     """
     execute_sql(conn, sql_statement)
     print("Table MEDIA created/ensured with extended provenance and quality score columns.")
@@ -451,6 +471,12 @@ def create_episodes_table(conn):
         episode_keywords TEXT[],
         ai_analysis_done BOOLEAN DEFAULT FALSE,
 
+        -- NEW: Quality scoring fields (Phase 1)
+        guest_caliber_score INTEGER CHECK (guest_caliber_score >= 0 AND guest_caliber_score <= 100),
+        guest_caliber_rationale TEXT,
+        host_professionalism_score INTEGER CHECK (host_professionalism_score >= 0 AND host_professionalism_score <= 100),
+        host_professionalism_rationale TEXT,
+
         -- NEW: Failed URL tracking and batch transcription
         audio_url_status VARCHAR(50) DEFAULT 'available'
             CHECK (audio_url_status IN ('available', 'failed_404', 'failed_temp', 'expired', 'refreshed')),
@@ -483,6 +509,15 @@ def create_episodes_table(conn):
     CREATE INDEX IF NOT EXISTS idx_episodes_embedding_generation
         ON episodes(has_chunked_embeddings, publish_date DESC)
         WHERE has_chunked_embeddings = FALSE;
+
+    -- NEW: Quality score indexes (Phase 1)
+    CREATE INDEX IF NOT EXISTS idx_episodes_guest_caliber_score
+        ON episodes(guest_caliber_score) WHERE guest_caliber_score IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_episodes_host_professionalism_score
+        ON episodes(host_professionalism_score) WHERE host_professionalism_score IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_episodes_quality_scores
+        ON episodes(media_id, guest_caliber_score, host_professionalism_score)
+        WHERE guest_caliber_score IS NOT NULL OR host_professionalism_score IS NOT NULL;
 
     -- Add comments for new columns
     COMMENT ON COLUMN episodes.has_chunked_embeddings IS

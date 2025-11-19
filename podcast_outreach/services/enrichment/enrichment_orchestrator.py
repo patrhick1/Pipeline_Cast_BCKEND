@@ -399,6 +399,7 @@ class EnrichmentOrchestrator:
             # Get episodes that have transcripts but no AI analysis
             unanalyzed_episodes = await episode_queries.get_episodes_needing_analysis(media_id, limit=10)
 
+            episodes_analyzed = False
             if unanalyzed_episodes:
                 logger.info(f"Found {len(unanalyzed_episodes)} episodes needing analysis for media_id: {media_id}")
                 analyzer = MediaAnalyzerService()
@@ -412,11 +413,39 @@ class EnrichmentOrchestrator:
 
                         if analysis_result.get("status") == "success":
                             logger.info(f"Successfully analyzed episode {episode_id}")
+                            episodes_analyzed = True
                         else:
                             logger.warning(f"Episode analysis failed for {episode_id}: {analysis_result.get('message')}")
                     except Exception as e:
                         logger.error(f"Error analyzing episode {episode_id}: {e}", exc_info=True)
                         # Continue with other episodes even if one fails
+
+                # 3a. Calculate and update podcast-level quality aggregates after episode analysis
+                if episodes_analyzed:
+                    logger.info(f"Calculating podcast-level quality aggregates for media_id: {media_id}")
+                    try:
+                        quality_aggregates = await analyzer.calculate_podcast_quality_aggregates(media_id)
+
+                        if quality_aggregates.get('quality_sample_size', 0) > 0:
+                            # Update media table with calculated aggregates
+                            await media_queries.update_media_quality_aggregates(
+                                media_id=media_id,
+                                average_guest_caliber=quality_aggregates.get('average_guest_caliber'),
+                                average_professionalism=quality_aggregates.get('average_professionalism'),
+                                content_depth=quality_aggregates.get('content_depth'),
+                                quality_sample_size=quality_aggregates.get('quality_sample_size')
+                            )
+                            logger.info(
+                                f"Quality aggregates updated for media_id {media_id}: "
+                                f"guest_caliber={quality_aggregates.get('average_guest_caliber')}, "
+                                f"professionalism={quality_aggregates.get('average_professionalism')}, "
+                                f"content_depth={quality_aggregates.get('content_depth')}, "
+                                f"sample_size={quality_aggregates.get('quality_sample_size')}"
+                            )
+                        else:
+                            logger.info(f"Insufficient episode quality scores for aggregation (media_id: {media_id})")
+                    except Exception as e:
+                        logger.error(f"Error calculating/updating quality aggregates for media {media_id}: {e}", exc_info=True)
             else:
                 logger.info(f"No unanalyzed episodes found for media_id: {media_id}")
 

@@ -441,10 +441,12 @@ class MediaTranscriber:
             try:
                 logger.info(f"Sending transcription request{chunk_info} (attempt {attempt+1}/{self.MAX_RETRIES})...")
                 async with self._gemini_api_semaphore:
-                    # Apply timeout using asyncio.wait_for
+                    # FIXED: Use asyncio.to_thread with sync generate_content instead of broken async version
+                    # See: https://github.com/google-gemini/deprecated-generative-ai-python/issues/732
                     try:
                         response = await asyncio.wait_for(
-                            self._model.generate_content_async(
+                            asyncio.to_thread(
+                                self._model.generate_content,
                                 [audio_input, prompt],
                                 generation_config={"temperature": 0.1}
                             ),
