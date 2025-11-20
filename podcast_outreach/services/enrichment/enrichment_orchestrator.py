@@ -343,53 +343,70 @@ class EnrichmentOrchestrator:
             if not media_data:
                 logger.error(f"Media {media_id} not found")
                 return False
-            
+
+            # Check if we should skip expensive enrichment steps
+            quality_score = media_data.get('quality_score')
+            skip_expensive_enrichment = quality_score is not None and quality_score >= 0.8
+
+            if skip_expensive_enrichment:
+                logger.info(
+                    f"Media {media_id} has high quality score ({quality_score:.2f}). "
+                    f"Skipping core enrichment and host discovery. "
+                    f"Will only run episode analysis and quality updates."
+                )
+
             # 1. Run core enrichment (social data, contact info, etc.)
-            enriched_profile = await self.enrichment_agent.enrich_podcast_profile(media_data)
-            if enriched_profile:
-                update_data = enriched_profile.model_dump(exclude_none=True)
-                
-                # Convert HttpUrl objects to strings
-                from pydantic import HttpUrl
-                for key, value in update_data.items():
-                    if isinstance(value, HttpUrl):
-                        update_data[key] = str(value)
-                
-                # Clean up data
-                fields_to_remove = ['unified_profile_id', 'recent_episodes', 'quality_score']
-                for field in fields_to_remove:
-                    if field in update_data:
-                        del update_data[field]
-                
-                if 'primary_email' in update_data:
-                    update_data['contact_email'] = update_data.pop('primary_email')
-                if 'rss_feed_url' in update_data:
-                    update_data['rss_url'] = update_data.pop('rss_feed_url')
+            if not skip_expensive_enrichment:
+                enriched_profile = await self.enrichment_agent.enrich_podcast_profile(media_data)
+                if enriched_profile:
+                    update_data = enriched_profile.model_dump(exclude_none=True)
 
-                # Filter out None values to preserve existing data (especially social URLs)
-                # Enrichment agent returns None for fields it didn't search/update
-                filtered_update = {k: v for k, v in update_data.items() if v is not None}
+                    # Convert HttpUrl objects to strings
+                    from pydantic import HttpUrl
+                    for key, value in update_data.items():
+                        if isinstance(value, HttpUrl):
+                            update_data[key] = str(value)
 
-                # Update media with enriched data
-                await media_queries.update_media_enrichment_data(media_id, filtered_update)
-                logger.info(f"Core enrichment completed for media_id: {media_id}")
+                    # Clean up data
+                    fields_to_remove = ['unified_profile_id', 'recent_episodes', 'quality_score']
+                    for field in fields_to_remove:
+                        if field in update_data:
+                            del update_data[field]
+
+                    if 'primary_email' in update_data:
+                        update_data['contact_email'] = update_data.pop('primary_email')
+                    if 'rss_feed_url' in update_data:
+                        update_data['rss_url'] = update_data.pop('rss_feed_url')
+
+                    # Filter out None values to preserve existing data (especially social URLs)
+                    # Enrichment agent returns None for fields it didn't search/update
+                    filtered_update = {k: v for k, v in update_data.items() if v is not None}
+
+                    # Update media with enriched data
+                    await media_queries.update_media_enrichment_data(media_id, filtered_update)
+                    logger.info(f"Core enrichment completed for media_id: {media_id}")
+            else:
+                logger.info(f"Skipping core enrichment for media {media_id} (high quality score)")
             
             # 2. Discover and enhance host names with confidence scores
-            logger.info(f"Discovering host names for media_id: {media_id}")
-            # Get fresh media data for host discovery
-            media_data = await media_queries.get_media_by_id_from_db(media_id)
-            if media_data:
-                # Use the more robust HostNameEnricher for discovery
-                host_result = await self.host_enricher._discover_host_names(media_id, media_data)
-                if host_result and host_result.get('host_names'):
-                    # Update the media record with discovered host names
-                    from podcast_outreach.database.connection import get_db_pool
-                    pool = await get_db_pool()
-                    async with pool.acquire() as conn:
-                        await self.host_enricher._update_media_host_names(conn, media_id, host_result)
-                    logger.info(f"Host names discovered for media_id {media_id}: {host_result['host_names']}")
-                else:
-                    logger.info(f"No host names discovered for media_id: {media_id}")
+            if not skip_expensive_enrichment:
+                logger.info(f"Discovering host names for media_id: {media_id}")
+                # Get fresh media data for host discovery
+                media_data = await media_queries.get_media_by_id_from_db(media_id)
+                if media_data:
+                    # Use the more robust HostNameEnricher for discovery
+                    host_result = await self.host_enricher._discover_host_names(media_id, media_data)
+                    if host_result and host_result.get('host_names'):
+                        # Update the media record with discovered host names
+                        from podcast_outreach.database.connection import get_db_pool
+                        pool = await get_db_pool()
+                        async with pool.acquire() as conn:
+                            await self.host_enricher._update_media_host_names(conn, media_id, host_result)
+                        logger.info(f"Host names discovered for media_id {media_id}: {host_result['host_names']}")
+                    else:
+                        logger.info(f"No host names discovered for media_id: {media_id}")
+            else:
+                logger.info(f"Skipping host discovery for media {media_id} (high quality score)")
 
             # 3. Analyze episodes with transcripts (BEFORE AI description generation)
             logger.info(f"Checking for episodes needing analysis for media_id: {media_id}")

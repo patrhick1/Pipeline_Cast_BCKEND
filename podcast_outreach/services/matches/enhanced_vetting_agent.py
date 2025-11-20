@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from podcast_outreach.services.ai.gemini_client import GeminiService
 from podcast_outreach.database.queries import media as media_queries
 from podcast_outreach.database.queries import episodes as episode_queries
+from podcast_outreach.services.media.quality_updater import update_media_quality_scores
 
 logger = logging.getLogger(__name__)
 
@@ -209,6 +210,19 @@ class EnhancedVettingAgent:
         if not media_record:
             return "No media data available."
 
+        # Check if quality scores are missing and trigger async analysis if needed
+        if not media_record.get('average_guest_caliber'):
+            # Check if we have episodes that could be analyzed
+            episodes_needing_analysis = await episode_queries.get_episodes_needing_analysis(media_id, limit=1)
+
+            if episodes_needing_analysis:
+                logger.info(f"Media {media_id} missing quality scores - triggering async analysis")
+                # Trigger async quality update (non-blocking)
+                import asyncio
+                asyncio.create_task(self._trigger_quality_analysis_async(media_id))
+            else:
+                logger.info(f"Media {media_id} has no episodes available for quality analysis")
+
         episodes = await episode_queries.get_episodes_for_media_with_content(media_id)
         
         # Basic podcast info
@@ -351,12 +365,18 @@ class EnhancedVettingAgent:
 
         Additionally, provide:
         - A topic_match_analysis (100-150 words): Brief analysis of topic alignment with client's expertise
-        - A final_summary (80-110 words): Comprehensive assessment of overall fit explaining the score. PERSONALIZE this by mentioning the client by name.
-        
+        - A final_summary (90-120 words): Comprehensive assessment of overall fit explaining the score. PERSONALIZE this by mentioning the client by name. MUST explicitly discuss the podcast's quality metrics (guest caliber, host professionalism, content depth) and how they impact the recommendation. Include specific observations about the types of guests who appear and the depth of discussions based on the quality scores.
+
         IMPORTANT LENGTH REQUIREMENTS:
         - final_summary MUST be between 80-110 words - no more, no less
         - topic_match_analysis MUST be between 100-150 words
         - Be concise but comprehensive, focusing on key strengths and potential concerns
+
+        REQUIRED in final_summary:
+        - Client name (personalization)
+        - Quality metrics assessment (guest caliber score, host professionalism, content depth)
+        - Topic alignment conclusion
+        - Overall recommendation with reasoning
 
         Generate a JSON object that adheres to the VettingAnalysis schema.
         """
@@ -367,8 +387,8 @@ class EnhancedVettingAgent:
         - Campaign Angles: {client_profile.get('campaign_angles', 'Not specified')}
 
         **Client's Expertise Areas:**
-        - Primary Expertise: {', '.join(client_profile['expertise_topics'][:10])}
-        - Suggested Topics: {', '.join(client_profile['suggested_topics'][:10])}
+        - Primary Expertise: {', '.join(client_profile['expertise_topics'])}
+        - Suggested Topics: {', '.join(client_profile['suggested_topics'])}
         - Content Themes: {', '.join(client_profile['content_themes'][:5])}
 
         **Vetting Checklist:**
@@ -480,7 +500,26 @@ class EnhancedVettingAgent:
             return None
             
         return await self.vet_match_enhanced(campaign_data, media_id)
-    
+
+    async def _trigger_quality_analysis_async(self, media_id: int):
+        """
+        Trigger quality score update in background without blocking vetting.
+        Uses targeted quality updater (not full enrichment) to avoid wasting AI calls.
+
+        This ensures future vettings for this podcast will have quality scores available.
+        """
+        try:
+            logger.info(f"Starting async quality analysis for media {media_id}")
+            result = await update_media_quality_scores(media_id)
+
+            logger.info(
+                f"Quality analysis complete for media {media_id}: "
+                f"{result['episodes_analyzed']} episodes analyzed, "
+                f"sample size: {result['quality_aggregates'].get('quality_sample_size', 0)}"
+            )
+        except Exception as e:
+            logger.error(f"Error in async quality analysis for media {media_id}: {e}", exc_info=True)
+
     async def vet_media_for_campaign(self, media_id: int, campaign_data: Dict[str, Any]) -> Dict[str, Any]:
         """Compatibility method with reversed parameters."""
         result = await self.vet_match_enhanced(campaign_data, media_id)

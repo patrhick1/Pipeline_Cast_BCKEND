@@ -653,12 +653,12 @@ class PitchGeneratorService:
                     "podcast_name": media_data.get('name', 'your podcast'),
                     "host_name": media_data.get('host_names', [''])[0] if media_data.get('host_names') else 'the host',
                     "episode_title": episode_data.get('title', ''),
-                    "episode_summary": (episode_data.get('episode_summary') or '')[:1000],
-                    "ai_summary_of_best_episode": (episode_data.get('ai_episode_summary') or '')[:1000],
+                    "episode_summary": episode_data.get('episode_summary') or '',  # Full context for better subject line generation
+                    "ai_summary_of_best_episode": episode_data.get('ai_episode_summary') or '',  # Full AI summary context
                     "guest_name": episode_data.get('guest_names', ''),  # If episode had a guest
                     "client_name": campaign_data.get('campaign_name', 'a relevant guest'),
-                    # Legacy compatibility
-                    "ai_summary": (episode_data.get('ai_episode_summary') or '')[:500]
+                    # Legacy field for backward compatibility with old templates - both pull from same source
+                    "ai_summary": episode_data.get('ai_episode_summary') or ''  # Full context (no truncation)
                 }
                 # Use appropriate method for subject line generation based on model
                 if "claude" in self.model_name.lower() or "gemini" in self.model_name.lower():
@@ -676,7 +676,7 @@ class PitchGeneratorService:
 
                 Good examples:
                 - "Great episode on [specific topic]!"
-                - "Re: Your episode on [specific topic] + my take"
+                - "Your episode on [specific topic] + my take"
                 - "Quick thought on your [guest name] interview"
                 - "[Specific insight] for [podcast name] listeners"
                 - "Following up on your [topic] discussion"

@@ -357,21 +357,27 @@ async def get_episode_by_id(episode_id: int, pool: Optional[Any] = None) -> Opti
  
 async def get_episodes_needing_analysis(media_id: int, limit: int = 10) -> List[Dict[str, Any]]:
     """
-    Get episodes that have transcripts but haven't been analyzed yet.
-    These episodes need ai_episode_summary generation.
+    Get episodes that need quality score analysis.
 
     Returns episodes WHERE:
-    - Has transcript (from Podscan or transcription pipeline)
-    - Does NOT have ai_episode_summary yet
-    - Has NOT been analyzed (ai_analysis_done is FALSE or NULL)
+    - Has content (transcript, ai_episode_summary, or episode_summary)
+    - Missing quality scores OR not analyzed yet
+
+    This catches both:
+    - New episodes that haven't been analyzed
+    - Old episodes with summaries but missing quality scores (from pre-quality-scoring system)
     """
     query = """
-    SELECT episode_id, title, publish_date, transcript, episode_summary
+    SELECT episode_id, title, publish_date, transcript, episode_summary, ai_episode_summary
     FROM episodes
     WHERE media_id = $1
-    AND transcript IS NOT NULL
-    AND (ai_episode_summary IS NULL OR ai_episode_summary = '')
-    AND (ai_analysis_done IS NULL OR ai_analysis_done = FALSE)
+    AND (transcript IS NOT NULL OR ai_episode_summary IS NOT NULL OR episode_summary IS NOT NULL)
+    AND (
+        ai_analysis_done = FALSE
+        OR ai_analysis_done IS NULL
+        OR guest_caliber_score IS NULL
+        OR host_professionalism_score IS NULL
+    )
     ORDER BY publish_date DESC
     LIMIT $2;
     """
