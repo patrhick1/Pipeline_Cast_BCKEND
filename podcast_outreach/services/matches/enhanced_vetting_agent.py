@@ -148,34 +148,67 @@ class EnhancedVettingAgent:
         audience_req_str = str(client_profile['audience_requirements']).replace('"', "'")
         
         prompt_template = """
-        Based on the following comprehensive client profile, create a prioritized checklist of 7-10 specific, measurable criteria to evaluate potential podcasts. 
-        
-        IMPORTANT: Focus primarily on CONTENT ALIGNMENT and TOPIC RELEVANCE rather than audience metrics, as most podcasts lack reliable audience data.
+        Based on the following comprehensive client profile, create a prioritized checklist of 5-7 BROAD THEMATIC criteria to evaluate potential podcasts.
+
+        CRITICAL: The client's expertise often applies ACROSS INDUSTRIES and SECTORS, not just their specific niche.
+
+        INSTRUCTIONS FOR CREATING CROSS-SECTORAL THEMATIC CRITERIA:
+
+        1. USE THEMATIC ALIGNMENT, NOT INDUSTRY-SPECIFIC KEYWORDS:
+           - If client discusses "proptech" → Criterion should match proptech in ANY real estate sector (residential, commercial, industrial, logistics)
+           - If client discusses "zoning" → Criterion should match zoning/development/permitting in ANY context
+           - If client discusses "pricing models" → Criterion should match pricing/revenue strategy in ANY industry
+           - If client discusses "founder journey" → Criterion should match entrepreneurship stories in ANY field
+
+        2. DO NOT ADD INDUSTRY QUALIFIERS:
+           ❌ WRONG: "Discusses proptech within the logistics or storage industries"
+           ✅ CORRECT: "Discusses proptech, real estate technology, or operations automation"
+
+           ❌ WRONG: "Focuses on truck parking, IOS, or logistics real estate"
+           ✅ CORRECT: "Focuses on real estate development, land monetization, or property management"
+
+        3. RECOGNIZE TRANSFERABLE EXPERTISE:
+           - Real estate development skills apply to ANY property type
+           - Zoning/permitting knowledge transfers across all real estate
+           - Proptech/automation concepts work in residential, commercial, industrial
+           - Pricing models and revenue optimization are universal
+           - Founder/entrepreneur journeys resonate regardless of industry
+
+        4. FOCUS ON CONCEPTS, NOT KEYWORDS:
+           - "Truck parking economics" is really about "specialized real estate asset classes"
+           - "IOS site selection" is really about "development site analysis and zoning"
+           - "Phone-based gate access" is really about "proptech and access control systems"
 
         Client Profile:
         {user_query}
 
         Create criteria that focus on:
-        1. Topic alignment with the client's expertise (MOST IMPORTANT - weight 5)
-        2. Content themes and discussion topics match (weight 4-5)
+        1. THEMATIC alignment with client's core expertise areas (MOST IMPORTANT - weight 5)
+           - Use broad themes that apply across industries
+           - Recognize cross-sectoral applicability
+        2. Content themes match ANY of the client's topic categories (weight 4-5)
+           - Don't require industry-specific context
         3. Target audience alignment based on content/description (weight 3-4)
-        4. Promotional opportunities and call-to-action allowance (weight 3)
-        5. Regular publishing schedule (if data available) (weight 2-3)
-        6. Professional presentation (based on description/titles) (weight 2)
+        4. Promotional opportunities and format allowance (weight 3)
+        5. Professional presentation based on description/titles (weight 2)
 
         AVOID or DE-EMPHASIZE criteria about:
         - Specific download numbers (data rarely available)
         - Social media follower counts (mostly missing)
         - Ratings/reviews (sparse data)
-        - Publishing frequency metrics (0% availability)
-
-        Instead of "Must have 1000+ downloads", use "Shows signs of active audience engagement"
-        Instead of "High social media presence", use "Demonstrates professional online presence"
+        - Publishing frequency metrics (low availability)
+        - INDUSTRY-SPECIFIC REQUIREMENTS (e.g., "must focus on logistics")
 
         For each criterion, provide:
-        - A clear, specific criterion that can be evaluated from podcast description and episode titles
+        - A BROAD, THEMATIC criterion that recognizes cross-sectoral expertise
         - Why it matters for this specific client
         - A weight from 1 (least important) to 5 (most important)
+
+        EXAMPLES OF GOOD THEMATIC CRITERIA:
+        - "Discusses real estate development, zoning, site selection, or land use strategies"
+        - "Covers proptech, operations automation, or real estate technology solutions"
+        - "Features entrepreneur/founder journeys, business scaling, or startup challenges"
+        - "Explores pricing strategies, revenue models, or business monetization"
 
         Generate a JSON object that adheres to the VettingChecklist schema.
         """
