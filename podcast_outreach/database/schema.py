@@ -577,6 +577,53 @@ def create_episode_embeddings_table(conn):
     print("Table EPISODE_EMBEDDINGS created/ensured.")
     apply_timestamp_update_trigger(conn, "episode_embeddings")
 
+def create_transcription_jobs_table(conn):
+    """Create the transcription_jobs table for tracking Google Cloud Run transcription jobs."""
+    sql_statement = """
+    CREATE TABLE IF NOT EXISTS transcription_jobs (
+        job_id SERIAL PRIMARY KEY,
+        episode_id INTEGER NOT NULL REFERENCES episodes(episode_id) ON DELETE CASCADE,
+        status VARCHAR(20) NOT NULL DEFAULT 'pending'
+            CHECK (status IN ('pending', 'processing', 'completed', 'failed')),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        started_at TIMESTAMPTZ,
+        completed_at TIMESTAMPTZ,
+        error_message TEXT,
+        retry_count INTEGER NOT NULL DEFAULT 0
+            CHECK (retry_count >= 0),
+        cloud_run_instance_id VARCHAR(100)
+    );
+
+    -- Create indexes for efficient job queue queries
+    CREATE INDEX IF NOT EXISTS idx_transcription_jobs_status
+        ON transcription_jobs(status);
+
+    CREATE INDEX IF NOT EXISTS idx_transcription_jobs_episode_id
+        ON transcription_jobs(episode_id);
+
+    CREATE INDEX IF NOT EXISTS idx_transcription_jobs_created_at
+        ON transcription_jobs(created_at DESC);
+
+    -- Composite index for Cloud Run job polling (status='pending' ORDER BY created_at)
+    CREATE INDEX IF NOT EXISTS idx_transcription_jobs_status_created
+        ON transcription_jobs(status, created_at DESC);
+
+    -- Add comments explaining the table
+    COMMENT ON TABLE transcription_jobs IS
+        'Tracks transcription jobs processed by Google Cloud Run microservice';
+
+    COMMENT ON COLUMN transcription_jobs.status IS
+        'Job status: pending (queued), processing (in progress), completed (success), failed (error)';
+
+    COMMENT ON COLUMN transcription_jobs.retry_count IS
+        'Number of retry attempts for failed jobs';
+
+    COMMENT ON COLUMN transcription_jobs.cloud_run_instance_id IS
+        'Google Cloud Run instance ID that processed this job';
+    """
+    execute_sql(conn, sql_statement)
+    print("Table TRANSCRIPTION_JOBS created/ensured.")
+
 # In schema_creation_extended.py
 def create_match_suggestions(conn):
     sql_statement = """
@@ -1988,6 +2035,7 @@ def create_all_tables():
         create_campaigns_table(conn) # Depends on PEOPLE
         create_episodes_table(conn) # Depends on MEDIA
         create_episode_embeddings_table(conn) # Depends on EPISODES
+        create_transcription_jobs_table(conn) # Depends on EPISODES
         create_pitch_templates_table(conn)
         create_match_suggestions(conn) # Depends on CAMPAIGNS, MEDIA
         create_review_tasks(conn) # Depends on CAMPAIGNS, PEOPLE

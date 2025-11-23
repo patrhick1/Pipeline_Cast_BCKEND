@@ -345,8 +345,10 @@ class EpisodeMatcher:
                     # STEP 1: Ensure AI summary exists
                     if not ai_summary:
                         # Check if episode is pending transcription
-                        if episode.get('transcribe') and not transcript and not episode_summary:
-                            logger.info(f"Episode {episode_id} pending transcription (transcribe=TRUE), skipping for now")
+                        # FIXED: Skip ALL transcribe=TRUE episodes without transcript, even if they have episode_summary
+                        # This ensures we wait for rich transcript-based summaries instead of using Podscan data
+                        if episode.get('transcribe') and not transcript:
+                            logger.info(f"Episode {episode_id} marked for transcription (transcribe=TRUE), waiting for transcript before generating AI summary")
                             continue
 
                         # Use transcript if available, otherwise use episode_summary

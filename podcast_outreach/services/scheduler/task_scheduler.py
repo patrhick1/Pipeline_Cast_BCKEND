@@ -52,7 +52,8 @@ class TaskScheduler:
             'ai_description_completion': asyncio.Semaphore(1),  # Only 1 concurrent
             'vetting_pipeline': asyncio.Semaphore(1),           # Only 1 concurrent
             'enrichment_pipeline': asyncio.Semaphore(1),        # Only 1 concurrent
-            'transcription_pipeline': asyncio.Semaphore(2),     # Max 2 concurrent
+            'transcription_pipeline': asyncio.Semaphore(2),     # Max 2 concurrent (DEPRECATED)
+            'auto_queue_transcription_jobs': asyncio.Semaphore(1), # Only 1 concurrent (NEW)
             'embedding_generation_pipeline': asyncio.Semaphore(1), # Only 1 concurrent
             'episode_sync': asyncio.Semaphore(1),               # Only 1 concurrent
             'qualitative_assessment': asyncio.Semaphore(1),     # Only 1 concurrent
@@ -63,9 +64,10 @@ class TaskScheduler:
             'scheduled_draft_sender': asyncio.Semaphore(1),     # Only 1 concurrent
             'weekly_analytics_report': asyncio.Semaphore(1),    # Only 1 concurrent
             'performance_package_monitor': asyncio.Semaphore(1), # Only 1 concurrent
-            'bulk_email_verification': asyncio.Semaphore(1),    # Only 1 concurrent (NEW)
-            'retry_pending_verification_pitches': asyncio.Semaphore(1), # Only 1 concurrent (NEW)
-            'reset_campaign_account_counters': asyncio.Semaphore(1) # Only 1 concurrent (NEW)
+            'bulk_email_verification': asyncio.Semaphore(1),    # Only 1 concurrent
+            'retry_pending_verification_pitches': asyncio.Semaphore(1), # Only 1 concurrent
+            'reset_campaign_account_counters': asyncio.Semaphore(1), # Only 1 concurrent
+            'episode_analysis_pipeline': asyncio.Semaphore(1)  # Only 1 concurrent
         }
         
         logger.info("TaskScheduler initialized with concurrency controls")
@@ -78,12 +80,23 @@ class TaskScheduler:
     def register_default_tasks(self):
         """Register the default set of automated background tasks"""
         
-        # Transcription pipeline - every 30 minutes
+        # DEPRECATED: Transcription pipeline - now handled by Google Cloud job
+        # Kept for reference but disabled - GC job picks up from transcription_jobs table
+        # self.register_task(ScheduledTask(
+        #     name="transcription_pipeline",
+        #     task_function=self._run_transcription_pipeline,
+        #     schedule_type=ScheduleType.INTERVAL,
+        #     interval_seconds=30 * 60  # 30 minutes
+        # ))
+
+        # Auto-queue transcription jobs - every hour
+        # Creates pending jobs in transcription_jobs table for Google Cloud to process
+        # Priority-based: campaign-blocking episodes first, then recent episodes
         self.register_task(ScheduledTask(
-            name="transcription_pipeline",
-            task_function=self._run_transcription_pipeline,
+            name="auto_queue_transcription_jobs",
+            task_function=self._run_auto_queue_transcription_jobs,
             schedule_type=ScheduleType.INTERVAL,
-            interval_seconds=30 * 60  # 30 minutes
+            interval_seconds=60 * 60  # 1 hour
         ))
 
         # Embedding generation pipeline - every 30 minutes
@@ -92,6 +105,15 @@ class TaskScheduler:
             task_function=self._run_embedding_generation_pipeline,
             schedule_type=ScheduleType.INTERVAL,
             interval_seconds=30 * 60  # 30 minutes
+        ))
+
+        # Episode analysis pipeline - every 15 minutes
+        # Runs quality analysis on transcribed episodes for vetting
+        self.register_task(ScheduledTask(
+            name="episode_analysis_pipeline",
+            task_function=self._run_episode_analysis_pipeline,
+            schedule_type=ScheduleType.INTERVAL,
+            interval_seconds=15 * 60  # 15 minutes
         ))
 
         # Vetting pipeline - every 15 minutes
@@ -410,12 +432,107 @@ class TaskScheduler:
         return self._is_time_to_run_daily(task, current_time)
     
     # Task execution methods that interface with TaskManager
-    
-    async def _run_transcription_pipeline(self):
-        """Run transcription pipeline"""
-        task_id = f"scheduled_transcription_{int(datetime.now().timestamp())}"
-        self.task_manager.start_task(task_id, "scheduled_transcription_pipeline")
-        self.task_manager.run_transcription(task_id)
+
+    # DEPRECATED: Old transcription pipeline - now handled by Google Cloud
+    # async def _run_transcription_pipeline(self):
+    #     """Run transcription pipeline"""
+    #     task_id = f"scheduled_transcription_{int(datetime.now().timestamp())}"
+    #     self.task_manager.start_task(task_id, "scheduled_transcription_pipeline")
+    #     self.task_manager.run_transcription(task_id)
+
+    async def _run_auto_queue_transcription_jobs(self):
+        """
+        Auto-queue transcription jobs to the database for Google Cloud to process.
+
+        Creates pending jobs in transcription_jobs table based on priority:
+        - TIER 1: Episodes blocking enrichment completion (highest priority)
+        - TIER 2: Episodes needed for AI description generation
+        - TIER 3: Other campaign-relevant episodes
+        - TIER 4: Non-campaign episodes
+
+        Batch size: 50 episodes per run (hourly)
+        GC job automatically picks up pending jobs from the table.
+        """
+        try:
+            from podcast_outreach.database.connection import get_db_pool
+
+            logger.info("Starting auto-queue transcription jobs task")
+
+            pool = await get_db_pool()
+            async with pool.acquire() as conn:
+                # Find episodes needing transcription (same logic as auto_queue_transcription_jobs.py)
+                episodes = await conn.fetch("""
+                    WITH campaign_media AS (
+                        SELECT DISTINCT
+                            cmd.media_id,
+                            -- Calculate priority tier dynamically from existing fields
+                            CASE
+                                -- TIER 1: Blocking enrichment (highest priority)
+                                WHEN cmd.enrichment_status IN ('pending', 'in_progress') THEN 1
+
+                                -- TIER 2: Enrichment done, vetting pending, needs ai_description
+                                WHEN cmd.enrichment_status = 'completed'
+                                    AND cmd.vetting_status = 'pending'
+                                    AND NOT EXISTS (
+                                        SELECT 1 FROM media m
+                                        WHERE m.media_id = cmd.media_id
+                                        AND m.ai_description IS NOT NULL
+                                        AND m.ai_description != ''
+                                    ) THEN 2
+
+                                -- TIER 3: Other campaign-relevant media
+                                ELSE 3
+                            END as priority_tier
+                        FROM campaign_media_discoveries cmd
+                        WHERE cmd.created_at >= NOW() - INTERVAL '90 days'  -- Active campaigns only
+                    )
+                    SELECT
+                        e.episode_id,
+                        e.title,
+                        e.media_id,
+                        COALESCE(cm.priority_tier, 4) as priority_tier
+                    FROM episodes e
+                    LEFT JOIN campaign_media cm ON e.media_id = cm.media_id
+                    WHERE e.transcribe = TRUE
+                      AND (e.transcript IS NULL OR e.transcript = '')
+                      AND (e.direct_audio_url IS NOT NULL OR e.episode_url IS NOT NULL)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM transcription_jobs tj
+                          WHERE tj.episode_id = e.episode_id
+                            AND tj.status IN ('pending', 'processing')
+                      )
+                    ORDER BY
+                        COALESCE(cm.priority_tier, 4) ASC,  -- Lower tier = higher priority
+                        e.publish_date DESC NULLS LAST,      -- Within tier, prefer recent
+                        e.episode_id DESC                     -- Tie-breaker
+                    LIMIT 50
+                """)
+
+                if not episodes:
+                    logger.info("No episodes need transcription queueing right now")
+                    return
+
+                # Create jobs in transcription_jobs table
+                jobs_created = 0
+                for episode in episodes:
+                    try:
+                        await conn.execute("""
+                            INSERT INTO transcription_jobs (episode_id, status, created_at)
+                            VALUES ($1, 'pending', NOW())
+                            ON CONFLICT (episode_id) WHERE status IN ('pending', 'processing')
+                            DO NOTHING
+                        """, episode['episode_id'])
+                        jobs_created += 1
+                    except Exception as e:
+                        logger.error(f"Failed to queue episode {episode['episode_id']}: {e}")
+
+                logger.info(
+                    f"Auto-queue transcription complete: {jobs_created} jobs created "
+                    f"from {len(episodes)} candidates. GC job will process them."
+                )
+
+        except Exception as e:
+            logger.error(f"Error in auto-queue transcription jobs: {e}", exc_info=True)
 
     async def _run_embedding_generation_pipeline(self):
         """Run embedding generation pipeline"""
@@ -440,6 +557,44 @@ class TaskScheduler:
         task_id = f"scheduled_enrichment_{int(datetime.now().timestamp())}"
         self.task_manager.start_task(task_id, "scheduled_enrichment_pipeline")
         self.task_manager.run_enrichment_pipeline(task_id)
+
+    async def _run_episode_analysis_pipeline(self):
+        """Run episode analysis pipeline for transcribed episodes"""
+        import subprocess
+        import os
+        try:
+            logger.info("Starting scheduled episode analysis pipeline")
+
+            # Get path to auto-analysis script
+            script_path = os.path.join(
+                os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))),
+                'auto_analyze_transcribed_episodes.py'
+            )
+
+            # Get path to Python executable
+            python_exe = os.path.join(
+                os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))),
+                'venv', 'Scripts', 'python.exe'
+            )
+
+            # Run the script
+            result = subprocess.run(
+                [python_exe, script_path],
+                capture_output=True,
+                text=True,
+                timeout=600  # 10 minute timeout
+            )
+
+            if result.returncode == 0:
+                logger.info(f"Episode analysis pipeline completed successfully")
+                # Log summary from output
+                for line in result.stdout.split('\n'):
+                    if 'Analyzed successfully:' in line or 'Failed:' in line:
+                        logger.info(f"  {line.strip()}")
+            else:
+                logger.error(f"Episode analysis pipeline failed: {result.stderr}")
+        except Exception as e:
+            logger.error(f"Episode analysis pipeline task failed: {e}", exc_info=True)
 
     # ========================================================================
     # Email Verification Task Methods

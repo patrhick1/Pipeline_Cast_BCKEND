@@ -157,22 +157,66 @@ async def flag_specific_episodes_for_transcription(media_id: int, episode_ids_to
 
 async def fetch_episodes_for_transcription(limit: int = 20, pool: Optional[Any] = None) -> list[Dict[str, Any]]:
     """
-    Return episodes that need transcription.
-    
+    Return episodes that need transcription, prioritized by campaign relevance.
+
+    Prioritization tiers (calculated dynamically from campaign_media_discoveries):
+    - TIER 1 (Highest): Episodes blocking enrichment completion (enrichment_status IN 'pending', 'in_progress')
+    - TIER 2 (High): Episodes needed for AI description generation (enrichment done, vetting pending, no ai_description)
+    - TIER 3 (Normal): Other campaign-relevant episodes
+    - TIER 4 (Low): Non-campaign episodes
+
+    Within each tier, prefer recent episodes (publish_date DESC).
+
     IMPORTANT: When no pool is provided, this function uses get_background_task_pool()
     instead of get_db_pool() because it's primarily called from background transcription
     tasks. Using the frontend pool can cause timeout errors during long-running operations.
-    
+
     See: Database connection issues fix - 2025-06-20
+    See: Campaign prioritization implementation - 2025-11-21
     """
     query = """
-    SELECT episode_id, media_id, episode_url, title, direct_audio_url, duration_sec
-    FROM episodes
-    WHERE transcribe = TRUE
-        AND (transcript IS NULL OR transcript = '')
-        AND (audio_url_status IS NULL OR audio_url_status = 'available' OR audio_url_status = 'refreshed')
-        AND (audio_url_failure_count IS NULL OR audio_url_failure_count < 3)
-    ORDER BY created_at ASC
+    WITH campaign_media AS (
+        SELECT DISTINCT
+            cmd.media_id,
+            -- Calculate priority tier dynamically from existing fields
+            CASE
+                -- TIER 1: Blocking enrichment (highest priority)
+                WHEN cmd.enrichment_status IN ('pending', 'in_progress') THEN 1
+
+                -- TIER 2: Enrichment done, vetting pending, needs ai_description
+                WHEN cmd.enrichment_status = 'completed'
+                    AND cmd.vetting_status = 'pending'
+                    AND NOT EXISTS (
+                        SELECT 1 FROM media m
+                        WHERE m.media_id = cmd.media_id
+                        AND m.ai_description IS NOT NULL
+                        AND m.ai_description != ''
+                    ) THEN 2
+
+                -- TIER 3: Other campaign-relevant media
+                ELSE 3
+            END as priority_tier
+        FROM campaign_media_discoveries cmd
+        WHERE cmd.created_at >= NOW() - INTERVAL '90 days'  -- Active campaigns only
+    )
+    SELECT
+        e.episode_id,
+        e.media_id,
+        e.episode_url,
+        e.title,
+        e.direct_audio_url,
+        e.duration_sec,
+        COALESCE(cm.priority_tier, 4) as priority_tier
+    FROM episodes e
+    LEFT JOIN campaign_media cm ON e.media_id = cm.media_id
+    WHERE e.transcribe = TRUE
+        AND (e.transcript IS NULL OR e.transcript = '')
+        AND (e.audio_url_status IS NULL OR e.audio_url_status IN ('available', 'refreshed'))
+        AND (e.audio_url_failure_count IS NULL OR e.audio_url_failure_count < 3)
+    ORDER BY
+        COALESCE(cm.priority_tier, 4) ASC,  -- Lower tier number = higher priority
+        e.publish_date DESC NULLS LAST,      -- Within same tier, prefer recent episodes
+        e.episode_id DESC                     -- Tie-breaker
     LIMIT $1;
     """
     # Use background task pool when no specific pool provided (transcription is a background task)
@@ -187,6 +231,95 @@ async def fetch_episodes_for_transcription(limit: int = 20, pool: Optional[Any] 
         except Exception as e:
             logger.exception("Error fetching episodes for transcription: %s", e)
             return []
+
+async def get_transcription_queue_stats(pool: Optional[Any] = None) -> Dict[str, Any]:
+    """
+    Get statistics about the transcription queue by priority tier.
+
+    Returns distribution of episodes across the 4 priority tiers:
+    - TIER 1: Episodes blocking enrichment completion
+    - TIER 2: Episodes needed for AI description generation
+    - TIER 3: Other campaign-relevant episodes
+    - TIER 4: Non-campaign episodes
+
+    Useful for monitoring prioritization effectiveness.
+
+    See: Campaign prioritization implementation - 2025-11-21
+    """
+    query = """
+    WITH campaign_media AS (
+        SELECT DISTINCT
+            cmd.media_id,
+            CASE
+                WHEN cmd.enrichment_status IN ('pending', 'in_progress') THEN 1
+                WHEN cmd.enrichment_status = 'completed'
+                    AND cmd.vetting_status = 'pending'
+                    AND NOT EXISTS (
+                        SELECT 1 FROM media m
+                        WHERE m.media_id = cmd.media_id
+                        AND m.ai_description IS NOT NULL
+                        AND m.ai_description != ''
+                    ) THEN 2
+                ELSE 3
+            END as priority_tier
+        FROM campaign_media_discoveries cmd
+        WHERE cmd.created_at >= NOW() - INTERVAL '90 days'
+    )
+    SELECT
+        COALESCE(cm.priority_tier, 4) as tier,
+        COUNT(*) as episode_count,
+        COUNT(DISTINCT e.media_id) as podcast_count
+    FROM episodes e
+    LEFT JOIN campaign_media cm ON e.media_id = cm.media_id
+    WHERE e.transcribe = TRUE
+        AND (e.transcript IS NULL OR e.transcript = '')
+        AND (e.direct_audio_url IS NOT NULL OR e.episode_url IS NOT NULL)
+    GROUP BY COALESCE(cm.priority_tier, 4)
+    ORDER BY tier ASC
+    """
+
+    if pool is None:
+        pool_to_use = await get_background_task_pool()
+    else:
+        pool_to_use = pool
+
+    async with pool_to_use.acquire() as conn:
+        try:
+            rows = await conn.fetch(query)
+
+            # Convert to dict with tier names
+            tier_names = {
+                1: 'blocking_enrichment',
+                2: 'blocking_vetting',
+                3: 'campaign_relevant',
+                4: 'non_campaign'
+            }
+
+            stats = {
+                'by_tier': {},
+                'total_episodes': 0,
+                'total_podcasts': set()
+            }
+
+            for row in rows:
+                tier = row['tier']
+                tier_name = tier_names.get(tier, f'tier_{tier}')
+                stats['by_tier'][tier_name] = {
+                    'tier_number': tier,
+                    'episode_count': row['episode_count'],
+                    'podcast_count': row['podcast_count']
+                }
+                stats['total_episodes'] += row['episode_count']
+
+            return stats
+
+        except Exception as e:
+            logger.exception("Error fetching transcription queue stats: %s", e)
+            return {
+                'by_tier': {},
+                'total_episodes': 0,
+                'error': str(e)
+            }
 
 async def fetch_episodes_for_analysis(limit: int = 20, pool: Optional[Any] = None) -> list[Dict[str, Any]]:
     """Return episodes that need AI analysis (have transcript/summary but no analysis done)."""
