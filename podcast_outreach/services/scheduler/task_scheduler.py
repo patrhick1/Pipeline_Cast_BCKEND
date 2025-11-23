@@ -562,6 +562,7 @@ class TaskScheduler:
         """Run episode analysis pipeline for transcribed episodes"""
         import subprocess
         import os
+        import sys
         try:
             logger.info("Starting scheduled episode analysis pipeline")
 
@@ -571,11 +572,8 @@ class TaskScheduler:
                 'auto_analyze_transcribed_episodes.py'
             )
 
-            # Get path to Python executable
-            python_exe = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))),
-                'venv', 'Scripts', 'python.exe'
-            )
+            # Get path to Python executable (platform-agnostic)
+            python_exe = sys.executable
 
             # Run the script
             result = subprocess.run(

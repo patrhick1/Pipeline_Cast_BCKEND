@@ -501,7 +501,7 @@ if __name__ == "__main__":
     # First ensure the guest_contacts column exists
     print("Ensuring guest_contacts column exists...")
     import subprocess
-    subprocess.run(["python", "podcast_outreach/database/migrations/add_guest_contacts_to_episodes.py"])
+    subprocess.run([sys.executable, "podcast_outreach/database/migrations/add_guest_contacts_to_episodes.py"])
 
     # Then run enrichment
     asyncio.run(main())
