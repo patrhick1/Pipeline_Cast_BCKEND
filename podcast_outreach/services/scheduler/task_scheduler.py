@@ -560,39 +560,9 @@ class TaskScheduler:
 
     async def _run_episode_analysis_pipeline(self):
         """Run episode analysis pipeline for transcribed episodes"""
-        import subprocess
-        import os
-        import sys
-        try:
-            logger.info("Starting scheduled episode analysis pipeline")
-
-            # Get path to auto-analysis script
-            script_path = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))),
-                'auto_analyze_transcribed_episodes.py'
-            )
-
-            # Get path to Python executable (platform-agnostic)
-            python_exe = sys.executable
-
-            # Run the script
-            result = subprocess.run(
-                [python_exe, script_path],
-                capture_output=True,
-                text=True,
-                timeout=600  # 10 minute timeout
-            )
-
-            if result.returncode == 0:
-                logger.info(f"Episode analysis pipeline completed successfully")
-                # Log summary from output
-                for line in result.stdout.split('\n'):
-                    if 'Analyzed successfully:' in line or 'Failed:' in line:
-                        logger.info(f"  {line.strip()}")
-            else:
-                logger.error(f"Episode analysis pipeline failed: {result.stderr}")
-        except Exception as e:
-            logger.error(f"Episode analysis pipeline task failed: {e}", exc_info=True)
+        task_id = f"scheduled_episode_analysis_{int(datetime.now().timestamp())}"
+        self.task_manager.start_task(task_id, "scheduled_episode_analysis")
+        self.task_manager.run_episode_analysis(task_id, batch_size=10)
 
     # ========================================================================
     # Email Verification Task Methods

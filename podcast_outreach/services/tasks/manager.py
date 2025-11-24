@@ -196,7 +196,25 @@ class TaskManager:
         except RuntimeError:
             logger.warning("No event loop running for embedding_generation")
             return self._executor.submit(asyncio.run, _cleanup_wrapper())
-    
+
+    def run_episode_analysis(self, task_id: str, batch_size: int = 10):
+        """Run episode analysis task"""
+        from podcast_outreach.services.business_logic.media_processing import analyze_episodes
+
+        async def _cleanup_wrapper():
+            try:
+                await self._run_business_logic_task(analyze_episodes, batch_size=batch_size)
+            finally:
+                self.cleanup_task(task_id)
+
+        try:
+            loop = asyncio.get_event_loop()
+            task = loop.create_task(_cleanup_wrapper())
+            return task
+        except RuntimeError:
+            logger.warning("No event loop running for episode_analysis")
+            return self._executor.submit(asyncio.run, _cleanup_wrapper())
+
     def run_pitch_generation(self, task_id: str):
         """Run pitch generation task"""
         async def _cleanup_wrapper():

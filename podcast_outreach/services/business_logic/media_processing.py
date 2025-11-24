@@ -1,5 +1,6 @@
 # podcast_outreach/services/business_logic/media_processing.py
 
+import asyncio
 import logging
 import os
 from podcast_outreach.services.database_service import DatabaseService
@@ -216,4 +217,89 @@ async def generate_episode_embeddings(db_service: DatabaseService, batch_size: i
 
     except Exception as e:
         logger.error(f"Error during embedding generation: {e}", exc_info=True)
+        return False
+
+
+async def analyze_episodes(db_service: DatabaseService, batch_size: int = 10) -> bool:
+    """
+    Analyze episodes for quality scoring.
+
+    Finds episodes with transcript or AI summary but not yet analyzed,
+    and runs quality analysis (guest caliber, host professionalism, themes, keywords).
+
+    Args:
+        db_service: Database service with connection pool
+        batch_size: Number of episodes to process in one run (default: 10)
+
+    Returns:
+        bool: True if successful, False on error
+    """
+    try:
+        logger.info(f"Running episode analysis for up to {batch_size} episodes")
+
+        # Import MediaAnalyzerService
+        from podcast_outreach.services.media.analyzer import MediaAnalyzerService
+
+        analyzer = MediaAnalyzerService()
+        pool = db_service.pool
+
+        # Find episodes needing analysis
+        async with pool.acquire() as conn:
+            episodes_needing_analysis = await conn.fetch("""
+                SELECT
+                    e.episode_id,
+                    e.title,
+                    e.media_id,
+                    e.transcript IS NOT NULL as has_transcript,
+                    e.ai_episode_summary IS NOT NULL as has_summary
+                FROM episodes e
+                WHERE (e.transcript IS NOT NULL OR e.ai_episode_summary IS NOT NULL)
+                  AND (e.ai_analysis_done = FALSE OR e.ai_analysis_done IS NULL)
+                ORDER BY e.episode_id DESC
+                LIMIT $1
+            """, batch_size)
+
+        if not episodes_needing_analysis:
+            logger.info("No episodes need analysis at this time")
+            return True
+
+        logger.info(f"Found {len(episodes_needing_analysis)} episodes needing analysis")
+
+        analyzed_success = 0
+        analyzed_failed = 0
+
+        # Process each episode
+        for episode_row in episodes_needing_analysis:
+            episode_id = episode_row['episode_id']
+            title = episode_row['title'] or "Untitled"
+
+            try:
+                result = await analyzer.analyze_episode(episode_id)
+
+                if result['status'] == 'success':
+                    logger.info(f"Episode {episode_id} analyzed successfully")
+                    analyzed_success += 1
+                elif result['status'] == 'skipped_no_content':
+                    logger.info(f"Episode {episode_id} skipped (no content)")
+                    analyzed_success += 1  # Count as success since handled
+                else:
+                    logger.error(f"Episode {episode_id} analysis failed: {result.get('message')}")
+                    analyzed_failed += 1
+
+                # Small delay between episodes to avoid overwhelming the system
+                await asyncio.sleep(0.2)
+
+            except Exception as e:
+                logger.error(f"Error analyzing episode {episode_id}: {e}", exc_info=True)
+                analyzed_failed += 1
+                continue
+
+        logger.info(
+            f"Episode analysis completed: {analyzed_success} successful, "
+            f"{analyzed_failed} failed out of {len(episodes_needing_analysis)} episodes"
+        )
+        return True
+
+    except Exception as e:
+        logger.error(f"Error during episode analysis: {e}", exc_info=True)
         return False
