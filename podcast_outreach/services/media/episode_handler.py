@@ -333,22 +333,29 @@ class EpisodeHandlerService:
             logger.info(f"No episodes found for media_id {media_id} to check transcription status.")
             return
 
-        # Count how many of the recent episodes already have a transcript
-        transcribed_count = sum(1 for ep in recent_episodes if ep.get('transcript'))
-        
+        # Count how many of the recent episodes already have a transcript OR are already flagged for transcription
+        # This prevents marking more than goal_count episodes when some are waiting for transcription
+        transcribed_or_flagged_count = sum(
+            1 for ep in recent_episodes
+            if ep.get('transcript') or ep.get('transcribe')
+        )
+
         episodes_to_flag_ids = []
-        if transcribed_count < goal_count:
-            needed = goal_count - transcribed_count
-            logger.info(f"Media {media_id} has {transcribed_count} transcribed episodes. Need to flag {needed} more.")
-            
-            # Find the most recent episodes that do NOT have a transcript yet
-            untranscribed_recent_episodes = [ep for ep in recent_episodes if not ep.get('transcript')]
-            
+        if transcribed_or_flagged_count < goal_count:
+            needed = goal_count - transcribed_or_flagged_count
+            logger.info(f"Media {media_id} has {transcribed_or_flagged_count} transcribed/flagged episodes. Need to flag {needed} more.")
+
+            # Find the most recent episodes that do NOT have a transcript AND are NOT already flagged
+            unflagged_episodes = [
+                ep for ep in recent_episodes
+                if not ep.get('transcript') and not ep.get('transcribe')
+            ]
+
             # Select the top `needed` episodes from this list to flag
-            episodes_to_flag = untranscribed_recent_episodes[:needed]
+            episodes_to_flag = unflagged_episodes[:needed]
             episodes_to_flag_ids = [ep['episode_id'] for ep in episodes_to_flag]
         else:
-            logger.info(f"Media {media_id} already meets or exceeds transcription goal ({transcribed_count}/{goal_count}). No new flagging needed.")
+            logger.info(f"Media {media_id} already meets or exceeds transcription goal ({transcribed_or_flagged_count}/{goal_count}). No new flagging needed.")
 
         # This single DB call will set the correct episodes to True and all others to False.
         await episode_queries.flag_specific_episodes_for_transcription(media_id, episodes_to_flag_ids)
