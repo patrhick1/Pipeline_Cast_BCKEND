@@ -155,19 +155,24 @@ class EpisodeHandlerService:
         }
 
         if source_api == "ListenNotes":
+            # Explicitly separate the URLs first to prevent any mix-up
+            web_page_url = raw_episode.get('link')
+            audio_url_from_api = raw_episode.get('audio') or raw_episode.get('enclosure_url')
+
+            validated_audio_url = None
+            if audio_url_from_api and is_valid_audio_url(audio_url_from_api):
+                validated_audio_url = audio_url_from_api
+            else:
+                logger.warning(f"Invalid or missing audio URL for ListenNotes episode '{raw_episode.get('title')}' (media {media_id}). URL: {audio_url_from_api}")
+
             standardized["title"] = raw_episode.get('title')
             standardized["publish_date"] = parse_date(raw_episode.get('pub_date_ms'))
             standardized["duration_sec"] = raw_episode.get('audio_length_sec')
             standardized["episode_summary"] = raw_episode.get('description')
-            standardized["episode_url"] = raw_episode.get('link')
-
-            # Validate audio URL before storing
-            audio_url = raw_episode.get('audio') or raw_episode.get('enclosure_url')
-            if audio_url and is_valid_audio_url(audio_url):
-                standardized["direct_audio_url"] = audio_url
-            else:
-                logger.warning(f"Invalid or missing audio URL for ListenNotes episode '{raw_episode.get('title')}' (media {media_id}). URL: {audio_url}")
-                standardized["direct_audio_url"] = None
+            
+            # Assign the correct, separated variables
+            standardized["episode_url"] = web_page_url
+            standardized["direct_audio_url"] = validated_audio_url
 
             standardized["api_episode_id"] = raw_episode.get('id')
 
