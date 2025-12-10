@@ -96,7 +96,8 @@ class TaskScheduler:
             name="auto_queue_transcription_jobs",
             task_function=self._run_auto_queue_transcription_jobs,
             schedule_type=ScheduleType.INTERVAL,
-            interval_seconds=60 * 60  # 1 hour
+            interval_seconds=60 * 60,  # 1 hour
+            enabled=False # Disable this task as requested
         ))
 
         # Embedding generation pipeline - every 30 minutes
