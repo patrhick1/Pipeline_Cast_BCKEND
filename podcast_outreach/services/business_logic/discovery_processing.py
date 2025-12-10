@@ -174,7 +174,7 @@ async def _run_vetting_for_discovery(discovery: Dict[str, Any]) -> Dict[str, Any
             return {"success": False, "error": "Campaign missing ideal_podcast_description"}
         
         # Run vetting
-        vetting_agent = EnhancedVettingAgent()
+        vetting_agent = EnhancedVettingAgent(model_name="claude-sonnet-4-5")
         vetting_result = await vetting_agent.vet_media_for_campaign(
             discovery["media_id"], campaign_data
         )

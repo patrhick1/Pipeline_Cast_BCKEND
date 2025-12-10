@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 
 from podcast_outreach.services.ai.gemini_client import GeminiService
+from podcast_outreach.services.ai.anthropic_client import AnthropicService
 from podcast_outreach.database.queries import media as media_queries
 from podcast_outreach.database.queries import episodes as episode_queries
 from podcast_outreach.services.media.quality_updater import update_media_quality_scores
@@ -38,9 +39,13 @@ class VettingAnalysis(BaseModel):
 class EnhancedVettingAgent:
     """An intelligent agent to vet podcast opportunities using comprehensive questionnaire data."""
 
-    def __init__(self):
-        self.gemini_service = GeminiService()
-        logger.info("EnhancedVettingAgent initialized.")
+    def __init__(self, model_name: str = "gemini-2.0-flash"):
+        self.model_name = model_name
+        if "claude" in model_name:
+            self.ai_service = AnthropicService()
+        else:
+            self.ai_service = GeminiService()
+        logger.info(f"EnhancedVettingAgent initialized with model: {model_name}")
 
     def _extract_comprehensive_client_profile(self, campaign_data: Dict[str, Any]) -> Dict[str, Any]:
         """Extract all relevant information from questionnaire responses for vetting."""
@@ -141,7 +146,7 @@ class EnhancedVettingAgent:
         
         return profile
 
-    async def _generate_enhanced_vetting_checklist(self, client_profile: Dict[str, Any]) -> Optional[VettingChecklist]:
+    async def _generate_enhanced_vetting_checklist(self, client_profile: Dict[str, Any], model_name: str) -> Optional[VettingChecklist]:
         """Generate a comprehensive vetting checklist using all questionnaire data."""
         # Create the prompt with properly escaped audience requirements
         # to avoid template variable issues
@@ -226,10 +231,11 @@ class EnhancedVettingAgent:
         - Items to Promote: {'; '.join(client_profile['promotion_items'][:2])}"""
         
         try:
-            checklist_obj = await self.gemini_service.get_structured_data(
+            checklist_obj = await self.ai_service.get_structured_data(
                 prompt_template_str=prompt_template,
                 user_query=profile_details,
                 output_model=VettingChecklist,
+                model=self.model_name,
                 workflow="enhanced_vetting_checklist_generation"
             )
             return checklist_obj
@@ -344,7 +350,8 @@ class EnhancedVettingAgent:
         self, 
         checklist: VettingChecklist, 
         evidence: str, 
-        client_profile: Dict[str, Any]
+        client_profile: Dict[str, Any],
+        model_name: str
     ) -> Optional[VettingAnalysis]:
         """Enhanced scoring that specifically analyzes topic matching."""
         # Format checklist without curly braces that could be interpreted as template variables
@@ -433,10 +440,11 @@ class EnhancedVettingAgent:
         ---"""
         
         try:
-            analysis_obj = await self.gemini_service.get_structured_data(
+            analysis_obj = await self.ai_service.get_structured_data(
                 prompt_template_str=prompt_template,
                 user_query=context,
                 output_model=VettingAnalysis,
+                model=model_name,
                 workflow="enhanced_vetting_scoring"
             )
             return analysis_obj
@@ -473,7 +481,7 @@ class EnhancedVettingAgent:
                 return None
 
             # 2. Generate enhanced checklist
-            checklist = await self._generate_enhanced_vetting_checklist(client_profile)
+            checklist = await self._generate_enhanced_vetting_checklist(client_profile, self.model_name)
             if not checklist:
                 return None
 
@@ -481,7 +489,7 @@ class EnhancedVettingAgent:
             evidence = await self._gather_enhanced_podcast_evidence(media_id)
 
             # 4. Score with topic matching analysis
-            analysis = await self._score_with_topic_matching(checklist, evidence, client_profile)
+            analysis = await self._score_with_topic_matching(checklist, evidence, client_profile, self.model_name)
             if not analysis:
                 return None
 

@@ -235,6 +235,7 @@ class GeminiService:
                                   user_query: str,
                                   output_model: Any, 
                                   temperature: float = 0.1,
+                                  model: str = "gemini-2.0-flash",
                                   workflow: str = "structured_output",
                                   related_pitch_gen_id: Optional[int] = None,
                                   related_campaign_id: Optional[uuid.UUID] = None, 
@@ -272,7 +273,7 @@ class GeminiService:
                 }
 
                 llm_for_structured_output = ChatGoogleGenerativeAI(
-                    model="gemini-2.0-flash",
+                    model=model,
                     google_api_key=GEMINI_API_KEY,
                     temperature=temperature,
                     max_output_tokens=2048, # Consider if this should be higher
