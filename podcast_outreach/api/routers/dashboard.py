@@ -525,7 +525,7 @@ async def get_detailed_analytics(
                             WHEN EXISTS (
                                 SELECT 1 FROM status_history sh2
                                 WHERE sh2.placement_id = p.placement_id
-                                AND sh2.new_status IN ('interested', 'follow_up', 'responded')
+                                AND sh2.new_status IN ('interested', 'follow_up', 'responded', 'form_submitted')
                                 {f"AND sh2.changed_at >= NOW() - INTERVAL '{days} days'" if days else ""}
                             ) THEN 'in_discussion'
                             WHEN EXISTS (
@@ -587,7 +587,7 @@ async def get_detailed_analytics(
             outcome_labels = {
                 'published': ('Published/Live', ['published', 'paid']),
                 'scheduled': ('Scheduled/In Progress', ['scheduled', 'recorded']),
-                'in_discussion': ('In Discussion', ['interested', 'follow_up', 'responded']),
+                'in_discussion': ('In Discussion', ['interested', 'follow_up', 'responded', 'form_submitted']),
                 'declined': ('Declined/Rejected', ['rejected', 'client_rejected', 'cancelled']),
                 'no_response': ('No Response', [])
             }
@@ -627,7 +627,7 @@ async def get_detailed_analytics(
                 milestone_times AS (
                     SELECT
                         sh.placement_id,
-                        MIN(CASE WHEN sh.new_status IN ('responded', 'interested') THEN sh.changed_at END) as initial_time,
+                        MIN(CASE WHEN sh.new_status IN ('responded', 'interested', 'form_submitted') THEN sh.changed_at END) as initial_time,
                         MIN(CASE WHEN sh.new_status = 'interested' THEN sh.changed_at END) as confirmed_time,
                         MIN(CASE WHEN sh.new_status = 'scheduled' THEN sh.changed_at END) as scheduled_time,
                         MIN(CASE WHEN sh.new_status = 'recorded' THEN sh.changed_at END) as recorded_time,

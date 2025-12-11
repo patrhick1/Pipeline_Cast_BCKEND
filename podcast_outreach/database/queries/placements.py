@@ -247,13 +247,13 @@ async def count_interested_responses(
     Uses status_history to track placements that progressed to these stages,
     even if they've moved beyond them or dropped out.
 
-    Includes all stages: interested, scheduling, scheduled, recorded, published, paid.
+    Includes all stages: form_submitted, interested, scheduling, scheduled, recorded, published, paid.
     This represents the top of the placement funnel.
     """
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         try:
-            statuses = ['interested', 'scheduling', 'scheduled', 'recorded', 'published', 'paid']
+            statuses = ['form_submitted','interested', 'scheduling', 'scheduled', 'recorded', 'published', 'paid']
             status_placeholders = ', '.join([f"'{status}'" for status in statuses])
 
             query_parts = [

@@ -85,7 +85,7 @@ async def fetch_positive_placements(conn, start_date: datetime, end_date: dateti
         JOIN campaigns c ON p.campaign_id = c.campaign_id
         JOIN client_profiles cp ON c.person_id = cp.person_id
         WHERE cp.plan_type = $1
-        AND sh.new_status IN ('interested', 'scheduling', 'scheduled', 'recorded', 'published', 'paid')
+        AND sh.new_status IN ('interested', 'scheduling', 'scheduled', 'recorded', 'published', 'paid', 'form_submitted')
         AND sh.changed_at >= $2
         AND sh.changed_at <= $3
         AND LOWER(c.campaign_name) NOT LIKE '%test%'  -- Exclude test campaigns
@@ -113,7 +113,7 @@ async def fetch_campaign_breakdown(conn, start_date: datetime, end_date: datetim
                 -- Positive placements (reached interested or above)
                 COUNT(DISTINCT CASE
                     WHEN sh.changed_at >= $1 AND sh.changed_at <= $2
-                    AND sh.new_status IN ('interested', 'scheduling', 'scheduled', 'recorded', 'published', 'paid')
+                    AND sh.new_status IN ('interested', 'scheduling', 'scheduled', 'recorded', 'published', 'paid', 'form_submitted')
                     THEN sh.placement_id
                 END) as positive_placements,
 

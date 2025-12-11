@@ -669,7 +669,7 @@ async def get_placement_status_analytics(
             funnel_query = f"""
             SELECT
                 COUNT(DISTINCT CASE WHEN sh.new_status = 'responded' THEN p.placement_id END) as responded,
-                COUNT(DISTINCT CASE WHEN sh.new_status = 'interested' THEN p.placement_id END) as interested,
+                COUNT(DISTINCT CASE WHEN sh.new_status IN ('interested', 'form_submitted') THEN p.placement_id END) as interested,
                 COUNT(DISTINCT CASE WHEN sh.new_status = 'scheduled' THEN p.placement_id END) as confirmed,
                 COUNT(DISTINCT CASE WHEN sh.new_status = 'recorded' THEN p.placement_id END) as recorded,
                 COUNT(DISTINCT CASE WHEN sh.new_status = 'published' THEN p.placement_id END) as published,
