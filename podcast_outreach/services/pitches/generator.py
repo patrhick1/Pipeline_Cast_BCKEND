@@ -133,7 +133,6 @@ class PitchGeneratorService:
         """Fetch and process media kit data for a campaign."""
         try:
             # Convert campaign_id to UUID if needed
-            import uuid
             campaign_uuid = uuid.UUID(str(campaign_id)) if isinstance(campaign_id, str) else campaign_id
             media_kit = await media_kit_queries.get_media_kit_by_campaign_id_from_db(campaign_uuid)
 
@@ -368,7 +367,7 @@ class PitchGeneratorService:
             "ai_summary": episode_data.get('ai_episode_summary', ''),
             "guest_name": episode_data.get('guest_names', ''),
             "campaign_angles": campaign_angles,
-            "client_bio_short": (campaign_data.get('campaign_bio', '')[:200] + "...") if len(campaign_data.get('campaign_bio', '')) > 200 else campaign_data.get('campaign_bio', ''),
+            "client_bio_short": (campaign_data.get('campaign_bio', '')[:800] + "...") if len(campaign_data.get('campaign_bio', '')) > 200 else campaign_data.get('campaign_bio', ''),
             "podcast_category": media_data.get('category', 'business')
         }
 
@@ -533,7 +532,6 @@ class PitchGeneratorService:
 
                 # BUGFIX: Strip "Subject: ..." line if AI incorrectly adds it to body
                 # Claude sometimes adds subject line despite instructions not to
-                import re
                 if generated_email_body.strip().startswith('Subject:'):
                     # Remove first line (the subject) and any blank lines after it
                     lines = generated_email_body.split('\n')
@@ -627,112 +625,80 @@ class PitchGeneratorService:
                         generated_subject_line = initial_pitch_record['subject_line']
                         logger.info(f"Reusing subject line from initial pitch (sequence 1): {generated_subject_line}")
                     else:
-                        # Ultimate fallback if we can't find the initial subject
-                        generated_subject_line = f"Re: {media_data.get('name', 'your podcast')}"
-                        logger.warning(f"Initial pitch found but no subject line - using fallback: {generated_subject_line}")
-                else:
-                    # Fallback if initial pitch not found
-                    generated_subject_line = f"Re: {media_data.get('name', 'your podcast')}"
-                    logger.warning(f"Initial pitch not found for match {match_id} - using fallback: {generated_subject_line}")
+                        logger.warning(f"Initial pitch for match {match_id} found, but it has no subject line. A new one will be generated.")
             except Exception as e:
-                logger.error(f"Error fetching initial pitch subject line: {e}. Using fallback.")
-                generated_subject_line = f"Re: {media_data.get('name', 'your podcast')}"
-        else:
+                logger.error(f"Error fetching initial subject line for match {match_id}: {e}. A new one will be generated.")
+
+        # For initial pitches (sequence_number == 1) or if reuse failed, generate subject line with AI
+        if not generated_subject_line:
+            logger.info("Generating new subject line for pitch.")
             # For initial pitches (sequence_number == 1), generate subject line with AI
-            subject_template_id_for_db = "subject_line_v1"
-            db_subject_template = await pitch_template_queries.get_template_by_id(subject_template_id_for_db)
+            
+            # Construct system prompt with campaign context (matching parallel_generator.py)
+            campaign_name = campaign_data.get('client_name', 'Guest')
+            campaign_bio = campaign_data.get('campaign_bio', '')
+            campaign_angles = campaign_data.get('campaign_angles', '')
 
-            if not db_subject_template or not db_subject_template.get('prompt_body'):
-                # Template not found - use default subject line
-                logger.warning("Subject line template not found. Using default subject line.")
-                generated_subject_line = f"Regarding {media_data.get('name', 'your podcast')}: Guest idea - {campaign_data.get('campaign_name', 'Expert Guest')}"
-            else:
-                # Template found - proceed with generation
-                subject_line_template_content = db_subject_template['prompt_body']
-                subject_inputs = {
-                    "podcast_name": media_data.get('name', 'your podcast'),
-                    "host_name": media_data.get('host_names', [''])[0] if media_data.get('host_names') else 'the host',
-                    "episode_title": episode_data.get('title', ''),
-                    "episode_summary": episode_data.get('episode_summary') or '',  # Full context for better subject line generation
-                    "ai_summary_of_best_episode": episode_data.get('ai_episode_summary') or '',  # Full AI summary context
-                    "guest_name": episode_data.get('guest_names', ''),  # If episode had a guest
-                    "client_name": campaign_data.get('campaign_name', 'a relevant guest'),
-                    # Legacy field for backward compatibility with old templates - both pull from same source
-                    "ai_summary": episode_data.get('ai_episode_summary') or ''  # Full context (no truncation)
-                }
-                # Use appropriate method for subject line generation based on model
-                if "claude" in self.model_name.lower() or "gemini" in self.model_name.lower():
-                    # Convert template for Gemini compatibility
-                    subject_line_template_content = self._convert_template_format(db_subject_template['prompt_body'])
+            base_system_prompt = """You are an expert at writing compelling, concise email subject lines for podcast pitch emails.
 
-                    subject_system_message = """You are an expert at writing email subject lines that get opened.
+Your subject lines have an 85% open rate because they:
+1. Are specific and relevant to the recipient
+2. Create curiosity without being clickbait
+3. Keep under 60 characters for mobile optimization
+4. Sound personal, not automated
+5. Often reference a specific episode or topic
 
-                    Generate a subject line that is:
-                1. SPECIFIC to this podcast or a recent episode topic (not generic)
-                2. INTRIGUING without being clickbait
-                3. UNDER 50 characters for mobile optimization
-                4. NATURAL sounding (like a real person wrote it)
-                5. RELEVANT to the host's interests or recent discussions
+Generate ONLY the subject line text - no quotes, no "Subject:" prefix, just the text."""
 
-                Good examples:
-                - "Great episode on [specific topic]!"
-                - "Your episode on [specific topic] + my take"
-                - "Quick thought on your [guest name] interview"
-                - "[Specific insight] for [podcast name] listeners"
-                - "Following up on your [topic] discussion"
+            cached_context = f"""
 
-                Bad examples (avoid these):
-                - "Podcast Guest Opportunity"
-                - "Would love to be on your show"
-                - "Great content!"
-                - "Interview Request"
+CACHED CAMPAIGN CONTEXT (consistent across all pitches):
+Guest Name: {campaign_name}
+Guest Bio: {campaign_bio}
+Campaign Angles: {campaign_angles}"""
 
-                Return ONLY the subject line text, nothing else. No quotes, no explanation."""
-                    subject_prompt = ChatPromptTemplate.from_messages([
-                        SystemMessage(content=subject_system_message),
-                        HumanMessagePromptTemplate.from_template(subject_line_template_content)
-                    ])
+            full_system_prompt = base_system_prompt + cached_context
 
-                    try:
-                        subject_messages = subject_prompt.format_messages(**subject_inputs)
-                        subject_response = await self.llm.ainvoke(subject_messages)
-                        generated_subject_line = subject_response.content.strip().strip('"\'')
+            # Construct user prompt (matching parallel_generator.py)
+            podcast_name = media_data.get('name', '')
+            host_name = media_data.get('host_names', [''])[0] if media_data.get('host_names') else ''
+            client_name = campaign_data.get('client_name', '')
+            episode_title = episode_data.get('title', '')
+            
+            # Ensure generated_email_body is not None
+            body_preview = generated_email_body[:300] if generated_email_body else ""
 
-                        prompt_text = " ".join([m.content for m in subject_messages])
-                        prompt_tokens = self._count_tokens(prompt_text)
-                        completion_tokens = self._count_tokens(generated_subject_line)
-                        total_token_usage["input_tokens"] += prompt_tokens
-                        total_token_usage["output_tokens"] += completion_tokens
-                    except Exception as e:
-                        logger.error(f"Error generating subject line: {str(e)}")
-                        generated_subject_line = f"Podcast Guest Opportunity - {campaign_data.get('campaign_name', 'Your Expertise')}"
-                        prompt_tokens = 0
-                        completion_tokens = 0
-                else:
-                    # Non-Claude/Gemini models
-                    subject_prompt_template = PromptTemplate(
-                        template=subject_line_template_content,
-                        input_variables=list(subject_inputs.keys())
-                    )
-                    subject_chain = (
-                        subject_prompt_template
-                        | self.llm.with_structured_output(SubjectLine)
-                    )
-                    try:
-                        formatted_subject_prompt = subject_prompt_template.format(**subject_inputs)
-                        subject_result = await subject_chain.ainvoke(subject_inputs)
-                        generated_subject_line = subject_result.subject
+            user_prompt_subject = f"""Generate a compelling subject line for this podcast pitch email.
 
-                        prompt_tokens = self._count_tokens(formatted_subject_prompt)
-                        completion_tokens = self._count_tokens(generated_subject_line)
-                        total_token_usage["input_tokens"] += prompt_tokens
-                        total_token_usage["output_tokens"] += completion_tokens
-                    except OutputParserException as ope:
-                        logger.error(f"LLM output parsing failed for subject line: {ope}. Raw content: {ope.llm_output}")
-                        generated_subject_line = f"Regarding {media_data.get('name', 'your podcast')}: Guest idea - {campaign_data.get('campaign_name', 'Expert Guest')}"
-                    except Exception as e:
-                        logger.error(f"Error generating subject line for {media_data.get('name')}: {e}", exc_info=True)
-                        generated_subject_line = f"Regarding {media_data.get('name', 'your podcast')}: Guest idea - {campaign_data.get('campaign_name', 'Expert Guest')}"
+Podcast: {podcast_name}
+Host: {host_name}
+Guest: {client_name}
+Episode referenced: {episode_title}
+
+Email body preview (first 200 chars):
+{body_preview}
+
+Generate a subject line that will get this email opened."""
+            
+            subject_prompt = ChatPromptTemplate.from_messages([
+                SystemMessage(content=full_system_prompt),
+                HumanMessagePromptTemplate.from_template(user_prompt_subject)
+            ])
+
+            try:
+                subject_response = await self.llm.ainvoke(subject_prompt)
+                generated_subject_line = subject_response.content.strip().strip('"\'')
+
+                prompt_text = user_prompt_subject
+                prompt_tokens = self._count_tokens(prompt_text)
+                completion_tokens = self._count_tokens(generated_subject_line)
+                total_token_usage["input_tokens"] += prompt_tokens
+                total_token_usage["output_tokens"] += completion_tokens
+            except Exception as e:
+                logger.error(f"Error generating subject line: {str(e)}")
+                generated_subject_line = f"Podcast Guest Opportunity - {campaign_data.get('campaign_name', 'Your Expertise')}"
+                prompt_tokens = 0
+                completion_tokens = 0
  
         execution_time = time.time() - start_time
         return generated_email_body, generated_subject_line, total_token_usage, execution_time
