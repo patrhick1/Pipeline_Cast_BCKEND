@@ -306,13 +306,13 @@ class PitchSenderServiceV2:
                         logger.info(f"Using campaign email account (legacy lookup): {sender_email}")
                     else:
                         # Fallback - use campaign name or a default
-                        sender_email = campaign_data.get('campaign_email') or f"noreply@{campaign_data.get('campaign_id', 'system')}.podcastguestlaunch.com"
-                        sender_name = campaign_data.get('campaign_name', 'Podcast Guest Launch')
+                        sender_email = campaign_data.get('campaign_email') or f"noreply@{campaign_data.get('campaign_id', 'system')}.pipelinecast.co"
+                        sender_name = campaign_data.get('campaign_name', 'Pipeline Cast')
                         logger.warning(f"No campaign email found, using fallback: {sender_email}")
             except Exception as e:
                 logger.warning(f"Error getting campaign email: {e}, using fallback")
-                sender_email = f"noreply@{campaign_data.get('campaign_id', 'system')}.podcastguestlaunch.com"
-                sender_name = campaign_data.get('campaign_name', 'Podcast Guest Launch')
+                sender_email = f"noreply@{campaign_data.get('campaign_id', 'system')}.pipelinecast.co"
+                sender_name = campaign_data.get('campaign_name', 'Pipeline Cast')
         else:
             # Unexpected grant_id type (defensive programming)
             result["message"] = f"Invalid grant_id type: {type(grant_id)}. Expected dict or str."

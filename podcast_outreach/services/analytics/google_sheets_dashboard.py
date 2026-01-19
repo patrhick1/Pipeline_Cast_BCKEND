@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 CT = ZoneInfo("America/Chicago")
 
 # Spreadsheet configuration
-SPREADSHEET_ID = os.getenv('PGL_DASHBOARD_SPREADSHEET_ID', '18m8y0KA6c3NM5mhpHH2wIKhnwBOsWlP8fQi6_sSp5_Y')
+SPREADSHEET_ID = os.getenv('PIPELINECAST_DASHBOARD_SPREADSHEET_ID', '18m8y0KA6c3NM5mhpHH2wIKhnwBOsWlP8fQi6_sSp5_Y')
 SHEET_NAME = 'Sales Dashboard'  # The sheet containing weekly metrics
 
 
@@ -214,7 +214,7 @@ def format_dashboard_for_slack(dashboard_data: Dict[str, Any]) -> List[Dict[str,
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": f"*📊 PGL WEEKLY DASHBOARD* - {week_label}"
+                "text": f"*📊 PIPELINE CAST WEEKLY DASHBOARD* - {week_label}"
             }
         }
     ]

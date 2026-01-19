@@ -334,12 +334,7 @@ async def _process_nylas_webhook_async(data: dict):
 
                             # Also check for noreply@ addresses and known admin domains
                             admin_domains = [
-                                '@podcastguestlaunch.com',
-                                '@podcastguestonline.com',
-                                '@podcastguestoutreach.com',
-                                '@podcastguestmedia.com',
-                                '@trypodcastguestlaunch.com',
-                                '@mypodcastguestlaunch.com'
+                                '@pipelinecast.co'
                             ]
 
                             is_admin_message = (

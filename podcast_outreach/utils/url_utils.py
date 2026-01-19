@@ -23,7 +23,7 @@ def normalize_url(url: Optional[str]) -> Optional[str]:
         Normalized URL string or None if input is empty/invalid
 
     Examples:
-        normalize_url("podcastguestlaunch.com") -> "https://podcastguestlaunch.com"
+        normalize_url("pipelinecast.co") -> "https://pipelinecast.co"
         normalize_url("www.example.com") -> "https://www.example.com"
         normalize_url("http://example.com") -> "https://example.com"
         normalize_url("https://example.com/") -> "https://example.com"

@@ -46,7 +46,7 @@ async def init_db_pool():
                 max_queries=10000,  # Reasonable limit per connection
                 max_inactive_connection_lifetime=300,  # 5 minutes for frontend connections
                 server_settings={
-                    'application_name': 'pgl_frontend'
+                    'application_name': 'pipelinecast_frontend'
                 }
             )
             logger.info("Frontend database connection pool initialized successfully.")
@@ -90,7 +90,7 @@ async def init_background_task_pool():
                 max_queries=50000,  # Higher limit for background processing
                 max_inactive_connection_lifetime=3600,  # 1 hour for long-running tasks
                 server_settings={
-                    'application_name': 'pgl_background'
+                    'application_name': 'pipelinecast_background'
                 }
             )
             logger.info("Background task database connection pool initialized successfully.")

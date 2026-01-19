@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 # Feature flag for registration control
 # Set to False to temporarily disable new user registrations during incidents
-ALLOW_SIGNUPS = True  # Public signups enabled with CAPTCHA and rate limiting protection
+ALLOW_SIGNUPS = False  # Signups temporarily disabled for rebranding
 
 # Testing: Allow specific IPs to register even when ALLOW_SIGNUPS is False
 TESTING_WHITELIST_IPS = [
@@ -638,7 +638,7 @@ async def verify_email_with_token(
         logger.info(f"Email verified successfully for {person['email']} (ID: {person_id})")
         
         return {
-            "message": "Email verified successfully! Welcome to PGL.",
+            "message": "Email verified successfully! Welcome to Pipeline Cast.",
             "email_verified": True
         }
         

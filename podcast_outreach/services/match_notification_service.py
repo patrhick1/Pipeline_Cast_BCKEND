@@ -312,7 +312,7 @@ async def send_match_notification_email(
                 
                 <p style="margin-top: 30px;">
                     Best regards,<br>
-                    The PGL Team
+                    The Pipeline Cast Team
                 </p>
             </div>
         </body>
@@ -344,9 +344,9 @@ async def send_match_notification_email(
         Need help? Reply to this email or contact us at {self.support_email}
         
         Best regards,
-        The PGL Team
+        The Pipeline Cast Team
         """
-        
+
         return await self._send_email(to_email, subject, html_body, text_body)
         
     except Exception as e:

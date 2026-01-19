@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: pgl-podcast-backend
+    name: pipelinecast-backend
     runtime: docker
     dockerfilePath: ./Dockerfile
     dockerContext: .
@@ -8,10 +8,10 @@ services:
       # These are just the overrides. All other variables should be set in Render dashboard
       - key: IS_PRODUCTION
         value: true
-      
+
       - key: PORT
         value: 8000
-        
+
       # Update this to your actual frontend URL
       - key: FRONTEND_ORIGIN
-        value: https://podcastguestlaunch.replit.app
+        value: https://www.pipelinecast.co

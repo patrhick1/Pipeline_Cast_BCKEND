@@ -85,7 +85,7 @@ async def websocket_endpoint(
         if not token:
             # Extract session from cookies
             cookies = dict(websocket.cookies)
-            session_cookie = cookies.get("pgl_session_id")
+            session_cookie = cookies.get("pipelinecast_session")
 
             if not session_cookie:
                 logger.warning("WebSocket connection attempt without session cookie or token")

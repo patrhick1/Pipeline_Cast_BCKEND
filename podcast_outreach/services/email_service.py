@@ -21,9 +21,9 @@ class EmailService:
         self.smtp_username = os.getenv('SMTP_USERNAME')
         self.smtp_password = os.getenv('SMTP_PASSWORD')
         self.from_email = os.getenv('FROM_EMAIL', self.smtp_username)
-        self.from_name = os.getenv('EMAIL_FROM_NAME', 'PGL System')
+        self.from_name = os.getenv('EMAIL_FROM_NAME', 'Pipeline Cast')
         self.frontend_url = os.getenv('FRONTEND_ORIGIN', 'http://localhost:5173')
-        self.support_email = os.getenv('EMAIL_SUPPORT_ADDRESS', 'support@podcastguestlaunch.com')
+        self.support_email = os.getenv('EMAIL_SUPPORT_ADDRESS', 'support@pipelinecast.co')
 
         # Debug logging
         logger.info(f"Email service initialized for from_email: {self.from_email}")
@@ -88,21 +88,21 @@ class EmailService:
             reset_url = f"{self.frontend_url}/reset-password?token={reset_token}"
             
             # Email content
-            subject = "Reset Your Password - PGL System"
+            subject = "Reset Your Password - Pipeline Cast"
             
             html_body = f"""
             <html>
             <body>
                 <h2>Password Reset Request</h2>
                 <p>Hello,</p>
-                <p>We received a request to reset your password for your PGL System account.</p>
+                <p>We received a request to reset your password for your Pipeline Cast account.</p>
                 <p>Click the link below to reset your password:</p>
                 <p><a href="{reset_url}" style="background-color: #007bff; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px;">Reset Password</a></p>
                 <p>Or copy and paste this link into your browser:</p>
                 <p>{reset_url}</p>
                 <p><strong>This link will expire in 30 minutes.</strong></p>
                 <p>If you didn't request this password reset, please ignore this email or contact support if you have concerns.</p>
-                <p>Best regards,<br>The PGL System Team</p>
+                <p>Best regards,<br>The Pipeline Cast Team</p>
             </body>
             </html>
             """
@@ -112,7 +112,7 @@ class EmailService:
             
             Hello,
             
-            We received a request to reset your password for your PGL System account.
+            We received a request to reset your password for your Pipeline Cast account.
             
             Visit this link to reset your password:
             {reset_url}
@@ -122,7 +122,7 @@ class EmailService:
             If you didn't request this password reset, please ignore this email.
             
             Best regards,
-            The PGL System Team
+            The Pipeline Cast Team
             """
             
             return await self._send_email(to_email, subject, html_body, text_body)
@@ -175,7 +175,7 @@ class EmailService:
             verify_url = f"{self.frontend_url}/verify-email?token={token}"
             
             # Email content
-            subject = "Verify your email - PGL System"
+            subject = "Verify Your Email - Pipeline Cast"
             
             html_body = f"""
             <html>
@@ -183,7 +183,7 @@ class EmailService:
                 <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
                     <h2 style="color: #007bff;">Verify Your Email Address</h2>
                     <p>Hi {full_name},</p>
-                    <p>Thanks for signing up for Podcast Guest Launch! Please verify your email address to activate your account.</p>
+                    <p>Thanks for signing up for Pipeline Cast! Please verify your email address to activate your account.</p>
                     <p style="margin: 30px 0;">
                         <a href="{verify_url}" style="background-color: #007bff; color: white; padding: 12px 30px; text-decoration: none; border-radius: 5px; display: inline-block;">Verify Email Address</a>
                     </p>
@@ -191,7 +191,7 @@ class EmailService:
                     <p style="word-break: break-all; color: #007bff;">{verify_url}</p>
                     <p><strong>This link will expire in 24 hours.</strong></p>
                     <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
-                    <p style="color: #666; font-size: 14px;">If you didn't create an account with PGL System, please ignore this email.</p>
+                    <p style="color: #666; font-size: 14px;">If you didn't create an account with Pipeline Cast, please ignore this email.</p>
                     <p style="color: #666; font-size: 14px;">Need help? Contact us at {self.support_email}</p>
                 </div>
             </body>
@@ -203,23 +203,23 @@ class EmailService:
             
             Hi {full_name},
             
-            Thanks for signing up for Podcast Guest Launch! Please verify your email address to activate your account.
+            Thanks for signing up for Pipeline Cast! Please verify your email address to activate your account.
             
             Visit this link to verify your email:
             {verify_url}
             
             This link will expire in 24 hours.
             
-            If you didn't create an account with PGL System, please ignore this email.
+            If you didn't create an account with Pipeline Cast, please ignore this email.
             
             Need help? Contact us at {self.support_email}
             
             Best regards,
-            The PGL Team
+            The Pipeline Cast Team
             """
-            
+
             return await self._send_email(to_email, subject, html_body, text_body)
-            
+
         except Exception as e:
             logger.error(f"Failed to send verification email to {to_email}: {e}")
             return False
@@ -235,13 +235,13 @@ class EmailService:
                     return False
 
             # Email content
-            subject = "Welcome to PGL! Let's get you started 🚀"
+            subject = "Welcome to Pipeline Cast!"
             
             html_body = f"""
             <html>
             <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
                 <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
-                    <h2 style="color: #007bff;">Welcome to Podcast Guest Launch!</h2>
+                    <h2 style="color: #007bff;">Welcome to Pipeline Cast!</h2>
                     <p>Hi {full_name},</p>
                     <p>Your email has been verified and your account is ready. Here's how to get started:</p>
                     
@@ -273,15 +273,15 @@ class EmailService:
                     
                     <p>Questions? Reply to this email and we'll help you out.</p>
                     
-                    <p style="color: #666; font-size: 14px;">Best regards,<br>The PGL Team</p>
+                    <p style="color: #666; font-size: 14px;">Best regards,<br>The Pipeline Cast Team</p>
                 </div>
             </body>
             </html>
             """
             
             text_body = f"""
-            Welcome to Podcast Guest Launch!
-            
+            Welcome to Pipeline Cast!
+
             Hi {full_name},
             
             Your email has been verified and your account is ready. Here's how to get started:
@@ -305,11 +305,11 @@ class EmailService:
             Questions? Reply to this email and we'll help you out.
             
             Best regards,
-            The PGL Team
+            The Pipeline Cast Team
             """
-            
+
             return await self._send_email(to_email, subject, html_body, text_body)
-            
+
         except Exception as e:
             logger.error(f"Failed to send welcome email to {to_email}: {e}")
             return False
@@ -361,7 +361,7 @@ class EmailService:
                     
                     <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
                     
-                    <p style="color: #666; font-size: 14px;">Happy podcasting!<br>The PGL Team</p>
+                    <p style="color: #666; font-size: 14px;">Happy podcasting!<br>The Pipeline Cast Team</p>
                 </div>
             </body>
             </html>
@@ -391,7 +391,7 @@ class EmailService:
             Pro tip: Complete your profile first to increase your chances of getting booked!
             
             Happy podcasting!
-            The PGL Team
+            The Pipeline Cast Team
             """
             
             return await self._send_email(to_email, subject, html_body, text_body)
@@ -408,18 +408,18 @@ class EmailService:
             
             # Customize message based on who created it
             if created_by == 'admin':
-                intro_text = "Great news! Your Podcast Guest Launch account has been set up by our team."
+                intro_text = "Great news! Your Pipeline Cast account has been set up by our team."
             else:
-                intro_text = "Welcome to Podcast Guest Launch! Your account is ready and we're excited to help you get booked on podcasts."
+                intro_text = "Welcome to Pipeline Cast! Your account is ready and we're excited to help you get booked on podcasts."
             
             # Email content
-            subject = "Welcome to PGL! Complete your onboarding to get started 🎙️"
+            subject = "Welcome to Pipeline Cast! Complete Your Onboarding"
             
             html_body = f"""
             <html>
             <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
                 <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
-                    <h2 style="color: #007bff;">Welcome to Podcast Guest Launch!</h2>
+                    <h2 style="color: #007bff;">Welcome to Pipeline Cast!</h2>
                     <p>Hi {full_name},</p>
                     <p>{intro_text}</p>
                     
@@ -459,15 +459,15 @@ class EmailService:
                     <p>Questions? Reply to this email or reach out to {self.support_email}</p>
                     
                     <p style="color: #666; font-size: 14px;">Looking forward to helping you get booked on amazing podcasts!</p>
-                    <p style="color: #666; font-size: 14px;">The PGL Team</p>
+                    <p style="color: #666; font-size: 14px;">The Pipeline Cast Team</p>
                 </div>
             </body>
             </html>
             """
             
             text_body = f"""
-            Welcome to Podcast Guest Launch!
-            
+            Welcome to Pipeline Cast!
+
             Hi {full_name},
             
             {intro_text}
@@ -495,12 +495,12 @@ class EmailService:
             Questions? Reply to this email or reach out to {self.support_email}
             
             Looking forward to helping you get booked on amazing podcasts!
-            
-            The PGL Team
+
+            The Pipeline Cast Team
             """
-            
+
             return await self._send_email(to_email, subject, html_body, text_body)
-            
+
         except Exception as e:
             logger.error(f"Failed to send onboarding invitation email to {to_email}: {e}")
             return False

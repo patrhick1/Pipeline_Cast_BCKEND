@@ -220,7 +220,7 @@ app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 # Define origins and cookie settings for production
 # It's recommended to set these in your environment variables for flexibility
 APP_ORIGIN = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")
-COOKIE_DOMAIN = os.getenv("COOKIE_DOMAIN") # e.g., .podcastguestlaunch.com
+COOKIE_DOMAIN = os.getenv("COOKIE_DOMAIN") # e.g., .pipelinecast.co
 
 # Get the session secret key
 SESSION_SECRET_KEY = os.getenv("SESSION_SECRET_KEY")
@@ -273,7 +273,7 @@ app.add_middleware(IPBanMiddleware)
 app.add_middleware(
     SessionMiddleware,
     secret_key=SESSION_SECRET_KEY,
-    session_cookie="pgl_session_id",
+    session_cookie="pipelinecast_session",
     same_site="none" if IS_PRODUCTION else "lax",
     https_only=IS_PRODUCTION,
     domain=COOKIE_DOMAIN if IS_PRODUCTION else None, # Share cookie across subdomains in prod
@@ -410,7 +410,7 @@ def api_status():
     API status endpoint that returns a simple JSON message.
     This endpoint is public.
     """
-    return {"message": "PGL Automation API is running (FastAPI version)!"}
+    return {"message": "Pipeline Cast API is running!"}
 
 
 @app.get("/admin")

@@ -169,7 +169,7 @@ class PitchGeneratorService:
                 media_kit_url = ""
                 slug = media_kit.get('slug')
                 if slug and media_kit.get('is_public', False):
-                    media_kit_url = f"https://www.podcastguestlaunch.com/media-kit/{slug}"
+                    media_kit_url = f"https://www.pipelinecast.co/media-kit/{slug}"
 
                 return {
                     'key_achievements': achievements_text,

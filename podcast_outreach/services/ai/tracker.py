@@ -122,7 +122,7 @@ class AIUsageTracker:
     
     def __init__(self):
         """Initialize the tracker."""
-        self.GOOGLE_FOLDER_ID = os.getenv('PGL_AI_DRIVE_FOLDER_ID')
+        self.GOOGLE_FOLDER_ID = os.getenv('PIPELINECAST_AI_DRIVE_FOLDER_ID')
         self.BACKUP_INTERVAL = 3600  # 1 hour in seconds
         self.last_backup_time = None
         self.drive_service = None # Initialize to None

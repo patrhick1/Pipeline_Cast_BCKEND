@@ -91,7 +91,7 @@ async def send_support_notification(submission: schemas.ContactSubmission, submi
     """
     try:
         # Get support email from environment or use default
-        support_email = os.getenv('EMAIL_SUPPORT_ADDRESS', 'support@podcastguestlaunch.com')
+        support_email = os.getenv('EMAIL_SUPPORT_ADDRESS', 'support@pipelinecast.co')
 
         # Create email subject
         subject = f"New Contact Form: {submission.category} - {submission.subject}"
@@ -188,7 +188,7 @@ async def send_support_notification(submission: schemas.ContactSubmission, submi
                     </div>
 
                     <div class="footer">
-                        <p>This is an automated notification from PodcastGuestLaunch contact form.</p>
+                        <p>This is an automated notification from Pipeline Cast contact form.</p>
                         <p>To respond, reply directly to {submission.email}</p>
                     </div>
                 </div>
@@ -214,7 +214,7 @@ Message:
 {submission.message}
 
 ========================
-This is an automated notification from PodcastGuestLaunch contact form.
+This is an automated notification from Pipeline Cast contact form.
 To respond, reply directly to {submission.email}
         """
 

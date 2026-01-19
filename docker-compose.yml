@@ -3,7 +3,7 @@ version: '3.8'
 services:
   web:
     build: .
-    container_name: pgl-podcast-app
+    container_name: pipelinecast-app
     ports:
       - "${PORT:-8000}:8000"
     env_file:
@@ -59,22 +59,22 @@ services:
     
     # Network
     networks:
-      - pgl-network
+      - pipelinecast-network
 
   # Optional: Add Redis for caching/sessions if needed
   # redis:
   #   image: redis:7-alpine
-  #   container_name: pgl-redis
+  #   container_name: pipelinecast-redis
   #   ports:
   #     - "6379:6379"
   #   volumes:
   #     - redis-data:/data
   #   networks:
-  #     - pgl-network
+  #     - pipelinecast-network
   #   restart: unless-stopped
 
 networks:
-  pgl-network:
+  pipelinecast-network:
     driver: bridge
 
 # volumes:
